@@ -24,6 +24,29 @@
   var acState = { items: [], index: -1 };
   var netState = { items: [], query: '', loading: false, seq: 0 };
 
+  /* 책벌레 '책 추가' 창과 책장 '책장에 추가·수정' 창은 같은 자동완성·인터넷 검색을 쓴다.
+     지금 열린 시트가 어느 쪽인지 보고 채울 칸을 고른다. */
+  var AC_IDS = {
+    book: {
+      box: '#bkAc', title: '#bkTitle', series: '#bkSeries', author: '#bkAuthor',
+      publisher: '#bkPublisher', pages: '#bkPages', level: '#bkLevel', cat: '#bkCat', hint: '#bkAcHint'
+    },
+    shelf: { box: '#shAc', title: '#shTitle', author: '#shAuthor', pages: '#shPages', hint: '#shHint' }
+  };
+
+  function sheetKind() {
+    var form = $('#sheetForm');
+    if (!form || !form.getAttribute) return '';
+    return String(form.getAttribute('data-form') || '');
+  }
+
+  function isShelfSheet() {
+    var k = sheetKind();
+    return k === 'shelf' || k.indexOf('shelf-') === 0;
+  }
+
+  function fieldIds() { return isShelfSheet() ? AC_IDS.shelf : AC_IDS.book; }
+
   /* ── 작은 도우미 ─────────────────────── */
 
   function toast(msg) {
@@ -411,12 +434,13 @@
   /* ── 책 제목 자동완성 ─────────────────── */
 
   function setFieldValue(sel, val) {
+    if (!sel) return;
     var el = $(sel);
     if (el) el.value = val == null ? '' : val;
   }
 
   function hideBookSuggest() {
-    var box = $('#bkAc');
+    var box = $(fieldIds().box);
     if (box) { box.hidden = true; box.innerHTML = ''; }
     acState = { items: [], index: -1 };
   }
@@ -441,7 +465,7 @@
   }
 
   function showBookSuggest(q) {
-    var box = $('#bkAc');
+    var box = $(fieldIds().box);
     if (!box) return;
     var html = bookSuggestHtml(q);
     if (!html) { hideBookSuggest(); return; }
@@ -450,7 +474,7 @@
   }
 
   function markAc() {
-    var box = $('#bkAc');
+    var box = $(fieldIds().box);
     if (!box) return;
     $$('.ac-item', box).forEach(function (el, i) {
       el.classList.toggle('on', i === acState.index);
@@ -459,24 +483,36 @@
 
   function fillFromCatalog(e) {
     if (!e) return;
-    setFieldValue('#bkTitle', e.title);
+    var ids = fieldIds();
+    var shelf = isShelfSheet();
+    setFieldValue(ids.title, e.title);
     var radio = $('#sheetForm input[name="lang"][value="' + e.lang + '"]');
     if (radio) radio.checked = true;
-    var lv = $('#bkLevel');
-    if (lv) lv.innerHTML = '<option value="">선택 안 함</option>' + levelOptions(e.lang, e.level || '');
-    setFieldValue('#bkSeries', e.series);
-    setFieldValue('#bkAuthor', e.author);
-    setFieldValue('#bkPublisher', e.publisher);
-    setFieldValue('#bkPages', e.pages || '');
-    var cat = $('#bkCat');
+    if (ids.level) {
+      var lv = $(ids.level);
+      if (lv) lv.innerHTML = '<option value="">선택 안 함</option>' + levelOptions(e.lang, e.level || '');
+    } else {
+      // 책장은 단계를 직접 고르므로, 지금 고른 단계는 그대로 둔다
+      var slv = $('#shLevel');
+      if (slv) {
+        var keep = R.normLevel(slv.value, e.lang);
+        slv.innerHTML = '<option value="">선택 안 함</option>' + levelOptions(e.lang, keep);
+      }
+    }
+    setFieldValue(ids.series, e.series);
+    setFieldValue(ids.author, e.author);
+    setFieldValue(ids.publisher, e.publisher);
+    setFieldValue(ids.pages, e.pages || '');
+    var cat = ids.cat ? $(ids.cat) : null;
     if (cat && e.category) cat.value = e.category;
-    var hint = $('#bkAcHint');
+    var hint = $(ids.hint);
     if (hint) {
       var bits = [];
       if (e.readCount) bits.push('이전에 ' + e.readCount + '번 읽은 책');
       if (e.reading) bits.push('읽는 중인 책');
       if (e.shelf) bits.push('내 책장에 있음');
-      hint.textContent = '책 정보를 채웠어요' + (bits.length ? ' · ' + bits.join(' · ') : '') +
+      hint.textContent = (shelf ? '책 정보를 채웠어요 · 단계는 직접 골라 주세요' : '책 정보를 채웠어요') +
+        (bits.length ? ' · ' + bits.join(' · ') : '') +
         (e.level ? ' · ' + e.level : '') + (e.pages ? ' · ' + e.pages + '쪽' : '');
     }
     toast('책 정보를 채웠어요');
@@ -594,7 +630,7 @@
   }
 
   function netSearch() {
-    var titleEl = $('#bkTitle');
+    var titleEl = $(fieldIds().title);
     var q = titleEl ? String(titleEl.value || '').replace(/\s+/g, ' ').trim() : '';
     if (!q) {
       toast('찾을 책 제목을 먼저 적어 주세요');
@@ -649,7 +685,7 @@
   function setBookLang(lang) {
     var radio = $('#sheetForm input[name="lang"][value="' + lang + '"]');
     if (radio) radio.checked = true;
-    var lv = $('#bkLevel');
+    var lv = $('#bkLevel') || $('#shLevel');
     if (lv) {
       var keep = R.normLevel(lv.value, lang);
       lv.innerHTML = '<option value="">선택 안 함</option>' + levelOptions(lang, keep);
@@ -663,10 +699,11 @@
       .then(function (data) {
         var list = R.parseGoogleBooks(data);
         var pg = list.length ? list[0].pages : 0;
-        var el = $('#bkPages');
+        var ids = fieldIds();
+        var el = $(ids.pages);
         if (pg && el && !String(el.value || '').trim()) {
           el.value = pg;
-          var hint = $('#bkAcHint');
+          var hint = $(ids.hint);
           if (hint) hint.textContent = hint.textContent + ' · 쪽수 ' + pg + '쪽을 찾았어요';
         }
       }).catch(function () {});
@@ -675,15 +712,18 @@
   function netPick(i) {
     var it = netState.items[Number(i)];
     if (!it) return;
-    setFieldValue('#bkTitle', it.title);
-    if (it.author) setFieldValue('#bkAuthor', it.author);
-    if (it.publisher) setFieldValue('#bkPublisher', it.publisher);
+    var ids = fieldIds();
+    var shelf = isShelfSheet();
+    setFieldValue(ids.title, it.title);
+    if (it.author) setFieldValue(ids.author, it.author);
+    if (it.publisher) setFieldValue(ids.publisher, it.publisher);
     if (it.lang === 'ko' || it.lang === 'en') setBookLang(it.lang);
-    if (it.pages) setFieldValue('#bkPages', it.pages);
-    var hint = $('#bkAcHint');
+    if (it.pages) setFieldValue(ids.pages, it.pages);
+    var hint = $(ids.hint);
     if (hint) {
       hint.textContent = '인터넷에서 채웠어요 · ' + it.source +
-        (it.pages ? ' · ' + it.pages + '쪽' : ' · 쪽수는 직접 확인해 주세요');
+        (it.pages ? ' · ' + it.pages + '쪽' : ' · 쪽수는 직접 확인해 주세요') +
+        (shelf ? ' · 단계는 직접 골라 주세요' : '');
     }
     if (!it.pages && it.isbn) fillPagesByIsbn(it.isbn);
     toast(it.pages ? '책 정보를 채웠어요' : '책 정보를 채웠어요 · 쪽수를 확인해 주세요');
@@ -1623,6 +1663,48 @@
 
   /* ══ 우리집책장 ═══════════════════════ */
 
+  // 책장 책 추가·수정 창 — 책벌레 창과 같은 인터넷 검색·자동완성을 쓰고,
+  // 단계(레벨)는 사용자가 직접 고를 수 있도록 검색이 건드리지 않는다.
+  function shelfFormHtml(item) {
+    var s = item || { lang: 'ko', level: '', category: '', title: '', author: '', pages: '' };
+    var lang = s.lang === 'en' ? 'en' : 'ko';
+    return '<div class="form-grid">' +
+      '<div class="field">' +
+        '<span class="field-label">어떤 책인가요?</span>' +
+        '<div class="seg">' +
+          '<label><input type="radio" name="lang" value="ko"' + (lang === 'ko' ? ' checked' : '') + '><span>한글책</span></label>' +
+          '<label><input type="radio" name="lang" value="en"' + (lang === 'en' ? ' checked' : '') + '><span>영어책</span></label>' +
+        '</div>' +
+      '</div>' +
+      '<div class="field ac-field"><label for="shTitle">책 제목 <span class="help">(필수)</span></label>' +
+        '<div class="ac-wrap">' +
+          '<input type="text" id="shTitle" name="title" required maxlength="120" autocomplete="off" value="' + R.esc(s.title) + '" placeholder="예: 구름을 먹은 고양이">' +
+          '<div class="ac-list" id="shAc" role="listbox" aria-label="전에 담은 책 제안" hidden></div>' +
+        '</div>' +
+        '<div class="net-bar">' +
+          '<button type="button" class="btn small net-btn" data-act="net-search">🔍 인터넷에서 책 찾기</button>' +
+          '<span class="tiny muted">찾으면 지은이·쪽수까지 채워요</span>' +
+        '</div>' +
+        '<div class="net-results" id="netResults" hidden></div>' +
+        '<p class="tiny muted ac-hint" id="shHint">제목을 치면 전에 담은 책에서 지은이·쪽수를 찾아 채워 드려요. 단계는 직접 골라 주세요.</p>' +
+      '</div>' +
+      '<div class="two">' +
+        '<div class="field"><label for="shLevel">단계</label><select id="shLevel" name="level"><option value="">선택 안 함</option>' + levelOptions(lang, s.level) + '</select></div>' +
+        '<div class="field"><label for="shCat">영역</label><select id="shCat" name="category"><option value="">선택 안 함</option>' +
+          R.CATEGORIES.map(function (c) { return '<option value="' + c + '"' + (c === s.category ? ' selected' : '') + '>' + c + '</option>'; }).join('') +
+        '</select></div>' +
+      '</div>' +
+      '<div class="two">' +
+        '<div class="field"><label for="shAuthor">지은이</label><input type="text" id="shAuthor" name="author" maxlength="60" value="' + R.esc(s.author) + '"></div>' +
+        '<div class="field"><label for="shPages">쪽수</label><input type="number" id="shPages" name="pages" inputmode="numeric" min="0" max="9999" value="' + (s.pages || '') + '" placeholder="0"></div>' +
+      '</div>' +
+      '<div class="sheet-actions">' +
+        '<button type="button" class="btn" data-act="close-sheet">취소</button>' +
+        '<button type="submit" class="btn primary">' + (item ? '수정 저장' : '책장에 담기') + '</button>' +
+      '</div>' +
+    '</div>';
+  }
+
   function viewShelf() {
     var lang = ui.shelfLang;
     var list = R.state.shelf.filter(function (s) { return s.lang === lang; });
@@ -1657,26 +1739,13 @@
       return (a.level || 'zz').localeCompare(b.level || 'zz') || a.title.localeCompare(b.title);
     }), function (s) { return s.level || '미지정'; });
     var groupKeys = levels.concat(extras).filter(function (lv) { return groups[lv]; });
+    var pagesKnown = list.filter(function (s) { return s.pages > 0; });
+    var pagesTotal = R.sum(pagesKnown, function (s) { return s.pages; });
 
     return '' +
-      '<div class="page-head"><div><h2>우리집책장</h2><p>집에 있는 책을 단계·영역별로 세어 두면 다음 책 고르기가 쉬워져요.</p></div></div>' +
-
-      '<form class="card" data-form="shelf" novalidate>' +
-        '<div class="form-grid">' +
-          '<div class="field"><span class="field-label">언어</span><div class="seg">' +
-            '<label><input type="radio" name="lang" value="ko" checked><span>한글책</span></label>' +
-            '<label><input type="radio" name="lang" value="en"><span>영어책</span></label>' +
-          '</div></div>' +
-          '<div class="two">' +
-            '<div class="field"><label for="shLevel">단계</label><select id="shLevel" name="level">' + levelOptions('ko', '') + '</select></div>' +
-            '<div class="field"><label for="shCat">영역</label><select id="shCat" name="category">' +
-              R.CATEGORIES.map(function (c) { return '<option value="' + c + '">' + c + '</option>'; }).join('') +
-            '</select></div>' +
-          '</div>' +
-          '<div class="field"><label for="shTitle">책 제목</label><input type="text" id="shTitle" name="title" maxlength="120" placeholder="집에 있는 책 제목"></div>' +
-        '</div>' +
-        '<button type="submit" class="btn primary block" style="margin-top:12px">책장에 추가</button>' +
-      '</form>' +
+      '<div class="page-head"><div><h2>우리집책장</h2><p>집에 있는 책을 단계·영역별로 세어 두면 다음 책 고르기가 쉬워져요.</p></div>' +
+        '<button class="btn primary" data-act="new-shelf">＋ 책장에 추가</button></div>' +
+      '<p class="tiny muted" style="margin:-4px 2px 12px">🔍 <b>인터넷에서 책 찾기</b>로 제목·지은이·쪽수를 채우고, <b>단계</b>는 직접 고르면 돼요.</p>' +
 
       '<div class="card">' +
         '<div class="card-title"><h3>단계 × 영역 표</h3>' +
@@ -1686,14 +1755,18 @@
           '</div>' +
         '</div>' +
         (list.length ? '<div class="table-scroll"><table class="matrix"><thead>' + headRow + '</thead><tbody>' + body + '</tbody></table></div>'
-          : emptyBox('🏠', '아직 책장이 비어 있어요. 위에서 책을 하나씩 담아 보세요.')) +
-        '<p class="tiny muted" style="margin-top:10px">모두 <b>' + R.state.shelf.length + '권</b> · 한글 ' + R.state.shelf.filter(function (s) { return s.lang === 'ko'; }).length + '권 · 영어 ' + R.state.shelf.filter(function (s) { return s.lang === 'en'; }).length + '권</p>' +
+          : emptyBox('🏠', '아직 책장이 비어 있어요. 오른쪽 위 <b>＋ 책장에 추가</b>로 책을 담아 보세요.')) +
+        '<p class="tiny muted" style="margin-top:10px">모두 <b>' + R.state.shelf.length + '권</b> · 한글 ' + R.state.shelf.filter(function (s) { return s.lang === 'ko'; }).length + '권 · 영어 ' + R.state.shelf.filter(function (s) { return s.lang === 'en'; }).length + '권' +
+          (pagesKnown.length ? ' · 쪽수 아는 책 ' + pagesKnown.length + '권 ' + pagesTotal.toLocaleString() + '쪽' : '') + '</p>' +
       '</div>' +
 
       (groupKeys.length ? '<div class="card">' + groupKeys.map(function (lv) {
         return '<div class="shelf-group"><h4>' + R.esc(lv) + ' <span class="tiny muted">' + groups[lv].length + '권</span></h4><div class="chips">' +
           groups[lv].map(function (s) {
-            return '<span class="chip">' + R.esc(s.title) + ' <span class="tiny muted">' + R.esc(s.category) + '</span>' +
+            var meta = [s.category, s.pages ? s.pages + '쪽' : ''].filter(Boolean).join(' · ');
+            return '<span class="chip">' + R.esc(s.title) +
+              (meta ? ' <span class="tiny muted">' + R.esc(meta) + '</span>' : '') +
+              '<button data-act="edit-shelf" data-id="' + s.id + '" aria-label="책장 책 수정">✎</button>' +
               '<button data-act="shelf-del" data-id="' + s.id + '" aria-label="책장에서 빼기">✕</button></span>';
           }).join('') + '</div></div>';
       }).join('') + '</div>' : '');
@@ -1779,7 +1852,7 @@
           '<div class="card">' +
             '<div class="card-title"><h3>인터넷 책 검색 연결 <span class="tiny muted">(선택)</span></h3>' +
               '<span class="hint">' + (s.bookSearchProxyUrl ? '연결됨' : '연결 안 됨') + '</span></div>' +
-            '<p class="desc tiny muted">책 추가 창의 <b>🔍 인터넷에서 책 찾기</b>는 영어책을 바로 찾아요. 한글책까지 찾으려면 네이버 책 검색을 감싼 주소를 붙여 넣어 주세요. 주소는 이 기기에만 저장됩니다.</p>' +
+            '<p class="desc tiny muted">책 추가 창과 <b>우리집책장 → 책장에 추가</b> 창의 <b>🔍 인터넷에서 책 찾기</b>는 영어책을 바로 찾아요. 한글책까지 찾으려면 네이버 책 검색을 감싼 주소를 붙여 넣어 주세요. 주소는 이 기기에만 저장됩니다.</p>' +
             '<form data-form="net-settings" novalidate>' +
               '<div class="field"><label for="netProxy">한글책 검색 주소</label>' +
                 '<input type="url" id="netProxy" name="proxyUrl" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec" value="' + R.esc(s.bookSearchProxyUrl) + '">' +
@@ -1842,7 +1915,7 @@
           '<li>홈 화면의 아이콘으로 앱처럼 열 수 있어요.</li>' +
         '</ol>' +
         '<div class="notice soft" style="margin-top:12px">기록은 이 브라우저(이 기기)에 저장돼요. 폰·PC를 함께 쓰려면 위의 <b>구글 시트 실시간 동기화</b>를 연결하거나 JSON 파일로 내려받아 옮겨 주세요. 사파리에서 <b>방문 기록 지우기</b>를 하면 기록도 지워질 수 있으니 가끔 꼭 백업해 주세요.</div>' +
-        '<p class="tiny muted" style="margin-top:12px">버전 1.4 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 인터넷에서 책 찾기 · 우리집책장 · 구글 시트 동기화 · 백업</p>' +
+        '<p class="tiny muted" style="margin-top:12px">버전 1.5 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 인터넷에서 책 찾기 · 우리집책장(쪽수·인터넷 찾기) · 구글 시트 동기화 · 백업</p>' +
       '</div>';
   }
 
@@ -2091,6 +2164,17 @@
       ui.shelfLang = btn.value === 'en' ? 'en' : 'ko';
       render(); return;
     }
+    if (act === 'new-shelf') {
+      openSheet('책장에 책 추가', shelfFormHtml(null), 'shelf-new');
+      return;
+    }
+    if (act === 'edit-shelf') {
+      var shId = btn.getAttribute('data-id');
+      var shItem = R.state.shelf.filter(function (s) { return s.id === shId; })[0];
+      if (!shItem) return;
+      openSheet('책장 책 수정', shelfFormHtml(shItem), 'shelf-edit:' + shId);
+      return;
+    }
     if (act === 'shelf-del') {
       var shid = btn.getAttribute('data-id');
       R.state.shelf = R.state.shelf.filter(function (s) { return s.id !== shid; });
@@ -2156,17 +2240,27 @@
       return;
     }
 
-    if (kind === 'shelf') {
-      var f2 = new FormData(form);
-      var title = String(f2.get('title') || '').trim();
-      if (!title) { toast('책 제목을 적어 주세요'); return; }
-      R.state.shelf.push(R.normShelf({
-        lang: f2.get('lang') === 'en' ? 'en' : 'ko',
-        level: f2.get('level') || '',
-        category: f2.get('category') || '기타',
-        title: title
-      }));
-      saveOrWarn(); render(); toast('책장에 담았어요');
+    if (kind === 'shelf-new' || kind.indexOf('shelf-edit') === 0) {
+      var fs = new FormData(form);
+      var shelfTitle = String(fs.get('title') || '').trim();
+      if (!shelfTitle) { toast('책 제목을 적어 주세요'); var sTitleEl = $('#shTitle'); if (sTitleEl) sTitleEl.focus(); return; }
+      var shelfData = R.normShelf({
+        id: kind === 'shelf-new' ? undefined : kind.split(':')[1],
+        lang: fs.get('lang') === 'en' ? 'en' : 'ko',
+        level: fs.get('level') || '',
+        category: fs.get('category') || '기타',
+        title: shelfTitle,
+        author: fs.get('author') || '',
+        pages: fs.get('pages') || ''
+      });
+      if (kind === 'shelf-new') {
+        R.state.shelf.push(shelfData);
+      } else {
+        R.state.shelf = R.state.shelf.map(function (s) { return s.id === shelfData.id ? shelfData : s; });
+      }
+      ui.shelfLang = shelfData.lang;
+      saveOrWarn(); closeSheet(); render();
+      toast(kind === 'shelf-new' ? '책장에 담았어요' : '책장 책 정보를 고쳤어요');
       return;
     }
 
@@ -2366,7 +2460,7 @@
       ui.bookFilter.q = e.target.value;
       refreshBookList();
     }
-    if (e.target.id === 'bkTitle') {
+    if (e.target.id === 'bkTitle' || e.target.id === 'shTitle') {
       showBookSuggest(e.target.value);
     }
     if (e.target.classList && e.target.classList.contains('bb-title')) {
@@ -2426,8 +2520,8 @@
       if (e.target === $('#sheetBackdrop')) closeSheet();
     });
     document.addEventListener('keydown', function (e) {
-      if (e.target && e.target.id === 'bkTitle' && acState.items.length) {
-        var box = $('#bkAc');
+      if (e.target && (e.target.id === 'bkTitle' || e.target.id === 'shTitle') && acState.items.length) {
+        var box = $(fieldIds().box);
         if (box && !box.hidden) {
           if (e.key === 'ArrowDown') {
             acState.index = Math.min(acState.items.length - 1, acState.index + 1);
@@ -2477,7 +2571,7 @@
         }
       }
       if (e.key === 'Escape') {
-        var acBox = $('#bkAc');
+        var acBox = $(fieldIds().box);
         if (acBox && !acBox.hidden) { hideBookSuggest(); return; }
         if (bbAc.box && !bbAc.box.hidden) { hideBatchSuggest(); return; }
         if (!$('#sheetBackdrop').hidden) closeSheet();
@@ -2519,10 +2613,12 @@
   /* 시험용 (콘솔에서 확인할 때만 사용) */
   window.__rp = {
     ui: ui, render: render, setTab: setTab, toast: toast,
-    forms: { book: bookFormHtml, listen: listenFormHtml, study: studyFormHtml, batch: batchStudyHtml },
+    forms: { book: bookFormHtml, shelf: shelfFormHtml, listen: listenFormHtml, study: studyFormHtml, batch: batchStudyHtml },
+    ac: { fill: fillFromCatalog, hide: hideBookSuggest },
     net: {
       state: function () { return netState; },
       setItems: function (list) { netState.items = list || []; },
+      mode: function () { return isShelfSheet() ? 'shelf' : 'book'; },
       render: netRender, pick: netPick, reset: netReset, search: netSearch
     },
     sync: {

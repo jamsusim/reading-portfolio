@@ -229,13 +229,16 @@
   function isNoTimeCat(c) { return NO_TIME_CATS.indexOf(c) >= 0; }
   function bookLangOfCat(c) { return BOOK_LANG_CATS[c] || ''; }
 
+  // 책장 책 — 단계·영역은 직접 고르고, 인터넷 검색으로 지은이·쪽수를 채울 수 있다
   function normShelf(s) {
     return {
       id: s.id || uid('sh'),
       lang: s.lang === 'en' ? 'en' : 'ko',
       level: normLevel(s.level, s.lang === 'en' ? 'en' : 'ko'),
       category: CATEGORIES.indexOf(s.category) >= 0 ? s.category : '기타',
-      title: String(s.title || '').trim()
+      title: String(s.title || '').trim(),
+      author: String(s.author || '').trim().slice(0, 60),
+      pages: Math.max(0, Math.round(num(s.pages)))
     };
   }
 
@@ -880,7 +883,7 @@
       return a.lang === b.lang ? (a.level || '').localeCompare(b.level || '') || a.title.localeCompare(b.title)
         : a.lang.localeCompare(b.lang);
     }).forEach(function (s) {
-      rows.push(['책장', LANGS[s.lang], '', s.title, '', '', '', '', s.level, s.category, '', '', '', '', '']);
+      rows.push(['책장', LANGS[s.lang], '', s.title, '', s.author, '', s.pages || '', s.level, s.category, '', '', '', '', '']);
     });
     return '\ufeff' + rows.map(function (r) { return r.map(csvCell).join(','); }).join('\r\n');
   }
@@ -1174,7 +1177,9 @@
           lang: parseLang(langRaw, levelRaw),
           level: levelRaw,
           category: parseCategory(catRaw, '기타'),
-          title: title
+          title: title,
+          author: pick(r, map, 'author'),
+          pages: pages
         });
         if (!sh.title) { skipped++; continue; }
         var k4 = dedupeKeys.shelf(sh);
@@ -1516,14 +1521,14 @@
     ].map(function (s) { return normStudy(Object.assign({}, s, { id: uid('st') })); });
 
     var demoShelf = [
-      { lang: 'ko', level: 'J1', category: '창작', title: '구름을 먹은 고양이' },
-      { lang: 'ko', level: 'J2', category: '과학', title: '물방울의 여행' },
-      { lang: 'ko', level: 'J3', category: '사회', title: '우리 동네 지도 만들기' },
-      { lang: 'ko', level: 'J4', category: '수학', title: '숫자 도둑을 잡아라' },
-      { lang: 'en', level: 'JK1', category: '창작', title: 'Where Do Rainbows Go?' },
-      { lang: 'en', level: 'JK2', category: '리더스북', title: 'The Little Blue Bird' },
-      { lang: 'en', level: 'JK3', category: '과학', title: 'A Trip to the Moon' },
-      { lang: 'en', level: 'JK5', category: '챕터북', title: 'The Secret Garden Door' }
+      { lang: 'ko', level: 'J1', category: '창작', title: '구름을 먹은 고양이', author: '글쓴이1', pages: 32 },
+      { lang: 'ko', level: 'J2', category: '과학', title: '물방울의 여행', author: '글쓴이3', pages: 40 },
+      { lang: 'ko', level: 'J3', category: '사회', title: '우리 동네 지도 만들기', author: '글쓴이2', pages: 48 },
+      { lang: 'ko', level: 'J4', category: '수학', title: '숫자 도둑을 잡아라', author: '글쓴이4', pages: 56 },
+      { lang: 'en', level: 'JK1', category: '창작', title: 'Where Do Rainbows Go?', author: 'D. Writer', pages: 28 },
+      { lang: 'en', level: 'JK2', category: '리더스북', title: 'The Little Blue Bird', author: 'A. Writer', pages: 24 },
+      { lang: 'en', level: 'JK3', category: '과학', title: 'A Trip to the Moon', author: 'B. Writer', pages: 32 },
+      { lang: 'en', level: 'JK5', category: '챕터북', title: 'The Secret Garden Door', author: 'C. Writer', pages: 64 }
     ].map(function (s) { return normShelf(Object.assign({}, s, { id: uid('sh') })); });
 
     state.books = state.books.concat(demoBooks);

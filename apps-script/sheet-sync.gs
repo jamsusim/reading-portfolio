@@ -58,7 +58,8 @@ var STUDY_FIELDS = [
   ['id', '아이디'], ['date', '날짜'], ['category', '영역'], ['minutes', '시간(분)'], ['memo', '메모']
 ];
 var SHELF_FIELDS = [
-  ['id', '아이디'], ['lang', '언어'], ['level', '단계'], ['category', '영역'], ['title', '제목']
+  ['id', '아이디'], ['lang', '언어'], ['level', '단계'], ['category', '영역'], ['title', '제목'],
+  ['author', '지은이'], ['pages', '쪽수']
 ];
 var CATALOG_FIELDS = [
   ['id', '아이디'], ['lang', '언어'], ['title', '제목'], ['series', '시리즈'], ['author', '지은이'],
