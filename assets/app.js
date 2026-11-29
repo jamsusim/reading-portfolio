@@ -706,6 +706,7 @@
         '</div>' +
         '<div class="progress" style="margin-top:14px"><i style="width:' + englishPct + '%;background:#5E8C74"></i></div>' +
         '<div class="tiny muted" style="margin-top:6px">영어 시간 ' + R.fmtMinShort(m.english) + ' · 그 밖의 학습 ' + R.fmtMinShort(Math.max(0, m.totalAll - m.english)) + '</div>' +
+        '<button class="btn primary block" style="margin-top:12px" data-act="batch-study">📝 한 번에 입력</button>' +
       '</div>' +
 
       '<div class="card">' +
@@ -911,7 +912,8 @@
     if (dow === 0) cls.push('sun');
     if (dow === 6) cls.push('sat');
 
-    var label = iso + (has ? ', 기록 ' + R.fmtMin(s.total) : ', 기록 없음');
+    var label = iso + (has ? ', 기록 ' + R.fmtMin(s.total) : ', 기록 없음') +
+      (s.books.length ? ', 책 ' + s.books.length + '권' : '');
     var compact = s.total >= 60
       ? Math.floor(s.total / 60) + ':' + (s.total % 60 < 10 ? '0' : '') + (s.total % 60)
       : String(s.total);
@@ -1615,8 +1617,16 @@
     setTab(TABS.indexOf(initial) >= 0 ? initial : 'books');
 
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
+      var hadController = !!navigator.serviceWorker.controller;
+      var reloaded = false;
       window.addEventListener('load', function () {
         navigator.serviceWorker.register('sw.js').catch(function () {});
+      });
+      // 새 캐시가 활성화되면 화면을 한 번 다시 불러 새 파일을 바로 쓴다
+      navigator.serviceWorker.addEventListener('controllerchange', function () {
+        if (!hadController || reloaded) return;
+        reloaded = true;
+        location.reload();
       });
     }
   }
