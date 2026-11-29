@@ -430,6 +430,24 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
 .notice { background: #FBF0D6; border: 1px solid #F0DFB4; color: #6E5314; border-radius: 12px; padding: 11px 13px; font-size: 12.5px; }
 .notice.soft { background: var(--bg-soft); border-color: var(--line); color: var(--ink-soft); }
 
+/* ── 구글 시트 동기화 ─────────────────── */
+.brand-sub { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sync-badge {
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px;
+  background: var(--en-soft); color: #3F6B53; white-space: nowrap; cursor: default;
+}
+.sync-badge.busy { background: #FBF0D6; color: #8A6414; }
+.sync-badge.error { background: #FBE7E1; color: #A8402C; }
+.sync-status { font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; white-space: nowrap; }
+.sync-status.off { background: var(--bg-soft); color: var(--muted); }
+.sync-status.on { background: var(--en-soft); color: #3F6B53; }
+.sync-status.busy { background: #FBF0D6; color: #8A6414; }
+.sync-status.error { background: #FBE7E1; color: #A8402C; }
+.sync-card .field input[type=password] { letter-spacing: .08em; }
+.switch-row { display: flex; align-items: flex-start; gap: 8px; font-size: 13.5px; font-weight: 600; color: var(--ink-soft); cursor: pointer; }
+.switch-row input { width: 18px; height: 18px; accent-color: var(--primary); margin-top: 1px; flex: 0 0 18px; }
+
 /* ── 제목 자동완성 ──────────────────────── */
 .ac-field { position: relative; }
 .ac-wrap { position: relative; }

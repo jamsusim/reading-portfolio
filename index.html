@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>독서·학습 포트폴리오</title>
-<meta name="description" content="우리집 독서·학습 기록장. 책벌레, 집중·흘려듣기, 학습노트 달력, 우리집책장. 모든 기록은 이 브라우저에만 저장됩니다.">
+<meta name="description" content="우리집 독서·학습 기록장. 책벌레, 집중·흘려듣기, 학습노트 달력, 우리집책장. 기록은 이 브라우저에 저장되고, 원하면 구글 시트로 폰·PC를 연결할 수 있습니다.">
 <meta name="theme-color" content="#FBF6EF">
 
 <!-- iPhone 홈 화면에 추가했을 때 앱처럼 실행 -->
@@ -38,7 +38,10 @@
       </span>
       <span class="brand-text">
         <strong id="brandTitle">독서·학습 포트폴리오</strong>
-        <small>우리집 기록장</small>
+        <span class="brand-sub">
+          <small>우리집 기록장</small>
+          <span class="sync-badge" id="syncBadge" hidden></span>
+        </span>
       </span>
     </div>
     <nav class="top-nav" id="topNav" aria-label="주요 메뉴">
@@ -54,7 +57,7 @@
 <main id="view" tabindex="-1" class="view"></main>
 
 <footer class="app-footer">
-  <p>기록은 이 기기의 브라우저에만 저장됩니다. 설정·백업에서 가끔 파일로 내려받아 두세요.</p>
+  <p>기록은 이 기기의 브라우저에 저장됩니다. 설정·백업에서 구글 시트 동기화를 켜거나 가끔 파일로 내려받아 두세요.</p>
 </footer>
 
 <nav class="bottom-nav" id="bottomNav" aria-label="주요 메뉴">

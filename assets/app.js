@@ -214,6 +214,7 @@
     var el = $('#brandTitle');
     if (el) el.textContent = t;
     document.title = t;
+    updateSyncBadge();
   }
 
   /* ══ 책벌레 ══════════════════════════ */
@@ -686,6 +687,269 @@
     }
     if (!it.pages && it.isbn) fillPagesByIsbn(it.isbn);
     toast(it.pages ? '책 정보를 채웠어요' : '책 정보를 채웠어요 · 쪽수를 확인해 주세요');
+  }
+
+  /* ══ 구글 시트 동기화 ═══════════════════
+     서버 없이 구글 앱스 스크립트 하나로 폰·PC 기록을 맞춘다.
+     주소와 암호는 이 기기 브라우저(SYNC_KEY)에만 있고, 시트에는 기록만 간다. */
+
+  var syncState = { busy: false, applying: false, status: 'off', lastError: '', lastSyncAt: null, timer: 0 };
+  var SYNC_DEBOUNCE = 800;
+
+  function syncCfg() { return R.loadSyncConfig(); }
+
+  function fmtSyncTime(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    var now = new Date();
+    var hh = (d.getHours() < 10 ? '0' : '') + d.getHours();
+    var mm = (d.getMinutes() < 10 ? '0' : '') + d.getMinutes();
+    if (d.toDateString() === now.toDateString()) return '오늘 ' + hh + ':' + mm;
+    return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hh + ':' + mm;
+  }
+
+  function syncStatusText() {
+    var c = syncCfg();
+    if (!R.isSyncReady(c)) return '연결 안 됨';
+    if (syncState.busy) return '동기화 중…';
+    if (syncState.status === 'error') return '오프라인/오류';
+    var t = syncState.lastSyncAt || c.lastSyncAt;
+    return '연결됨' + (t ? ' · 마지막 동기화 ' + fmtSyncTime(t) : '');
+  }
+
+  function updateSyncBadge() {
+    var el = $('#syncBadge');
+    if (!el) return;
+    var c = syncCfg();
+    if (!R.isSyncReady(c)) { el.hidden = true; el.textContent = ''; return; }
+    var cls = syncState.busy ? 'busy' : (syncState.status === 'error' ? 'error' : 'on');
+    el.hidden = false;
+    el.className = 'sync-badge ' + cls;
+    el.textContent = '☁️ ' + (syncState.busy ? '동기화 중' : (syncState.status === 'error' ? '시트 오류' : '시트 연결'));
+    el.title = syncStatusText();
+  }
+
+  function refreshSyncPanel() {
+    var st = $('#syncStatus');
+    if (st) {
+      var c = syncCfg();
+      st.className = 'sync-status ' + (!R.isSyncReady(c) ? 'off' : syncState.busy ? 'busy' : syncState.status === 'error' ? 'error' : 'on');
+      st.textContent = syncStatusText();
+    }
+    var hint = $('#syncPinHint');
+    if (hint) hint.hidden = !syncCfg().pin;
+    updateSyncBadge();
+  }
+
+  function syncStart() {
+    syncState.busy = true;
+    refreshSyncPanel();
+  }
+
+  function syncEnd() {
+    syncState.busy = false;
+    refreshSyncPanel();
+  }
+
+  function syncMarkOk() {
+    syncState.status = 'ok';
+    syncState.lastError = '';
+    syncState.lastSyncAt = new Date().toISOString();
+    var c = syncCfg();
+    c.lastSyncAt = syncState.lastSyncAt;
+    R.saveSyncConfig(c);
+    refreshSyncPanel();
+  }
+
+  function syncFail(code, message, silent) {
+    syncState.status = 'error';
+    syncState.lastError = message || '';
+    refreshSyncPanel();
+    var out = $('#syncResult');
+    if (out && !silent) {
+      var msg = code === 'pin' ? '동기화 암호가 맞지 않아요. 앱스 스크립트의 SYNC_PIN 과 똑같이 적어 주세요.'
+        : code === 'setup' ? '앱스 스크립트의 SYNC_PIN 에 먼저 암호를 적어 주세요.'
+          : (message || '시트와 연결하지 못했어요.');
+      out.innerHTML = '⚠️ ' + R.esc(msg);
+    }
+    if (!silent) toast(code === 'pin' ? '동기화 암호가 맞지 않아요' : (code === 'setup' ? '앱스 스크립트 암호를 먼저 정해 주세요' : '동기화하지 못했어요'));
+  }
+
+  function syncGetJson(url, ms) {
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        if (ctrl) { try { ctrl.abort(); } catch (e) {} }
+        reject(new Error('timeout'));
+      }, ms || 15000);
+      fetch(url, ctrl ? { signal: ctrl.signal, cache: 'no-store' } : { cache: 'no-store' })
+        .then(function (res) { return res.text(); })
+        .then(function (text) {
+          if (done) return;
+          done = true; clearTimeout(timer);
+          try { resolve(JSON.parse(String(text || '').replace(/^\)\]\}'\n/, ''))); }
+          catch (e) { reject(new Error('json')); }
+        })
+        .catch(function (err) {
+          if (done) return;
+          done = true; clearTimeout(timer); reject(err);
+        });
+    });
+  }
+
+  // 앱스 스크립트가 CORS를 막으면 JSONP로 한 번 더
+  function syncJsonp(url) {
+    return new Promise(function (resolve, reject) {
+      var name = '__rpSyncJsonp' + (++jsonpSeq);
+      var script = document.createElement('script');
+      var done = false;
+      var timer = setTimeout(function () { finish(new Error('timeout')); }, 15000);
+      function finish(err, data) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        try { delete window[name]; } catch (e) { window[name] = undefined; }
+        if (script && script.parentNode) script.parentNode.removeChild(script);
+        if (err) reject(err); else resolve(data);
+      }
+      window[name] = function (data) { finish(null, data); };
+      script.onerror = function () { finish(new Error('jsonp')); };
+      script.src = url + (url.indexOf('?') >= 0 ? '&' : '?') + 'callback=' + name;
+      document.head.appendChild(script);
+    });
+  }
+
+  // text/plain 으로 보내면 사전 요청(preflight)이 없어 앱스 스크립트로 바로 간다
+  function syncPost(body) {
+    var c = syncCfg();
+    var opts = { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body };
+    return fetch(c.url, opts).then(function (res) {
+      return res.text();
+    }).then(function (text) {
+      try { return JSON.parse(String(text || '')); }
+      catch (e) { return { ok: true, unreadable: true }; }
+    }).catch(function (err) {
+      // 응답을 읽지 못하는 경우(no-cors)라도 시트에는 저장됐을 수 있어 한 번 더 보낸다.
+      // 같은 내용을 통째로 덮어쓰는 방식이라 두 번 저장돼도 결과는 같다.
+      var opts2 = { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body };
+      return fetch(c.url, opts2).then(function () {
+        return { ok: true, unreadable: true };
+      }).catch(function () { throw err; });
+    });
+  }
+
+  function syncPull(silent) {
+    var c = syncCfg();
+    if (!R.isSyncReady(c)) return Promise.resolve(false);
+    var url = R.buildPullUrl(c.url, c.pin, Date.now());
+    syncStart();
+    return syncGetJson(url).catch(function () { return syncJsonp(url); }).then(function (raw) {
+      syncEnd();
+      var res = R.parseSyncResponse(raw);
+      if (!res.ok) {
+        syncFail(res.code, res.message, silent);
+        return false;
+      }
+      syncMarkOk();
+      if (res.empty) {
+        // 시트가 아직 비어 있으면 이 기기 기록을 올려 둔다
+        if (R.hasRecords(R.buildSyncPayload())) {
+          if (!silent) toast('연결됐어요. 이 기기 기록을 시트에 올려 둘게요');
+          syncPush(true);
+        } else if (!silent) toast('연결됐어요. 시트가 아직 비어 있어요');
+        return true;
+      }
+      var which = R.syncDecision(res.data);
+      if (which === R.syncSource.remote) {
+        syncState.applying = true;
+        var applied = R.applySyncPayload(res.data, res.updatedAt);
+        syncState.applying = false;
+        if (!applied.ok) { syncFail('shape', applied.message, silent); return false; }
+        render();
+        toast('구글 시트에서 최신 기록을 불러왔어요');
+        return true;
+      }
+      if (which === R.syncSource.local) {
+        if (syncCfg().autoSync) syncPush(true);
+        else if (!silent) toast('연결됐어요. 이 기기 기록이 더 최신이라 시트는 그대로 두었어요');
+        return true;
+      }
+      if (!silent) toast('연결됐어요');
+      return true;
+    }).catch(function () {
+      syncEnd();
+      syncFail('', '시트에 연결하지 못했어요. 주소와 배포 설정(액세스: 모든 사용자)을 확인해 주세요.', silent);
+      return false;
+    });
+  }
+
+  function syncPush(silent) {
+    var c = syncCfg();
+    if (!R.isSyncReady(c)) return Promise.resolve(false);
+    var body = R.buildPushBody(c.pin, R.buildSyncPayload());
+    var out = $('#syncResult');
+    if (out && !silent) out.textContent = '시트로 보내는 중…';
+    syncStart();
+    return syncPost(body).then(function (raw) {
+      syncEnd();
+      var res = R.parseSyncResponse(raw);
+      if (!res.ok) {
+        syncFail(res.code, res.message, silent);
+        return false;
+      }
+      var wasUnreadable = !!(raw && raw.unreadable);
+      syncMarkOk();
+      if (out && !silent) {
+        out.innerHTML = wasUnreadable
+          ? '✅ 보냈어요 · 답을 읽지 못했지만 시트에는 저장됐을 거예요. 잠시 뒤 화면을 다시 열어 확인해 주세요.'
+          : '✅ 시트에 저장했어요 · ' + (res.counts ? '책 ' + res.counts.books + ' · 듣기 ' + res.counts.listening + ' · 학습 ' + res.counts.study + '건' : '');
+      }
+      if (!silent) toast('구글 시트로 보냈어요');
+      return true;
+    }).catch(function () {
+      syncEnd();
+      syncFail('', '시트로 보내지 못했어요. 인터넷 연결을 확인해 주세요.', silent);
+      return false;
+    });
+  }
+
+  // 기록이 바뀌면 잠깐 모았다가 한 번만 보낸다
+  function scheduleSyncPush() {
+    if (syncState.applying) return;
+    var c = syncCfg();
+    if (!R.isSyncReady(c) || !c.autoSync) return;
+    if (syncState.timer) clearTimeout(syncState.timer);
+    syncState.timer = setTimeout(function () {
+      syncState.timer = 0;
+      syncPush(true);
+    }, SYNC_DEBOUNCE);
+  }
+
+  function syncConnect() {
+    var c = syncCfg();
+    if (!R.isSyncReady(c)) {
+      toast('웹 앱 주소와 동기화 암호를 먼저 적어 주세요');
+      var u = $('#syncUrl');
+      if (u) u.focus();
+      return;
+    }
+    var out = $('#syncResult');
+    if (out) out.textContent = '연결 확인 중…';
+    syncPull(false);
+  }
+
+  function syncDisconnect() {
+    if (!confirm('이 기기에서 시트 동기화를 끊을까요? 시트에 저장된 기록은 그대로 남아 있어요.')) return;
+    R.clearSyncConfig();
+    syncState.status = 'off';
+    syncState.lastSyncAt = null;
+    syncState.lastError = '';
+    render();
+    toast('동기화 연결을 해제했어요');
   }
 
   /* ══ 듣기 기록 ═══════════════════════ */
@@ -1437,6 +1701,46 @@
 
   /* ══ 설정·백업 ════════════════════════ */
 
+  // 설정 화면의 '구글 시트 실시간 동기화' 카드
+  function syncCardHtml() {
+    var c = syncCfg();
+    var ready = R.isSyncReady(c);
+    var cls = !ready ? 'off' : syncState.busy ? 'busy' : syncState.status === 'error' ? 'error' : 'on';
+    return '<div class="card sync-card">' +
+        '<div class="card-title"><h3>구글 시트 실시간 동기화 <span class="tiny muted">(폰·PC 연동)</span></h3>' +
+          '<span class="sync-status ' + cls + '" id="syncStatus">' + R.esc(syncStatusText()) + '</span></div>' +
+        '<p class="desc tiny muted">폰에서 적은 기록이 구글 시트를 거친 뒤 PC에도 나타나고, PC에서 적은 기록은 폰에도 나타나요. 주소와 암호는 <b>이 기기에만</b> 저장되고 동기화에는 기록과 목표만 오른다요.</p>' +
+        '<form data-form="sync-settings" novalidate>' +
+          '<div class="field"><label for="syncUrl">웹 앱 주소</label>' +
+            '<input type="url" id="syncUrl" name="syncUrl" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec" value="' + R.esc(c.url) + '">' +
+          '</div>' +
+          '<div class="field" style="margin-top:10px"><label for="syncPin">동기화 암호 (PIN)</label>' +
+            '<input type="password" id="syncPin" name="syncPin" autocomplete="new-password" spellcheck="false" placeholder="' + (c.pin ? '저장된 암호를 쓰려면 비워 두세요' : '앱스 스크립트에 적은 암호') + '">' +
+            (c.pin ? '<p class="tiny muted" id="syncPinHint">암호가 저장돼 있어요. 바꿀 때만 새로 적으면 됩니다.</p>' : '') +
+          '</div>' +
+          '<label class="switch-row" style="margin-top:10px">' +
+            '<input type="checkbox" id="syncAuto" name="autoSync"' + (c.autoSync ? ' checked' : '') + '>' +
+            '<span>자동 동기화 <span class="tiny muted">(기록을 더할 때마다 시트로 보내기)</span></span>' +
+          '</label>' +
+          '<div class="row" style="gap:8px;margin-top:12px">' +
+            '<button type="submit" class="btn small primary">연결 시험 및 불러오기</button>' +
+            (ready ? '<button type="button" class="btn small" data-act="sync-push">지금 시트로 보내기</button>' : '') +
+            (ready ? '<button type="button" class="link-btn danger" data-act="sync-disconnect">연결 해제</button>' : '') +
+          '</div>' +
+          '<div class="tiny muted" id="syncResult" style="margin-top:8px"></div>' +
+        '</form>' +
+        '<details class="net-help">' +
+          '<summary>구글 시트와 연결하는 법 (3단계)</summary>' +
+          '<ol>' +
+            '<li>기록 시트를 열어 <b>확장 프로그램 → Apps Script</b>를 누르고, 받은 <b>sheet-sync.gs</b> 내용을 전부 붙여 넣어요. 맨 위 <b>SYNC_PIN</b> 을 나만 아는 암호로 바꾸고 저장해요.</li>' +
+            '<li><b>배포 → 새 배포</b>에서 유형 <b>웹 앱</b>, 실행 <b>나</b>, 액세스 <b>모든 사용자</b>로 배포하고 나온 주소(<b>…/exec</b>)를 복사해요.</li>' +
+            '<li>위 <b>웹 앱 주소</b>와 같은 암호를 넣고 <b>연결 시험 및 불러오기</b>를 누르면 끝! 시트에 books·listening·studyLogs·shelf·settings 탭이 자동으로 생겨요.</li>' +
+          '</ol>' +
+          '<p class="tiny muted" style="margin-top:6px">처음 연결할 때 시트가 비어 있으면 이 기기 기록을 올려 둡니다. 코드를 고쳤다면 배포 관리에서 <b>새 버전</b>으로 다시 배포해야 바뀐 내용이 반영돼요.</p>' +
+        '</details>' +
+      '</div>';
+  }
+
   function viewSettings() {
     var s = R.state.settings;
     var c = R.counts();
@@ -1468,6 +1772,8 @@
               '<button type="submit" class="btn">저장</button>' +
             '</form>' +
           '</div>' +
+
+          syncCardHtml() +
 
           '<div class="card">' +
             '<div class="card-title"><h3>인터넷 책 검색 연결 <span class="tiny muted">(선택)</span></h3>' +
@@ -1534,8 +1840,8 @@
           '<li><b>홈 화면에 추가</b>를 선택하고 이름을 정합니다.</li>' +
           '<li>홈 화면의 아이콘으로 앱처럼 열 수 있어요.</li>' +
         '</ol>' +
-        '<div class="notice soft" style="margin-top:12px">기록은 이 브라우저(이 기기)에만 저장돼요. 다른 기기와 나누려면 JSON 파일로 내려받아 옮겨 주세요. 사파리에서 <b>방문 기록 지우기</b>를 하면 기록도 지워질 수 있으니 가끔 꼭 백업해 주세요.</div>' +
-        '<p class="tiny muted" style="margin-top:12px">버전 1.3 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 인터넷에서 책 찾기 · 우리집책장 · 백업</p>' +
+        '<div class="notice soft" style="margin-top:12px">기록은 이 브라우저(이 기기)에 저장돼요. 폰·PC를 함께 쓰려면 위의 <b>구글 시트 실시간 동기화</b>를 연결하거나 JSON 파일로 내려받아 옮겨 주세요. 사파리에서 <b>방문 기록 지우기</b>를 하면 기록도 지워질 수 있으니 가끔 꼭 백업해 주세요.</div>' +
+        '<p class="tiny muted" style="margin-top:12px">버전 1.4 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 인터넷에서 책 찾기 · 우리집책장 · 구글 시트 동기화 · 백업</p>' +
       '</div>';
   }
 
@@ -1557,6 +1863,9 @@
     if (act === 'net-search') { netSearch(); return; }
     if (act === 'net-close') { netReset(); return; }
     if (act === 'net-pick') { netPick(btn.getAttribute('data-i')); return; }
+
+    if (act === 'sync-push') { syncPush(false); return; }
+    if (act === 'sync-disconnect') { syncDisconnect(); return; }
 
     if (act === 'test-proxy') {
       var out = $('#netProxyResult');
@@ -1875,6 +2184,26 @@
       return;
     }
 
+    if (kind === 'sync-settings') {
+      var f9 = new FormData(form);
+      var rawSync = String(f9.get('syncUrl') || '').trim();
+      var fixedSync = R.normSyncUrl(rawSync);
+      if (rawSync && !fixedSync) { toast('웹 앱 주소가 올바르지 않아요. https:// 로 시작하는 …/exec 주소를 넣어 주세요'); return; }
+      var cur = syncCfg();
+      var pinIn = R.normSyncPin(f9.get('syncPin'));
+      var nextCfg = R.saveSyncConfig({
+        url: fixedSync,
+        pin: pinIn || cur.pin,
+        autoSync: !!f9.get('autoSync'),
+        lastSyncAt: cur.lastSyncAt
+      });
+      render();
+      if (!nextCfg.url) { toast('동기화 연결을 비웠어요'); return; }
+      if (!nextCfg.pin) { toast('동기화 암호를 적어 주세요'); var pe = $('#syncPin'); if (pe) pe.focus(); return; }
+      syncConnect();
+      return;
+    }
+
     if (kind === 'net-settings') {
       var f8 = new FormData(form);
       var rawUrl = String(f8.get('proxyUrl') || '').trim();
@@ -1996,6 +2325,15 @@
     if (t.id === 'filterStatus') { ui.bookFilter.status = t.value; refreshBookList(); return; }
     if (t.id === 'filterLevel') { ui.bookFilter.level = t.value; refreshBookList(); return; }
     if (t.id === 'filterCat') { ui.bookFilter.category = t.value; refreshBookList(); return; }
+
+    if (t.id === 'syncAuto') {
+      var sc = syncCfg();
+      sc.autoSync = !!t.checked;
+      R.saveSyncConfig(sc);
+      updateSyncBadge();
+      toast(t.checked ? '자동 동기화를 켰어요' : '자동 동기화를 껐어요');
+      return;
+    }
 
     if (t.id === 'lsDate') {
       ui.listenDraft.date = R.isValidIso(t.value) ? t.value : R.todayStr();
@@ -2153,6 +2491,20 @@
     var initial = location.hash.replace('#', '');
     setTab(TABS.indexOf(initial) >= 0 ? initial : 'books');
 
+    /* 구글 시트 동기화: 기록이 저장될 때마다 잠깐 모았다가 시트로 보내고,
+       앱을 열면 시트에 더 새 기록이 있는지 조용히 확인한다 */
+    R.setSaveHook(function () { scheduleSyncPush(); });
+    var savedCfg = syncCfg();
+    syncState.lastSyncAt = savedCfg.lastSyncAt;
+    updateSyncBadge();
+    if (R.isSyncReady(savedCfg) && savedCfg.autoSync) {
+      setTimeout(function () { syncPull(true); }, 600);
+    }
+    window.addEventListener('online', function () {
+      var onCfg = syncCfg();
+      if (R.isSyncReady(onCfg) && onCfg.autoSync) syncPull(true);
+    });
+
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
       window.addEventListener('load', function () {
         navigator.serviceWorker.register('sw.js').catch(function () {});
@@ -2171,6 +2523,11 @@
       state: function () { return netState; },
       setItems: function (list) { netState.items = list || []; },
       render: netRender, pick: netPick, reset: netReset, search: netSearch
+    },
+    sync: {
+      state: function () { return syncState; },
+      pull: syncPull, push: syncPush, connect: syncConnect,
+      schedule: scheduleSyncPush, card: syncCardHtml, statusText: syncStatusText
     }
   };
 })();

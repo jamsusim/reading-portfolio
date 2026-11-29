@@ -3,6 +3,8 @@
   'use strict';
 
   var STORE_KEY = 'readingPortfolio.v1';
+  var SYNC_KEY = 'readingPortfolio.sync.v1';
+  var SYNC_APP = 'reading-portfolio';
   var SCHEMA_VERSION = 1;
 
   var LANGS = { ko: '한글책', en: '영어책' };
@@ -278,15 +280,23 @@
     return state;
   }
 
-  function save() {
-    state.updatedAt = new Date().toISOString();
+  var saveHook = null;
+
+  // 저장될 때마다 부르고 싶은 일(구글 시트로 보내기 등)을 걸어 둔다
+  function setSaveHook(fn) { saveHook = typeof fn === 'function' ? fn : null; }
+
+  function save(opts) {
+    // 다른 기기에서 불러온 기록을 그대로 두고 저장할 때는 시각을 바꾸지 않는다
+    if (!(opts && opts.keepUpdatedAt)) state.updatedAt = new Date().toISOString();
+    var ok = true;
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify(state));
-      return true;
     } catch (e) {
       console.error('저장 실패', e);
-      return false;
+      ok = false;
     }
+    if (saveHook) { try { saveHook(state, ok); } catch (err) { console.warn('저장 뒤 할 일 실패', err); } }
+    return ok;
   }
 
   /* ── 계산 ────────────────────────────── */
@@ -1269,6 +1279,183 @@
     return { ok: true };
   }
 
+  /* ── 구글 시트 동기화 (선택) ─────────────
+     웹 앱 주소와 암호(PIN)는 기기마다 따로 두고(SYNC_KEY), 시트와 주고받는 것은
+     기록과 목표뿐이다. 주소·암호는 백업 파일에도 시트에도 들어가지 않는다. */
+
+  function defaultSyncConfig() {
+    return { url: '', pin: '', autoSync: true, lastSyncAt: null, lastResult: '' };
+  }
+
+  // 'script.google.com/macros/s/…/exec' 처럼 https:// 를 빠뜨려도 알아서 붙인다
+  function normSyncUrl(v) {
+    var s = String(v == null ? '' : v).trim();
+    if (!s) return '';
+    if (/^http:\/\//i.test(s)) s = 'https://' + s.slice(7);
+    if (!/^https?:\/\//i.test(s)) {
+      if (/^[\w.-]+\.[a-z]{2,}(\/|$|\?|#)/i.test(s)) s = 'https://' + s;
+      else return '';
+    }
+    if (!/^https:\/\//i.test(s)) return '';
+    return s.slice(0, 600);
+  }
+
+  function normSyncPin(v) {
+    return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 60);
+  }
+
+  function normalizeSyncConfig(raw) {
+    var c = defaultSyncConfig();
+    if (raw && typeof raw === 'object') {
+      c.url = normSyncUrl(raw.url);
+      c.pin = normSyncPin(raw.pin);
+      c.autoSync = raw.autoSync === false ? false : true;
+      c.lastSyncAt = typeof raw.lastSyncAt === 'string' ? raw.lastSyncAt : null;
+      c.lastResult = typeof raw.lastResult === 'string' ? raw.lastResult.slice(0, 200) : '';
+    }
+    return c;
+  }
+
+  function loadSyncConfig() {
+    try {
+      var raw = localStorage.getItem(SYNC_KEY);
+      return normalizeSyncConfig(raw ? JSON.parse(raw) : null);
+    } catch (e) {
+      return defaultSyncConfig();
+    }
+  }
+
+  function saveSyncConfig(cfg) {
+    var c = normalizeSyncConfig(cfg);
+    try {
+      localStorage.setItem(SYNC_KEY, JSON.stringify(c));
+    } catch (e) {
+      console.warn('동기화 설정을 저장하지 못했습니다.', e);
+    }
+    return c;
+  }
+
+  function clearSyncConfig() {
+    try { localStorage.removeItem(SYNC_KEY); } catch (e) { /* 무시 */ }
+    return defaultSyncConfig();
+  }
+
+  function isSyncReady(cfg) {
+    var c = cfg || loadSyncConfig();
+    return !!(c && c.url && c.pin);
+  }
+
+  function buildPullUrl(url, pin, stamp) {
+    var base = normSyncUrl(url);
+    if (!base) return '';
+    var sep = base.indexOf('?') >= 0 ? '&' : '?';
+    return base + sep + 'action=pull&pin=' + encodeURIComponent(normSyncPin(pin)) +
+      (stamp ? '&_=' + encodeURIComponent(String(stamp)) : '');
+  }
+
+  function dataCounts(d) {
+    var s = d || {};
+    function len(v) { return Array.isArray(v) ? v.length : 0; }
+    return {
+      books: len(s.books),
+      listening: len(s.listening),
+      study: len(s.studyLogs) || len(s.study),
+      shelf: len(s.shelf),
+      catalog: len(s.catalog)
+    };
+  }
+
+  function hasRecords(d) {
+    var c = dataCounts(d);
+    return (c.books + c.listening + c.study + c.shelf + c.catalog) > 0;
+  }
+
+  // 시트로 보낼 모양 — study 는 시트 탭 이름(studyLogs)에 맞춰 보낸다.
+  // 주소·암호(동기화 설정)와 이 기기 전용 책 검색 주소는 넣지 않는다.
+  function buildSyncPayload() {
+    return {
+      app: SYNC_APP,
+      version: SCHEMA_VERSION,
+      updatedAt: state.updatedAt || new Date().toISOString(),
+      settings: {
+        goalKo: state.settings.goalKo,
+        goalEn: state.settings.goalEn,
+        profile: state.settings.profile
+      },
+      books: state.books,
+      listening: state.listening,
+      studyLogs: state.study,
+      shelf: state.shelf,
+      catalog: state.catalog
+    };
+  }
+
+  // 앱스 스크립트는 Content-Type: text/plain 으로 받는다 (브라우저의 CORS 사전 요청을 피하려고)
+  function buildPushBody(pin, data) {
+    return JSON.stringify({ action: 'push', pin: normSyncPin(pin), data: data || buildSyncPayload() });
+  }
+
+  // 시트 응답 풀기 — { ok, data, updatedAt } / { ok:false, error, code }
+  function parseSyncResponse(raw) {
+    if (!raw || typeof raw !== 'object') {
+      return { ok: false, message: '시트에서 답을 읽지 못했어요.', code: 'shape' };
+    }
+    if (raw.ok === false) {
+      return {
+        ok: false,
+        message: String(raw.error || '동기화하지 못했어요.').slice(0, 200),
+        code: String(raw.code || 'error')
+      };
+    }
+    var payload = raw.data || raw.state || null;
+    if (!payload || typeof payload !== 'object') {
+      return { ok: true, data: null, updatedAt: null, empty: true, counts: raw.counts || dataCounts(null) };
+    }
+    var updatedAt = String(payload.updatedAt || raw.updatedAt || '') || null;
+    return {
+      ok: true,
+      data: payload,
+      updatedAt: updatedAt,
+      empty: !hasRecords(payload),
+      counts: raw.counts || dataCounts(payload)
+    };
+  }
+
+  var syncSource = { remote: 'remote', local: 'local', none: 'none' };
+
+  // 시트와 이 기기 중 어느 쪽을 쓸지 — 시트가 비었으면 올리고, 시트가 더 새로우면 내려받는다
+  function syncDecision(remote) {
+    if (!remote || typeof remote !== 'object' || !hasRecords(remote)) return syncSource.none;
+    if (!hasRecords(state)) return syncSource.remote;
+    var rTs = String(remote.updatedAt || '');
+    var lTs = String(state.updatedAt || '');
+    if (rTs && (!lTs || rTs > lTs)) return syncSource.remote;
+    return syncSource.local;
+  }
+
+  // 시트에서 받은 기록으로 이 기기 기록을 바꾼다 (목표·이름은 시트 값으로, 검색 주소는 이 기기 값 유지)
+  function applySyncPayload(data, updatedAt) {
+    if (!data || typeof data !== 'object' || !hasRecords(data) && !data.settings) {
+      return { ok: false, message: '시트에서 읽은 기록이 비어 있어요.' };
+    }
+    var keepProxy = state.settings.bookSearchProxyUrl;
+    var next = normalizeLoaded({
+      version: SCHEMA_VERSION,
+      settings: data.settings || {},
+      books: data.books,
+      listening: data.listening,
+      study: data.studyLogs || data.study,
+      shelf: data.shelf,
+      catalog: data.catalog,
+      updatedAt: updatedAt || data.updatedAt || null
+    });
+    next.settings.bookSearchProxyUrl = keepProxy;
+    if (!next.updatedAt) next.updatedAt = new Date().toISOString();
+    state = next;
+    save({ keepUpdatedAt: true });
+    return { ok: true, counts: counts() };
+  }
+
   function counts() {
     return {
       books: state.books.length,
@@ -1390,6 +1577,16 @@
     normBook: normBook, normListening: normListening, normStudy: normStudy, normShelf: normShelf,
     normCatalog: normCatalog, normLevel: normLevel,
     buildCSV: buildCSV, buildJSON: buildJSON, importCSV: importCSV, importJSON: importJSON,
-    counts: counts, fillDemo: fillDemo, parseCSVText: parseCSVText
+    counts: counts, fillDemo: fillDemo, parseCSVText: parseCSVText,
+    setSaveHook: setSaveHook,
+    SYNC_KEY: SYNC_KEY,
+    defaultSyncConfig: defaultSyncConfig,
+    normSyncUrl: normSyncUrl, normSyncPin: normSyncPin,
+    normalizeSyncConfig: normalizeSyncConfig,
+    loadSyncConfig: loadSyncConfig, saveSyncConfig: saveSyncConfig, clearSyncConfig: clearSyncConfig,
+    isSyncReady: isSyncReady, buildPullUrl: buildPullUrl, buildPushBody: buildPushBody,
+    buildSyncPayload: buildSyncPayload, parseSyncResponse: parseSyncResponse,
+    syncDecision: syncDecision, applySyncPayload: applySyncPayload, syncSource: syncSource,
+    dataCounts: dataCounts, hasRecords: hasRecords
   };
 })(window);
