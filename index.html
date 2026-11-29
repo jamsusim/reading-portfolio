@@ -95,5 +95,18 @@
 
 <script src="assets/lib.js"></script>
 <script src="assets/app.js"></script>
+<script>
+/* 새 버전이 설치되면 화면을 한 번 다시 불러 최신 파일을 바로 쓴다(무한 새로고침 방지 장치 포함) */
+(function () {
+  if (!('serviceWorker' in navigator) || location.protocol !== 'https:') return;
+  var hadController = !!navigator.serviceWorker.controller;
+  var reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', function () {
+    if (!hadController || reloaded) return;
+    reloaded = true;
+    location.reload();
+  });
+})();
+</script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 /* 오프라인에서도 열리도록 핵심 파일을 저장해 두는 서비스 워커
    파일을 고쳐서 올릴 때는 아래 CACHE 이름의 v1 숫자를 올려 주세요(v2, v3 …). */
-var CACHE = 'reading-portfolio-v3';
+var CACHE = 'reading-portfolio-v4';
 var ASSETS = [
   './',
   './index.html',
@@ -17,7 +17,9 @@ var ASSETS = [
 self.addEventListener('install', function (event) {
   event.waitUntil(
     caches.open(CACHE).then(function (cache) {
-      return cache.addAll(ASSETS).catch(function () {});
+      // 브라우저 HTTP 캐시에 남은 옛 파일을 쓰지 않도록 새로 받아 온다
+      var reqs = ASSETS.map(function (u) { return new Request(u, { cache: 'reload' }); });
+      return cache.addAll(reqs).catch(function () {});
     }).then(function () { return self.skipWaiting(); })
   );
 });

@@ -1617,16 +1617,8 @@
     setTab(TABS.indexOf(initial) >= 0 ? initial : 'books');
 
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
-      var hadController = !!navigator.serviceWorker.controller;
-      var reloaded = false;
       window.addEventListener('load', function () {
         navigator.serviceWorker.register('sw.js').catch(function () {});
-      });
-      // 새 캐시가 활성화되면 화면을 한 번 다시 불러 새 파일을 바로 쓴다
-      navigator.serviceWorker.addEventListener('controllerchange', function () {
-        if (!hadController || reloaded) return;
-        reloaded = true;
-        location.reload();
       });
     }
   }
