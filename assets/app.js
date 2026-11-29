@@ -1737,6 +1737,7 @@
             '<li>위 <b>웹 앱 주소</b>와 같은 암호를 넣고 <b>연결 시험 및 불러오기</b>를 누르면 끝! 시트에 books·listening·studyLogs·shelf·settings 탭이 자동으로 생겨요.</li>' +
           '</ol>' +
           '<p class="tiny muted" style="margin-top:6px">처음 연결할 때 시트가 비어 있으면 이 기기 기록을 올려 둡니다. 코드를 고쳤다면 배포 관리에서 <b>새 버전</b>으로 다시 배포해야 바뀐 내용이 반영돼요.</p>' +
+          '<p class="tiny muted" style="margin-top:4px">시트에 직접 적어 둔 다른 탭(예: 손으로 만든 기록장)은 자동으로 합쳐지지 않아요. 그 기록을 앱으로 가져오려면 <b>파일에서 가져오기</b>로 한 번 넣어 주세요.</p>' +
         '</details>' +
       '</div>';
   }
