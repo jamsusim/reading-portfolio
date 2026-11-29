@@ -551,7 +551,8 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
 .en-head .pill.en { background: var(--en-soft); color: #3F6B53; }
 .en-total { font-size: 19px; font-weight: 800; letter-spacing: -.02em; }
 .en-head .hint { font-size: 11.5px; color: var(--muted); margin-left: auto; }
-.en-bars .cat-bar { grid-template-columns: 58px 1fr 104px; }
+.en-bars .cat-bar { grid-template-columns: 74px 1fr 98px; }
+.en-bars .cat-bar .name { white-space: nowrap; }
 .en-bars .cat-bar .val { font-variant-numeric: tabular-nums; }
 
 /* ── 데스크톱 ─────────────────────────── */

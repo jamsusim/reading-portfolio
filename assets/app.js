@@ -975,7 +975,7 @@
     var bars = list.map(function (r) {
       var color = R.STUDY_COLORS[r.category] || '#A79B8F';
       var pct = total > 0 ? Math.round(r.minutes / total * 100) : 0;
-      var label = r.legacy ? r.category + ' (예전)' : r.category;
+      var label = r.legacy ? '예전 영어' : r.category;
       var val = !r.minutes ? '·'
         : (o.showDays && r.days ? r.days + '일 · ' : '') + R.fmtMinShort(r.minutes) + ' · ' + pct + '%';
       return '<div class="cat-bar">' +
@@ -1439,6 +1439,8 @@
         category: btn.getAttribute('data-cat')
       });
       hideBatchSuggest();
+      var pickedInput = bb2 ? $('.bb-title', bb2) : null;
+      if (pickedInput) { pickedInput.value = ''; pickedInput.focus(); }
       return;
     }
     if (act === 'bb-del') {
