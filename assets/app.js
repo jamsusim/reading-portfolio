@@ -512,8 +512,42 @@
     });
   }
 
-  function netShowLoading(q) {
-    var box = $('#netResults');
+  /* 한글책 검색 주소(앱스 스크립트)는 CORS를 막는 경우가 있어, 안 되면 JSONP로 한 번 더 시도한다 */
+  var jsonpSeq = 0;
+  var proxyMode = 'json';
+
+  function fetchJsonp(url, ms) {
+    return new Promise(function (resolve, reject) {
+      var name = '__rpBookJsonp' + (++jsonpSeq);
+      var script = document.createElement('script');
+      var done = false;
+      var timer = setTimeout(function () { finish(new Error('timeout')); }, ms || 9000);
+      function finish(err, data) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        try { delete window[name]; } catch (e) { window[name] = undefined; }
+        if (script && script.parentNode) script.parentNode.removeChild(script);
+        if (err) reject(err); else resolve(data);
+      }
+      window[name] = function (data) { finish(null, data); };
+      script.onerror = function () { finish(new Error('jsonp')); };
+      script.src = url + (url.indexOf('?') >= 0 ? '&' : '?') + 'callback=' + name;
+      document.head.appendChild(script);
+    });
+  }
+
+  function fetchProxy(url, ms) {
+    if (proxyMode === 'jsonp') return fetchJsonp(url, ms);
+    return fetchJson(url, ms).catch(function () {
+      return fetchJsonp(url, ms).then(function (data) {
+        proxyMode = 'jsonp';
+        return data;
+      });
+    });
+  }
+
+  function netShowLoading(q) {    var box = $('#netResults');
     if (!box) return;
     box.hidden = false;
     box.innerHTML = '<div class="net-note">🔎 <b>' + R.esc(q) + '</b> 찾는 중…</div>';
@@ -578,7 +612,7 @@
     var rateLimited = false;
 
     function grab(url, kind) {
-      return fetchJson(url).then(function (data) {
+      return (kind === 'naver' ? fetchProxy(url) : fetchJson(url)).then(function (data) {
         if (kind === 'google') return R.parseGoogleBooks(data);
         if (kind === 'openlibrary') return R.parseOpenLibrary(data);
         return R.parseNaverProxy(data);
@@ -591,7 +625,6 @@
 
     var jobs = [grab(R.googleBooksUrl(q), 'google'), grab(R.openLibraryUrl(q), 'openlibrary')];
     if (proxy) jobs.push(grab(R.proxySearchUrl(proxy, q), 'naver'));
-
     Promise.all(jobs).then(function (res) {
       if (seq !== netState.seq) return;
       netState.loading = false;
@@ -1534,7 +1567,7 @@
         return;
       }
       if (out) out.textContent = '연결 확인 중…';
-      fetchJson(purl).then(function (data) {
+      fetchProxy(purl).then(function (data) {
         var items = R.parseNaverProxy(data);
         if (items.length) {
           if (out) out.innerHTML = '✅ 연결됐어요 · ' + items.length + '권 찾음 (예: ' + R.esc(items[0].title) + ')';
