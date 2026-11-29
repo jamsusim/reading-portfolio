@@ -1235,5 +1235,5 @@
   else init();
 
   /* 시험용 (콘솔에서 확인할 때만 사용) */
-  window.__rp = { ui: ui, render: render, setTab: setTab, toast: toast };
+  window.__rp = { ui: ui, render: render, setTab: setTab, toast: toast, forms: { book: bookFormHtml, listen: listenFormHtml, study: studyFormHtml } };
 })();
