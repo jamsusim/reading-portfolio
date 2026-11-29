@@ -499,9 +499,11 @@
     var docs = (data && data.docs) || [];
     return mapSearchItems(docs.map(function (d) {
       var langs = d.language || [];
+      // 제목이 한글이면 한글책, 아니면 영어판이 있는지 먼저 본다 (한 작품에 여러 언어 판본이 섮여 오기도 함)
       var lang = '';
-      if (langs.indexOf('kor') >= 0) lang = 'ko';
+      if (hasHangul(d.title)) lang = 'ko';
       else if (langs.indexOf('eng') >= 0) lang = 'en';
+      else if (langs.indexOf('kor') >= 0) lang = 'ko';
       return {
         title: d.title,
         author: (d.author_name || []).join(', '),
