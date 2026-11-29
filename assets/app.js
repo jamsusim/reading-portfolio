@@ -35,6 +35,14 @@
     }, 2000);
   }
 
+  function saveOrWarn() {
+    if (!R.save()) {
+      toast('저장 공간이 부족해 기록을 저장하지 못했어요. 사파리 일반 모드에서 다시 열어 주세요.');
+      return false;
+    }
+    return true;
+  }
+
   function starsHtml(rating) {
     if (!rating) return '';
     var out = '';
@@ -864,7 +872,7 @@
       if (!b2) return;
       if (!confirm('"' + b2.title + '" 기록을 지울까요?')) return;
       R.state.books = R.state.books.filter(function (b) { return b.id !== delId; });
-      R.save(); render(); toast('책 기록을 지웠어요');
+      saveOrWarn(); render(); toast('책 기록을 지웠어요');
       return;
     }
 
@@ -902,7 +910,7 @@
       var lid2 = btn.getAttribute('data-id');
       if (!confirm('이 듣기 기록을 지울까요?')) return;
       R.state.listening = R.state.listening.filter(function (l) { return l.id !== lid2; });
-      R.save(); render(); toast('듣기 기록을 지웠어요');
+      saveOrWarn(); render(); toast('듣기 기록을 지웠어요');
       return;
     }
 
@@ -953,7 +961,7 @@
       var sid2 = btn.getAttribute('data-id');
       if (!confirm('이 학습 기록을 지울까요?')) return;
       R.state.study = R.state.study.filter(function (s) { return s.id !== sid2; });
-      R.save(); render(); toast('학습 기록을 지웠어요');
+      saveOrWarn(); render(); toast('학습 기록을 지웠어요');
       return;
     }
 
@@ -964,7 +972,7 @@
     if (act === 'shelf-del') {
       var shid = btn.getAttribute('data-id');
       R.state.shelf = R.state.shelf.filter(function (s) { return s.id !== shid; });
-      R.save(); render(); toast('책장에서 뺐어요');
+      saveOrWarn(); render(); toast('책장에서 뺐어요');
       return;
     }
 
@@ -1017,7 +1025,7 @@
         memo: fd.get('memo') || ''
       });
       R.state.listening.push(rec);
-      R.save();
+      saveOrWarn();
       ui.listenDraft.minutes = 0;
       ui.listenDraft.rating = 0;
       ui.listenDraft.date = dateVal;
@@ -1036,7 +1044,7 @@
         category: f2.get('category') || '기타',
         title: title
       }));
-      R.save(); render(); toast('책장에 담았어요');
+      saveOrWarn(); render(); toast('책장에 담았어요');
       return;
     }
 
@@ -1044,14 +1052,14 @@
       var f3 = new FormData(form);
       R.state.settings.goalKo = Math.max(1, Math.round(Number(f3.get('goalKo')) || 300));
       R.state.settings.goalEn = Math.max(1, Math.round(Number(f3.get('goalEn')) || 1000));
-      R.save(); render(); toast('목표를 저장했어요');
+      saveOrWarn(); render(); toast('목표를 저장했어요');
       return;
     }
 
     if (kind === 'profile') {
       var f4 = new FormData(form);
       R.state.settings.profile = String(f4.get('profile') || '').trim().slice(0, 20);
-      R.save(); render(); toast('저장했어요');
+      saveOrWarn(); render(); toast('저장했어요');
       return;
     }
 
@@ -1081,7 +1089,7 @@
         data.id = editId;
         R.state.books = R.state.books.map(function (b) { return b.id === editId ? data : b; });
       }
-      R.save(); closeSheet(); render();
+      saveOrWarn(); closeSheet(); render();
       toast(kind === 'book-new' ? '책을 기록했어요' : '수정했어요');
       return;
     }
@@ -1100,7 +1108,7 @@
       });
       if (!upd.minutes) { toast('시간을 적어 주세요'); return; }
       R.state.listening = R.state.listening.map(function (l) { return l.id === id6 ? upd : l; });
-      R.save(); closeSheet(); render(); toast('수정했어요');
+      saveOrWarn(); closeSheet(); render(); toast('수정했어요');
       return;
     }
 
@@ -1122,7 +1130,7 @@
       } else {
         R.state.study = R.state.study.map(function (s) { return s.id === id7 ? entry : s; });
       }
-      R.save(); closeSheet(); render(); toast(kind === 'study-new' ? '학습 기록을 저장했어요' : '수정했어요');
+      saveOrWarn(); closeSheet(); render(); toast(kind === 'study-new' ? '학습 기록을 저장했어요' : '수정했어요');
       return;
     }
   }
