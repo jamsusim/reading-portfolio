@@ -29,9 +29,13 @@
   var AC_IDS = {
     book: {
       box: '#bkAc', title: '#bkTitle', series: '#bkSeries', author: '#bkAuthor',
-      publisher: '#bkPublisher', pages: '#bkPages', level: '#bkLevel', cat: '#bkCat', hint: '#bkAcHint'
+      publisher: '#bkPublisher', pages: '#bkPages', level: '#bkLevel', cat: '#bkCat', hint: '#bkAcHint',
+      isbn: '#bkIsbn', isbnHint: '#bkIsbnHint'
     },
-    shelf: { box: '#shAc', title: '#shTitle', author: '#shAuthor', pages: '#shPages', hint: '#shHint' }
+    shelf: {
+      box: '#shAc', title: '#shTitle', author: '#shAuthor', pages: '#shPages', hint: '#shHint',
+      isbn: '#shIsbn', isbnHint: '#shIsbnHint'
+    }
   };
 
   function sheetKind() {
@@ -187,6 +191,9 @@
     var body = $('#sheetBody');
     body.className = 'sheet-body' + (opts && opts.bodyClass ? ' ' + opts.bodyClass : '');
     body.innerHTML = '<form id="sheetForm" data-form="' + formType + '" novalidate>' + bodyHtml + '</form>';
+    // 수정 창은 이미 굴라 둔 구분을 지킨다 (ISBN 찾기가 마음대로 바꾸지 않도록)
+    var formEl = $('#sheetForm');
+    if (formEl && formEl.setAttribute) formEl.setAttribute('data-lang-touched', /-edit/.test(String(formType)) ? '1' : '0');
     $('#sheetBackdrop').hidden = false;
     document.body.style.overflow = 'hidden';
     setTimeout(function () {
@@ -372,9 +379,22 @@
     if (wrap) wrap.innerHTML = bookListHtml();
   }
 
+  // 책 추가·책장 창에 같이 들어가는 ISBN 칸 — 바코드를 찍거나 직접 적어 찾는다
+  function isbnFieldHtml(prefix, value) {
+    var id = prefix + 'Isbn';
+    return '<div class="field isbn-field">' +
+      '<label for="' + id + '">ISBN <span class="help">(바코드를 찍으면 제목·쪽수를 찾아 채워요)</span></label>' +
+      '<div class="isbn-row">' +
+        '<input type="text" id="' + id + '" name="isbn" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="24" value="' + R.esc(value || '') + '" placeholder="978... 스캔 또는 직접 입력">' +
+        '<button type="button" class="btn small scan-btn" data-act="scan-isbn">📷 바코드</button>' +
+        '<button type="button" class="btn small" data-act="isbn-lookup">ISBN 찾기</button>' +
+      '</div>' +
+      '<p class="tiny muted isbn-hint" id="' + prefix + 'IsbnHint">책 뒤쪽 바코드를 찍거나 ISBN을 적고 <b>ISBN 찾기</b>를 누르면 제목·지은이·쪽수를 찾아 채워요.</p>' +
+    '</div>';
+  }
+
   function bookFormHtml(book) {
-    var b = book || { lang: 'ko', title: '', series: '', author: '', publisher: '', pages: '', level: '', category: '', status: 'done', rating: 0, date: R.todayStr(), memo: '' };
-    var S = R.state;
+    var b = book || { lang: 'ko', title: '', series: '', author: '', publisher: '', pages: '', level: '', category: '', status: 'done', rating: 0, date: R.todayStr(), memo: '' };    var S = R.state;
     return '<div class="form-grid">' +
       '<div class="field">' +
         '<span class="field-label">어떤 책인가요?</span>' +
@@ -383,6 +403,7 @@
           '<label><input type="radio" name="lang" value="en"' + (b.lang === 'en' ? ' checked' : '') + '><span>영어책</span></label>' +
         '</div>' +
       '</div>' +
+      isbnFieldHtml('bk', b.isbn) +
       '<div class="field ac-field"><label for="bkTitle">책 제목 <span class="help">(필수)</span></label>' +
         '<div class="ac-wrap">' +
           '<input type="text" id="bkTitle" name="title" required maxlength="120" autocomplete="off" value="' + R.esc(b.title) + '" placeholder="예: 구름을 먹은 고양이">' +
@@ -508,6 +529,10 @@
     setFieldValue(ids.author, e.author);
     setFieldValue(ids.publisher, e.publisher);
     setFieldValue(ids.pages, e.pages || '');
+    if (ids.isbn && e.isbn) {
+      var isbnEl = $(ids.isbn);
+      if (isbnEl && !String(isbnEl.value || '').trim()) isbnEl.value = R.normIsbn(e.isbn);
+    }
     var cat = ids.cat ? $(ids.cat) : null;
     if (cat && e.category) cat.value = e.category;
     var hint = $(ids.hint);
@@ -714,6 +739,409 @@
       }).catch(function () {});
   }
 
+  /* ── 📷 바코드 스캔 · ISBN 찾기 ───────────
+     책 뒤쪽 ISBN 바코드를 찍으면 ISBN 칸을 바로 채우고, 내 기록 → 인터넷 순으로
+     책 정보를 찾아 제목·지은이·쪽수를 채운다. 못 찾아도 ISBN은 칸에 그대로 두어
+     제목만 직접 적어 저장하면 다음부터 그 ISBN으로 바로 불러온다. */
+
+  var SCAN_CDN = 'https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js';
+  var ISBN_HINT_DEFAULT = '책 뒤쪽 바코드를 찍거나 ISBN을 적고 <b>ISBN 찾기</b>를 누르면 제목·지은이·쪽수를 찾아 채워요.';
+
+  var isbnState = { seq: 0, busy: false };
+  var scanState = {
+    open: false, tier: '', stream: null, detector: null, loop: 0,
+    facing: 'environment', html5: null, libPromise: null, starting: false
+  };
+
+  function isbnInputEl() { return $(fieldIds().isbn); }
+
+  function isbnFieldValue() {
+    var el = isbnInputEl();
+    return el ? String(el.value || '') : '';
+  }
+
+  function isbnHint(msg, tone) {
+    var el = $(fieldIds().isbnHint);
+    if (!el) return;
+    el.innerHTML = msg || ISBN_HINT_DEFAULT;
+    el.className = 'tiny muted isbn-hint' + (tone ? ' isbn-' + tone : '');
+  }
+
+  function scanMsg(text, tone) {
+    var el = $('#scanMsg');
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'scan-msg' + (tone ? ' ' + tone : '');
+  }
+
+  function scanFlash(text) {
+    var stage = $('#scanStage');
+    if (!stage) return;
+    stage.classList.add('found');
+    scanMsg(text || '찾았어요!', 'ok');
+  }
+
+  // 바코드에서 읽은 값 → ISBN(10·13자리). UPC-A(12자리)는 ISBN이 아니라 건너뛴다
+  function isbnFromCode(v) {
+    var digits = String(v == null ? '' : v).replace(/[^0-9Xx]/g, '');
+    return R.normIsbn(digits);
+  }
+
+  function pickScannedIsbn(codes) {
+    var list = codes || [];
+    for (var i = 0; i < list.length; i++) {
+      var raw = list[i] && typeof list[i] === 'object' ? list[i].rawValue : list[i];
+      var n = isbnFromCode(raw);
+      if (n) return n;
+    }
+    return '';
+  }
+
+  function scanLoopNext(fn, ms) {
+    if (typeof requestAnimationFrame === 'function') return requestAnimationFrame(fn);
+    return setTimeout(fn, ms || 250);
+  }
+
+  function scanLoopStop() {
+    if (!scanState.loop) return;
+    try {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(scanState.loop);
+      else clearTimeout(scanState.loop);
+    } catch (e) { /* 무시 */ }
+    scanState.loop = 0;
+  }
+
+  function scanStopCamera() {
+    scanLoopStop();
+    if (scanState.stream) {
+      try {
+        scanState.stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+      } catch (e) { /* 무시 */ }
+      scanState.stream = null;
+    }
+    var video = $('#scanVideo');
+    if (video) {
+      try { video.pause(); } catch (e) {}
+      try { video.srcObject = null; } catch (e) {}
+    }
+  }
+
+  function scanResetStage() {
+    var stage = $('#scanStage');
+    if (stage) stage.classList.remove('found');
+    var video = $('#scanVideo');
+    if (video) { video.hidden = true; }
+    var box = $('#scanReader');
+    if (box) { box.hidden = true; box.innerHTML = ''; }
+    var sw = $('#scanSwitch');
+    if (sw) sw.hidden = true;
+  }
+
+  function closeScanner() {
+    scanState.open = false;
+    scanLoopStop();
+    scanStopCamera();
+    var qr = scanState.html5;
+    scanState.html5 = null;
+    if (qr) {
+      try {
+        var p = qr.stop ? qr.stop() : null;
+        if (p && p.then) p.then(function () { try { qr.clear(); } catch (e) {} }).catch(function () { try { qr.clear(); } catch (e) {} });
+        else { try { qr.clear(); } catch (e) {} }
+      } catch (e) { /* 무시 */ }
+    }
+    var bd = $('#scanBackdrop');
+    if (bd) bd.hidden = true;
+    scanResetStage();
+    scanState.tier = '';
+    scanState.starting = false;
+    scanMsg('');
+  }
+
+  function scanFail(err) {
+    scanStopCamera();
+    var name = String((err && (err.name || err.message)) || '');
+    var denied = /NotAllowed|Permission|Denied|Security/i.test(name);
+    var missing = /NotFound|DevicesNotFound|Overconstrained/i.test(name);
+    var insecure = /secure|https/i.test(name);
+    scanMsg(denied
+      ? '카메라 권한이 꺼져 있어요. 사파리 주소창의 ⓐ/🔒 를 눌러 카메라를 허용하고 다시 열어 주세요.'
+      : missing
+        ? '카메라를 찾지 못했어요. ISBN을 직접 적어 주세요.'
+        : insecure
+          ? '카메라를 쓰려면 https 주소로 열어야 해요. ISBN을 직접 적어 주세요.'
+          : '카메라를 열지 못했어요. ISBN을 직접 적어 주세요.', 'warn');
+    var sw = $('#scanSwitch');
+    if (sw) sw.hidden = true;
+  }
+
+  function startNativeScan() {
+    scanState.tier = 'native';
+    var video = $('#scanVideo');
+    var box = $('#scanReader');
+    if (box) box.hidden = true;
+    if (video) video.hidden = false;
+    scanMsg('카메라를 여는 중…');
+    return navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: scanState.facing } }
+    }).then(function (stream) {
+      scanState.stream = stream;
+      if (!video) throw new Error('video');
+      video.srcObject = stream;
+      video.setAttribute('playsinline', '');
+      video.setAttribute('webkit-playsinline', '');
+      video.muted = true;
+      var p = video.play ? video.play() : null;
+      return p && p.catch ? p.catch(function () {}) : null;
+    }).then(function () {
+      var fmts = ['ean_13', 'ean_8', 'upc_a', 'upc_e'];
+      try { scanState.detector = new window.BarcodeDetector({ formats: fmts }); }
+      catch (e) {
+        try { scanState.detector = new window.BarcodeDetector(); } catch (e2) { throw new Error('detector'); }
+      }
+      scanMsg('책 뒤쪽 ISBN 바코드를 네모 안에 맞춰 주세요');
+      var sw = $('#scanSwitch');
+      if (sw) sw.hidden = false;
+      scanNativeLoop();
+    }).catch(function (err) {
+      // BarcodeDetector가 실제로는 동작하지 않는 브라우저면 라이브러리로 한 번 더
+      if (String((err && err.message) || '') === 'detector') {
+        scanStopCamera();
+        return startHtml5Scan();
+      }
+      scanFail(err);
+    });
+  }
+
+  function scanNativeLoop() {
+    if (!scanState.open || scanState.tier !== 'native') return;
+    var video = $('#scanVideo');
+    if (!video || !scanState.detector) return;
+    scanState.detector.detect(video).then(function (codes) {
+      if (!scanState.open || scanState.tier !== 'native') return;
+      var isbn = pickScannedIsbn(codes);
+      if (isbn) { scanFound(isbn); return; }
+      scanState.loop = scanLoopNext(scanNativeLoop, 220);
+    }).catch(function () {
+      if (!scanState.open || scanState.tier !== 'native') return;
+      scanState.loop = scanLoopNext(scanNativeLoop, 450);
+    });
+  }
+
+  function loadScriptOnce(url) {
+    if (!scanState.libPromise) {
+      scanState.libPromise = new Promise(function (resolve, reject) {
+        var s = document.createElement('script');
+        s.src = url;
+        s.async = true;
+        s.onload = function () { resolve(true); };
+        s.onerror = function () { reject(new Error('cdn')); };
+        document.head.appendChild(s);
+      });
+    }
+    return scanState.libPromise;
+  }
+
+  function startHtml5Scan() {
+    scanState.tier = 'html5';
+    var video = $('#scanVideo');
+    if (video) video.hidden = true;
+    if (typeof window.Html5Qrcode === 'undefined') {
+      scanMsg('바코드 읽기 도구를 불러오는 중…');
+      return loadScriptOnce(SCAN_CDN).then(function () {
+        if (typeof window.Html5Qrcode === 'undefined') throw new Error('sdk');
+        return runHtml5Scan();
+      }).catch(function (err) {
+        scanState.libPromise = null;   // 다음에 다시 시도할 수 있게
+        scanFail(err && err.message === 'cdn' ? new Error('sdk') : err);
+      });
+    }
+    return runHtml5Scan();
+  }
+
+  function runHtml5Scan() {
+    var box = $('#scanReader');
+    if (!box) return Promise.resolve(false);
+    box.innerHTML = '';
+    box.hidden = false;
+    scanMsg('카메라를 여는 중…');
+    var reader;
+    try {
+      reader = new window.Html5Qrcode('scanReader', { verbose: false });
+    } catch (e) {
+      scanFail(new Error('sdk'));
+      return Promise.resolve(false);
+    }
+    scanState.html5 = reader;
+    var config = {
+      fps: 10,
+      aspectRatio: 1.5,
+      qrbox: function (w, h) {
+        return { width: Math.max(160, Math.round(w * 0.86)), height: Math.max(110, Math.round(h * 0.5)) };
+      }
+    };
+    var camera = { facingMode: { ideal: scanState.facing } };
+    return reader.start(camera, config, function (text) {
+      var isbn = isbnFromCode(text);
+      if (isbn) scanFound(isbn);
+    }, function () { /* 아직 안 읽힘 */ }).then(function () {
+      scanMsg('책 뒤쪽 ISBN 바코드를 네모 안에 맞춰 주세요');
+      var sw = $('#scanSwitch');
+      if (sw) sw.hidden = false;
+      return true;
+    }).catch(function (err) {
+      scanState.html5 = null;
+      try { reader.clear(); } catch (e) {}
+      scanFail(err);
+      return false;
+    });
+  }
+
+  function openScanner() {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast('이 브라우저에서는 카메라를 쓸 수 없어요. ISBN을 직접 적어 주세요');
+      var el = isbnInputEl();
+      if (el) el.focus();
+      return;
+    }
+    var bd = $('#scanBackdrop');
+    if (!bd) return;
+    scanState.open = true;
+    scanState.starting = true;
+    scanResetStage();
+    bd.hidden = false;
+    scanMsg('카메라를 여는 중… 권한을 물으면 허용을 눌러 주세요');
+    var native = typeof window !== 'undefined' && 'BarcodeDetector' in window && typeof window.BarcodeDetector === 'function';
+    if (native) startNativeScan();
+    else startHtml5Scan();
+  }
+
+  function switchScannerCamera() {
+    if (!scanState.open) return;
+    scanState.facing = scanState.facing === 'environment' ? 'user' : 'environment';
+    scanMsg('카메라를 바꾸는 중…');
+    var tier = scanState.tier;
+    if (tier === 'native') {
+      scanStopCamera();
+      startNativeScan();
+      return;
+    }
+    var qr = scanState.html5;
+    scanState.html5 = null;
+    var done = function () { if (scanState.open) runHtml5Scan(); };
+    if (qr && qr.stop) {
+      qr.stop().then(function () { try { qr.clear(); } catch (e) {} done(); })
+        .catch(function () { done(); });
+    } else done();
+  }
+
+  function scanFound(isbn) {
+    var el = isbnInputEl();
+    if (el) el.value = isbn;
+    scanFlash('ISBN ' + isbn + ' 을(를) 읽었어요');
+    setTimeout(closeScanner, 220);
+    isbnHint('ISBN ' + isbn + ' 을(를) 읽었어요. 책 정보를 찾는 중…');
+    lookupIsbn(isbn);
+  }
+
+  // ISBN으로 찾은 책 정보를 빈 칸에만 채운다 (직접 적은 값은 그대로 둔다)
+  function applyIsbnItem(item, note) {
+    if (!item) return { filled: [] };
+    var ids = fieldIds();
+    var filled = [];
+    function fillIfEmpty(sel, val, label) {
+      if (!sel || val == null || val === '') return;
+      var el = $(sel);
+      if (!el) return;
+      if (!String(el.value || '').trim()) { el.value = val; filled.push(label); }
+    }
+    fillIfEmpty(ids.title, item.title, '제목');
+    fillIfEmpty(ids.author, item.author, '지은이');
+    fillIfEmpty(ids.publisher, item.publisher, '출판사');
+    fillIfEmpty(ids.pages, item.pages ? String(item.pages) : '', '쪽수');
+
+    // 구분(한글책/영어책): 사용자가 직접 고른 적이 없고 ISBN 앞자리로 알 수 있을 때만 바꾼다
+    var form = $('#sheetForm');
+    var touched = !!(form && form.getAttribute && form.getAttribute('data-lang-touched') === '1');
+    var isbn = R.normIsbn(item.isbn) || R.normIsbn(isbnFieldValue());
+    var lang = (item.lang === 'ko' || item.lang === 'en') ? item.lang : R.isbnLang(isbn);
+    if (!touched && (lang === 'ko' || lang === 'en')) {
+      var radio = $('#sheetForm input[name="lang"][value="' + lang + '"]');
+      if (radio && !radio.checked) { setBookLang(lang); filled.push(R.LANGS[lang]); }
+    }
+
+    var cat = ids.cat ? $(ids.cat) : null;
+    if (cat && !cat.value && item.category) { cat.value = item.category; filled.push('영역'); }
+    var lv = ids.level ? $(ids.level) : null;
+    if (lv && !lv.value && item.level) { lv.value = item.level; filled.push('단계'); }
+
+    if (!item.pages && isbn && typeof fillPagesByIsbn === 'function') fillPagesByIsbn(isbn);
+
+    var head = filled.length ? 'ISBN으로 ' + filled.join('·') + ' 칸을 채웠어요' : '이미 적은 칸은 그대로 두었어요';
+    isbnHint(head + (note ? ' · ' + note : '') + ' · 이 ISBN으로 저장됩니다', 'ok');
+    toast(filled.length ? '책 정보를 채웠어요' : '이미 적은 정보를 그대로 두었어요');
+    return { filled: filled };
+  }
+
+  // ISBN으로 책 정보 찾기: 내 기록·책장·목록·공용 사전 → Google Books · Open Library → 한글책 연결
+  function lookupIsbn(value) {
+    var typed = value == null ? isbnFieldValue() : value;
+    var isbn = R.normIsbn(typed);
+    var input = isbnInputEl();
+    if (!isbn) {
+      toast('ISBN은 10자리나 13자리 숫자예요');
+      if (input) input.focus();
+      isbnHint('ISBN 10자리(끝이 X일 수 있어요) 또는 13자리 숫자를 적어 주세요.', 'warn');
+      return Promise.resolve({ ok: false, reason: 'invalid' });
+    }
+    if (input) input.value = isbn;
+
+    var local = R.findIsbnInCatalog(isbn);
+    if (local) {
+      applyIsbnItem(local, local.sources && local.sources.indexOf('shared') >= 0 && !(local.sources.indexOf('book') >= 0 || local.sources.indexOf('shelf') >= 0) ? '공용 책 사전' : '내 기록에서 찾았어요');
+      return Promise.resolve({ ok: true, source: 'local', item: local });
+    }
+
+    var seq = ++isbnState.seq;
+    isbnState.busy = true;
+    isbnHint('ISBN ' + isbn + ' 으로 인터넷에서 찾는 중…');
+    var proxy = R.state.settings.bookSearchProxyUrl;
+    var failedJobs = 0;
+    function grab(run) {
+      return run().catch(function () { failedJobs += 1; return []; });
+    }
+    var jobs = [
+      grab(function () { return fetchJson(R.googleBooksIsbnUrl(isbn)).then(function (d) { return R.parseGoogleBooks(d); }); }),
+      grab(function () { return fetchJson(R.openLibraryIsbnUrl(isbn)).then(function (d) { return R.parseOpenLibrary(d); }); })
+    ];
+    if (proxy) jobs.push(grab(function () { return fetchProxy(R.proxySearchUrl(proxy, isbn)).then(function (d) { return R.parseNaverProxy(d); }); }));
+
+    return Promise.all(jobs).then(function (res) {
+      if (seq !== isbnState.seq) return { ok: false, reason: 'stale' };
+      isbnState.busy = false;
+      var items = R.mergeIsbnResults({ google: res[0], openlibrary: res[1], naver: res[2] }, isbn, 6);
+      var found = items.filter(function (it) { return it.isbn === isbn; })[0] || items[0];
+      if (!found) {
+        // 못 찾아도 스캔한 ISBN은 칸에 그대로 둔다
+        if (input) input.value = isbn;
+        var offline = failedJobs >= jobs.length;
+        isbnHint((offline ? '인터넷에 연결하지 못했어요' : '인터넷에서 못 찾았어요') +
+          ' — 이 ISBN 그대로 제목·쪽수만 직접 적어 저장하시면 다음부터 바로 불러와요!', 'warn');
+        toast(offline ? '인터넷 연결을 확인해 주세요 · ISBN은 그대로 두었어요' : '인터넷에서 못 찾았어요 · ISBN은 그대로 두었어요');
+        return { ok: false, reason: offline ? 'offline' : 'empty', isbn: isbn };
+      }
+      applyIsbnItem(found, '인터넷(' + found.source + ')에서 찾았어요');
+      return { ok: true, source: found.source, item: found };
+    }).catch(function () {
+      isbnState.busy = false;
+      if (input) input.value = isbn;
+      isbnHint('인터넷에 연결하지 못했어요 — 이 ISBN 그대로 제목·쪽수만 직접 적어 저장하시면 다음부터 바로 불러와요!', 'warn');
+      toast('인터넷 연결을 확인해 주세요 · ISBN은 그대로 두었어요');
+      return { ok: false, reason: 'offline', isbn: isbn };
+    });
+  }
+
   function netPick(i) {
     var it = netState.items[Number(i)];
     if (!it) return;
@@ -724,6 +1152,10 @@
     if (it.publisher) setFieldValue(ids.publisher, it.publisher);
     if (it.lang === 'ko' || it.lang === 'en') setBookLang(it.lang);
     if (it.pages) setFieldValue(ids.pages, it.pages);
+    if (ids.isbn && R.normIsbn(it.isbn)) {
+      var isbnEl = $(ids.isbn);
+      if (isbnEl && !String(isbnEl.value || '').trim()) isbnEl.value = R.normIsbn(it.isbn);
+    }
     var hint = $(ids.hint);
     if (hint) {
       hint.textContent = '인터넷에서 채웠어요 · ' + it.source +
@@ -1864,7 +2296,7 @@
   // 책장 책 추가·수정 창 — 책벌레 창과 같은 인터넷 검색·자동완성을 쓰고,
   // 단계(레벨)는 사용자가 직접 고를 수 있도록 검색이 건드리지 않는다.
   function shelfFormHtml(item) {
-    var s = item || { lang: 'ko', level: '', category: '', title: '', author: '', pages: '' };
+    var s = item || { lang: 'ko', level: '', category: '', title: '', author: '', pages: '', isbn: '' };
     var lang = s.lang === 'en' ? 'en' : 'ko';
     return '<div class="form-grid">' +
       '<div class="field">' +
@@ -1874,6 +2306,7 @@
           '<label><input type="radio" name="lang" value="en"' + (lang === 'en' ? ' checked' : '') + '><span>영어책</span></label>' +
         '</div>' +
       '</div>' +
+      isbnFieldHtml('sh', s.isbn) +
       '<div class="field ac-field"><label for="shTitle">책 제목 <span class="help">(필수)</span></label>' +
         '<div class="ac-wrap">' +
           '<input type="text" id="shTitle" name="title" required maxlength="120" autocomplete="off" value="' + R.esc(s.title) + '" placeholder="예: 구름을 먹은 고양이">' +
@@ -2117,7 +2550,7 @@
           '<li>홈 화면의 아이콘으로 앱처럼 열 수 있어요.</li>' +
         '</ol>' +
         '<div class="notice soft" style="margin-top:12px">기록은 이 브라우저(이 기기)에 저장돼요. 폰·PC를 함께 쓰려면 위의 <b>구글 시트 실시간 동기화</b>를 연결하거나 JSON 파일로 내려받아 옮겨 주세요. 사파리에서 <b>방문 기록 지우기</b>를 하면 기록도 지워질 수 있으니 가끔 꼭 백업해 주세요.</div>' +
-        '<p class="tiny muted" style="margin-top:12px">버전 1.6 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 인터넷에서 책 찾기 · 우리집책장(쪽수·인터넷 찾기) · 구글 시트 동기화 · 🌐 공용 책 사전 · 백업</p>' +
+        '<p class="tiny muted" style="margin-top:12px">버전 1.7 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 📷 바코드 스캔·ISBN 찾기 · 인터넷에서 책 찾기 · 우리집책장(쪽수·인터넷 찾기) · 구글 시트 동기화 · 🌐 공용 책 사전 · 백업</p>' +
       '</div>';
   }
 
@@ -2139,6 +2572,9 @@
     if (act === 'net-search') { netSearch(); return; }
     if (act === 'net-close') { netReset(); return; }
     if (act === 'net-pick') { netPick(btn.getAttribute('data-i')); return; }
+
+    if (act === 'scan-isbn') { openScanner(); return; }
+    if (act === 'isbn-lookup') { lookupIsbn(); return; }
 
     if (act === 'sync-push') { syncPush(false); return; }
     if (act === 'sync-disconnect') { syncDisconnect(); return; }
@@ -2472,6 +2908,7 @@
         level: fs.get('level') || '',
         category: fs.get('category') || '기타',
         title: shelfTitle,
+        isbn: fs.get('isbn'),
         author: fs.get('author') || '',
         pages: fs.get('pages') || ''
       });
@@ -2563,6 +3000,7 @@
         author: f5.get('author'),
         publisher: f5.get('publisher'),
         pages: f5.get('pages'),
+        isbn: f5.get('isbn'),
         level: f5.get('level'),
         category: f5.get('category'),
         status: f5.get('status'),
@@ -2697,6 +3135,9 @@
     }
 
     if (t.name === 'lang') {
+      // 사용자가 직접 고른 구분은 ISBN 찾기가 덮어쓰지 않는다
+      var lf = $('#sheetForm');
+      if (lf && lf.setAttribute) lf.setAttribute('data-lang-touched', '1');
       var lvSel = $('#bkLevel') || $('#shLevel');
       if (lvSel) lvSel.innerHTML = levelOptions(t.value, '');
       return;
@@ -2764,10 +3205,21 @@
     document.addEventListener('input', onInput);
 
     $('#sheetClose').addEventListener('click', closeSheet);
+    var scanCloseBtn = $('#scanClose');
+    if (scanCloseBtn) scanCloseBtn.addEventListener('click', closeScanner);
+    var scanCancelBtn = $('#scanCancel');
+    if (scanCancelBtn) scanCancelBtn.addEventListener('click', closeScanner);
+    var scanSwitchBtn = $('#scanSwitch');
+    if (scanSwitchBtn) scanSwitchBtn.addEventListener('click', switchScannerCamera);
     $('#sheetBackdrop').addEventListener('click', function (e) {
       if (e.target === $('#sheetBackdrop')) closeSheet();
     });
     document.addEventListener('keydown', function (e) {
+      if (e.target && (e.target.id === 'bkIsbn' || e.target.id === 'shIsbn') && e.key === 'Enter') {
+        e.preventDefault();
+        lookupIsbn();
+        return;
+      }
       if (e.target && (e.target.id === 'bkTitle' || e.target.id === 'shTitle') && acState.items.length) {
         var box = $(fieldIds().box);
         if (box && !box.hidden) {
@@ -2819,6 +3271,7 @@
         }
       }
       if (e.key === 'Escape') {
+        if (scanState.open) { closeScanner(); return; }
         var acBox = $(fieldIds().box);
         if (acBox && !acBox.hidden) { hideBookSuggest(); return; }
         if (bbAc.box && !bbAc.box.hidden) { hideBatchSuggest(); return; }
@@ -2875,6 +3328,16 @@
       setItems: function (list) { netState.items = list || []; },
       mode: function () { return isShelfSheet() ? 'shelf' : 'book'; },
       render: netRender, pick: netPick, reset: netReset, search: netSearch
+    },
+    isbn: {
+      field: isbnFieldHtml, value: isbnFieldValue, hint: function () { var el = $(fieldIds().isbnHint); return el ? el.innerHTML : ''; },
+      lookup: lookupIsbn, apply: applyIsbnItem, norm: function (v) { return R.normIsbn(v); },
+      state: function () { return isbnState; }
+    },
+    scan: {
+      open: openScanner, close: closeScanner, switchCamera: switchScannerCamera,
+      state: function () { return scanState; },
+      fromCode: isbnFromCode, pick: pickScannedIsbn, found: scanFound
     },
     sync: {
       state: function () { return syncState; },

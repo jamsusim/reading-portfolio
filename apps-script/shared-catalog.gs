@@ -6,8 +6,8 @@
  *   책의 '정보'만 서로 나누는 공개 책 목록입니다. 앱의 제목 자동완성이 여기서
  *   받은 목록으로 제목·지은이·쪽수·단계·영역을 채워 줍니다.
  *
- * 올라가는 것 (이 여섯 가지만 · 다른 칸은 아예 받지 않습니다)
- *   종류(ko/en) · 제목 · 지은이 · 쪽수 · 단계 · 영역
+ * 올라가는 것 (이 일곱 가지만 · 다른 칸은 아예 받지 않습니다)
+ *   종류(ko/en) · 제목 · 지은이 · 쪽수 · 단계 · 영역 · ISBN(선택)
  *
  * 절대 올라가지 않는 것
  *   읽은 날짜 · 별점 · 메모 · 아이 이름 · 사용자 정보 · 독서 기록 · 출판사 · 시리즈
@@ -35,7 +35,7 @@
  *   GET  …/exec?action=ping                연결 확인
  *   GET  …/exec?action=list&callback=함수   (JSONP)
  *   POST …/exec   Content-Type: text/plain;charset=utf-8
- *        { action:'contribute', item:{ kind, title, author, pages, level, category } }
+ *        { action:'contribute', item:{ kind, title, author, pages, level, category, isbn } }
  *        { action:'bulk', items:[ {…}, {…} ] }        (한 번에 여러 권 · CSV 붙여넣기 대신)
  *
  * 같은 책은 (종류 + 제목)으로 하나만 남깁니다. 이미 있는 책이면 비어 있던 칸만
@@ -54,13 +54,14 @@ var MAX_PAGES = 5000;
 var MAX_BULK = 2000;
 
 /* ── 시트 칸 ───────────────────────────────────────────────
-   id | 종류(ko/en) | 제목 | 지은이 | 쪽수 | 단계 | 영역 | 기여수 | 수정시각 */
+   id | 종류(ko/en) | 제목 | 지은이 | 쪽수 | 단계 | 영역 | 기여수 | 수정시각 | ISBN
+   ISBN은 맨 뒤에 붙인다 — 예전 9칸 시트는 머리글 이름으로 찾으므로 그대로 쓸 수 있다. */
 
-var FIELDS = ['id', 'kind', 'title', 'author', 'pages', 'level', 'category', 'contributions', 'updatedAt'];
+var FIELDS = ['id', 'kind', 'title', 'author', 'pages', 'level', 'category', 'contributions', 'updatedAt', 'isbn'];
 
 var HEADER_LABELS = {
   id: 'id', kind: '종류', title: '제목', author: '지은이', pages: '쪽수',
-  level: '단계', category: '영역', contributions: '기여수', updatedAt: '수정시각'
+  level: '단계', category: '영역', contributions: '기여수', updatedAt: '수정시각', isbn: 'ISBN'
 };
 
 // 머리글은 사람이 고쳐도 알아보게 여러 이름을 받아 줍니다
@@ -73,7 +74,8 @@ var HEADER_ALIASES = {
   level: ['단계', '레벨', 'level'],
   category: ['영역', '분류', '카테고리', '장르', 'category'],
   contributions: ['기여수', '기여', 'contributions', 'count'],
-  updatedAt: ['수정시각', '수정일시', '수정', 'updatedat', 'updated']
+  updatedAt: ['수정시각', '수정일시', '수정', 'updatedat', 'updated'],
+  isbn: ['isbn', '국제표준도서번호', '도서번호', 'isbn13', 'isbn10']
 };
 
 var CATEGORIES = ['창작', '사회', '과학', '수학', '인문/역사', '리더스북', '챕터북', '기타'];
@@ -213,7 +215,7 @@ function upsert_(layout, index, raw, counts) {
 
   // 이미 있는 책 — 비어 있던 칸만 채운다 (사용자가 적은 값을 덮지 않는다)
   var filled = false;
-  ['author', 'level', 'category'].forEach(function (f) {
+  ['author', 'level', 'category', 'isbn'].forEach(function (f) {
     if (!found[f] && item[f]) { found[f] = item[f]; filled = true; }
   });
   if (!found.pages && item.pages) { found.pages = item.pages; filled = true; }
@@ -298,6 +300,7 @@ function itemFromRow_(row, map) {
     title: title,
     author: cleanText_(cell('author'), MAX_AUTHOR),
     pages: cleanPages_(cell('pages')),
+    isbn: cleanIsbn_(cell('isbn')),
     level: cleanLevel_(cell('level'), kind),
     category: cleanCategory_(cell('category')),
     contributions: Math.max(0, Math.round(num_(cell('contributions')))),
@@ -390,6 +393,7 @@ function publicItem_(item) {
     title: item.title || '',
     author: item.author || '',
     pages: Math.max(0, Math.round(Number(item.pages) || 0)),
+    isbn: item.isbn || '',
     level: item.level || '',
     category: item.category || '',
     contributions: Math.max(0, Math.round(Number(item.contributions) || 0)),
@@ -428,6 +432,7 @@ function cleanItem_(raw) {
     title: title,
     author: cleanText_(raw.author, MAX_AUTHOR),
     pages: cleanPages_(raw.pages),
+    isbn: cleanIsbn_(raw.isbn),
     level: cleanLevel_(raw.level, kind),
     category: cleanCategory_(raw.category),
     contributions: 0,
@@ -445,6 +450,14 @@ function cleanPages_(v) {
   var n = Math.round(num_(v));
   if (!isFinite(n) || n < 0 || n > MAX_PAGES) return 0;
   return n;
+}
+
+// ISBN — 하이픈·공백을 빼고 숫자와 맨 끝의 X만. 10자리·13자리가 아니면 빈 칸
+function cleanIsbn_(v) {
+  var s = String(v == null ? '' : v).toUpperCase().replace(/[^0-9X]/g, '');
+  if (s.length !== 10 && s.length !== 13) return '';
+  if (s.length === 13) return s.indexOf('X') >= 0 ? '' : s;
+  return (s.indexOf('X') >= 0 && s.indexOf('X') !== 9) ? '' : s;
 }
 
 function cleanLevel_(v, kind) {

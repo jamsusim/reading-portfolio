@@ -191,6 +191,7 @@
     return {
       id: b.id || uid('bk'),
       lang: b.lang === 'en' ? 'en' : 'ko',
+      isbn: normIsbn(b.isbn),
       title: String(b.title || '').trim(),
       series: String(b.series || '').trim(),
       author: String(b.author || '').trim(),
@@ -240,6 +241,7 @@
       level: normLevel(s.level, s.lang === 'en' ? 'en' : 'ko'),
       category: CATEGORIES.indexOf(s.category) >= 0 ? s.category : '기타',
       title: String(s.title || '').trim(),
+      isbn: normIsbn(s.isbn),
       author: String(s.author || '').trim().slice(0, 60),
       pages: Math.max(0, Math.round(num(s.pages)))
     };
@@ -249,6 +251,7 @@
     return {
       id: c.id || uid('ct'),
       lang: c.lang === 'en' ? 'en' : 'ko',
+      isbn: normIsbn(c.isbn),
       title: String(c.title || '').trim(),
       series: String(c.series || '').trim(),
       author: String(c.author || '').trim(),
@@ -328,7 +331,7 @@
       var e = map[k];
       if (!e) {
         e = map[k] = {
-          key: k, title: title, lang: src.lang === 'en' ? 'en' : 'ko',
+          key: k, title: title, lang: src.lang === 'en' ? 'en' : 'ko', isbn: '',
           series: '', author: '', publisher: '', pages: 0, level: '', category: '',
           readCount: 0, reading: false, shelf: false, shared: false, lastDate: '', sources: []
         };
@@ -338,6 +341,7 @@
         if (!e[f] && src[f]) e[f] = String(src[f]).trim();
       });
       if (!e.pages && src.pages) e.pages = Math.max(0, Math.round(num(src.pages)));
+      if (!e.isbn) { var srcIsbn = normIsbn(src.isbn); if (srcIsbn) e.isbn = srcIsbn; }
       if (!e.lang && src.lang) e.lang = src.lang === 'en' ? 'en' : 'ko';
       if (kind === 'book') {
         if (src.status === 'reading') e.reading = true;
@@ -355,7 +359,7 @@
     // 공용 책 사전은 맨 뒤에 붙인다 — 내 기록·책장·목록이 늘 먼저 채워지고,
     // 모르는 책의 빈 칸만 공용 정보로 채워진다
     sharedCatalogItems().forEach(function (s) {
-      put({ lang: s.kind, title: s.title, author: s.author, pages: s.pages, level: s.level, category: s.category }, 'shared');
+      put({ lang: s.kind, title: s.title, author: s.author, pages: s.pages, isbn: s.isbn, level: s.level, category: s.category }, 'shared');
     });
 
     return keys.map(function (k) { return map[k]; });
@@ -397,6 +401,22 @@
     return null;
   }
 
+  // ISBN으로 찾기 — 내 책벌레 → 내 책장 → 가져온 목록 → 공용 책 사전 순으로 먼저 채운 책
+  function findIsbnInCatalog(v) {
+    var n = normIsbn(v);
+    if (!n) return null;
+    var rank = { book: 0, shelf: 1, catalog: 2, shared: 3 };
+    function best(e) {
+      var r = 9;
+      (e.sources || []).forEach(function (s) { if (rank[s] != null && rank[s] < r) r = rank[s]; });
+      return r;
+    }
+    var hits = catalogEntries().filter(function (e) { return e.isbn === n; });
+    if (!hits.length) return null;
+    hits.sort(function (a, b) { return best(a) - best(b) || b.readCount - a.readCount; });
+    return hits[0];
+  }
+
   /* ── 🌐 공용 책 사전 (모두가 함께 채우는 책 정보) ──────────
      책의 정보(종류·제목·지은이·쪽수·단계·영역)만 주고받는다.
      읽은 날짜·메모·별점·이름 같은 개인 기록은 보내지도 받지도 않는다.
@@ -405,7 +425,7 @@
 
   var SHARED_KEY = 'rp_shared_catalog_v1';
   var SHARE_PREF_KEY = 'rp_share_book_v1';
-  var SHARED_FIELDS = ['kind', 'title', 'author', 'pages', 'level', 'category'];
+  var SHARED_FIELDS = ['kind', 'title', 'author', 'pages', 'level', 'category', 'isbn'];
   var sharedMemo = { raw: null, items: [] };
 
   function normSharedUrl(v) {
@@ -457,6 +477,7 @@
       title: title,
       author: String(it.author || '').trim().slice(0, 60),
       pages: pages,
+      isbn: normIsbn(it.isbn),
       level: normLevel(it.level, kind),
       category: CATEGORIES.indexOf(it.category) >= 0 ? it.category : '',
       contributions: clamp(Math.round(num(it.contributions)), 0, 9999)
@@ -538,7 +559,7 @@
     };
   }
 
-  // 공용 사전으로 보낼 책 정보 — 이 여섯 칸만. 날짜·메모·별점·출판사·시리즈·이름은 담지 않는다
+  /* 공용 사전으로 보낼 책 정보 — 이 일곱 칸만. 날짜·메모·별점·출판사·시리즈·이름은 담지 않는다 */
   function sharePayload(item) {
     var it = item || {};
     var title = String(it.title || '').trim().slice(0, 120);
@@ -550,6 +571,7 @@
       title: title,
       author: String(it.author || '').trim().slice(0, 60),
       pages: (isFinite(pages) && pages >= 0 && pages <= 5000) ? pages : 0,
+      isbn: normIsbn(it.isbn),
       level: normLevel(it.level, kind),
       category: CATEGORIES.indexOf(it.category) >= 0 ? it.category : ''
     };
@@ -616,6 +638,37 @@
       '&maxResults=6&printType=books';
   }
 
+  // ISBN 한 권을 바로 물어보는 주소 (제목 검색과 달리 결과가 한 권으로 좁혀진다)
+  function googleBooksIsbnUrl(isbn) {
+    return googleBooksUrl('isbn:' + normIsbn(isbn));
+  }
+
+  function openLibraryIsbnUrl(isbn) {
+    return 'https://openlibrary.org/search.json?q=' + encodeURIComponent('isbn:' + normIsbn(isbn)) +
+      '&limit=3&fields=title,author_name,publisher,number_of_pages_median,first_publish_year,language,isbn';
+  }
+
+  // ISBN으로 찾은 결과들 — 스캔한 ISBN이 똑같은 책을 앞에 둔다
+  function mergeIsbnResults(groups, isbn, limit) {
+    var g = groups || {};
+    var n = normIsbn(isbn);
+    var lang = isbnLang(n);
+    var order = lang === 'en' ? ['google', 'openlibrary', 'naver'] : ['naver', 'google', 'openlibrary'];
+    var seen = {};
+    var all = [];
+    order.forEach(function (key) {
+      mapSearchItems(g[key], key).forEach(function (it) {
+        var k = titleKey(it.title);
+        if (!k || seen[k]) return;
+        seen[k] = 1;
+        all.push(it);
+      });
+    });
+    var exact = all.filter(function (it) { return it.isbn === n; });
+    var rest = all.filter(function (it) { return it.isbn !== n; });
+    return exact.concat(rest).slice(0, limit || 6);
+  }
+
   function openLibraryUrl(q) {
     return 'https://openlibrary.org/search.json?q=' + encodeURIComponent(searchQuery(q)) +
       '&limit=5&fields=title,author_name,publisher,number_of_pages_median,first_publish_year,language,isbn';
@@ -626,6 +679,29 @@
     if (!base) return '';
     var sep = base.indexOf('?') >= 0 ? '&' : '?';
     return base + sep + 'q=' + encodeURIComponent(searchQuery(q));
+  }
+
+  // ISBN 다듬기 — 하이픈·공백을 빼고 숫자와 맨 끝의 X만 남긴다. 10자리·13자리가 아니면 빈 값
+  function normIsbn(v) {
+    var s = String(v == null ? '' : v).toUpperCase().replace(/[^0-9X]/g, '');
+    if (s.length !== 10 && s.length !== 13) return '';
+    if (s.length === 13) return s.indexOf('X') >= 0 ? '' : s;
+    // 10자리 ISBN은 마지막 한 자리만 X일 수 있다
+    return (s.indexOf('X') >= 0 && s.indexOf('X') !== 9) ? '' : s;
+  }
+
+  // ISBN 앞자리로 한글책/영어책을 짐작한다 (97889·97911 = 한국, 9780·9781 = 영어권)
+  function isbnLang(v) {
+    var s = normIsbn(v);
+    if (!s) return '';
+    if (s.length === 13) {
+      if (s.indexOf('97889') === 0 || s.indexOf('97911') === 0) return 'ko';
+      if (s.indexOf('9780') === 0 || s.indexOf('9781') === 0) return 'en';
+      return '';
+    }
+    if (/^89/.test(s)) return 'ko';
+    if (/^[01]/.test(s)) return 'en';
+    return '';
   }
 
   // '9788936434121 8936434125' → 13자리부터
@@ -1043,7 +1119,7 @@
 
   /* ── CSV ─────────────────────────────── */
 
-  var CSV_HEADERS = ['기록', '언어', '날짜', '제목', '시리즈', '지은이', '출판사', '쪽수', '단계', '영역', '유형', '상태', '별점', '시간(분)', '메모'];
+  var CSV_HEADERS = ['기록', '언어', '날짜', '제목', '시리즈', '지은이', '출판사', '쪽수', '단계', '영역', '유형', '상태', '별점', '시간(분)', '메모', 'ISBN'];
 
   function csvCell(v) {
     var s = v == null ? '' : String(v);
@@ -1055,21 +1131,21 @@
     var rows = [CSV_HEADERS];
     state.books.slice().sort(byDateDesc).forEach(function (b) {
       rows.push(['책벌레', LANGS[b.lang], b.date, b.title, b.series, b.author, b.publisher,
-        b.pages || '', b.level, b.category, '', STATUS[b.status], b.rating || '', '', b.memo]);
+        b.pages || '', b.level, b.category, '', STATUS[b.status], b.rating || '', '', b.memo, b.isbn || '']);
     });
     state.listening.slice().sort(byDateDesc).forEach(function (l) {
       rows.push(['듣기', '', l.date, l.title, '', '', '', '', '', '', LISTEN_TYPES[l.type],
-        '', l.rating || '', l.minutes || '', l.memo]);
+        '', l.rating || '', l.minutes || '', l.memo, '']);
     });
     state.study.slice().sort(byDateDesc).forEach(function (s) {
       rows.push(['학습노트', '', s.date, '', '', '', '', '', '', s.category, '', '', '',
-        s.minutes || '', s.memo]);
+        s.minutes || '', s.memo, '']);
     });
     state.shelf.slice().sort(function (a, b) {
       return a.lang === b.lang ? (a.level || '').localeCompare(b.level || '') || a.title.localeCompare(b.title)
         : a.lang.localeCompare(b.lang);
     }).forEach(function (s) {
-      rows.push(['책장', LANGS[s.lang], '', s.title, '', s.author, '', s.pages || '', s.level, s.category, '', '', '', '', '']);
+      rows.push(['책장', LANGS[s.lang], '', s.title, '', s.author, '', s.pages || '', s.level, s.category, '', '', '', '', '', s.isbn || '']);
     });
     return '\ufeff' + rows.map(function (r) { return r.map(csvCell).join(','); }).join('\r\n');
   }
@@ -1137,7 +1213,8 @@
     status: ['상태', 'status'],
     rating: ['별점', '평점', 'rating'],
     minutes: ['시간분', '시간', '분', 'minutes', 'min', '쪽수/시간분', '쪽수/시간', '시간(분)'],
-    memo: ['메모', '한줄메모', '노트', '비고', 'memo', 'note']
+    memo: ['메모', '한줄메모', '노트', '비고', 'memo', 'note'],
+    isbn: ['isbn', '국제표준도서번호', 'isbn13', 'isbn10', '도서번호']
   };
 
   var HEADER_LOOKUP = {};
@@ -1286,6 +1363,7 @@
       var typeRaw = pick(r, map, 'type');
       var statusRaw = pick(r, map, 'status');
       var rating = parseRating(pick(r, map, 'rating'));
+      var isbnRaw = pick(r, map, 'isbn');
 
       var kind = '';
       if (kindRaw) {
@@ -1319,6 +1397,7 @@
           author: pick(r, map, 'author'),
           publisher: pick(r, map, 'publisher'),
           pages: pages,
+          isbn: isbnRaw,
           level: levelRaw,
           category: parseCategory(catRaw, '기타'),
           status: /읽는|읽기|중$/.test(statusRaw) ? 'reading' : 'done',
@@ -1365,7 +1444,8 @@
           category: parseCategory(catRaw, '기타'),
           title: title,
           author: pick(r, map, 'author'),
-          pages: pages
+          pages: pages,
+          isbn: isbnRaw
         });
         if (!sh.title) { skipped++; continue; }
         var k4 = dedupeKeys.shelf(sh);
@@ -1410,6 +1490,7 @@
           author: pick(r, map, 'author'),
           publisher: pick(r, map, 'publisher'),
           pages: num(pick(r, map, 'pages') || pick(r, map, 'pagesOrMinutes')),
+          isbn: pick(r, map, 'isbn'),
           level: levelRaw,
           category: parseCategory(pick(r, map, 'category'), '')
         });
@@ -1434,6 +1515,7 @@
           if (!cur[f] && e[f]) cur[f] = String(e[f]).trim();
         });
         if (!cur.pages && num(e.pages)) cur.pages = Math.max(0, Math.round(num(e.pages)));
+        if (!cur.isbn && normIsbn(e.isbn)) cur.isbn = normIsbn(e.isbn);
         if (!cur.level && e.level) cur.level = normLevel(e.level, cur.lang);
         if (!cur.category && e.category) cur.category = parseCategory(e.category, '');
         merged++;
@@ -1445,6 +1527,7 @@
           author: e.author,
           publisher: e.publisher,
           pages: e.pages,
+          isbn: e.isbn,
           level: e.level,
           category: e.category
         });
@@ -1756,6 +1839,7 @@
     academicYearOf: academicYearOf, academicYearRange: academicYearRange,
     academicYearSummary: academicYearSummary, levelBreakdown: levelBreakdown,
     catalog: catalog, searchCatalog: searchCatalog, findCatalog: findCatalog, titleKey: titleKey,
+    findIsbnInCatalog: findIsbnInCatalog,
     SHARED_KEY: SHARED_KEY, SHARE_PREF_KEY: SHARE_PREF_KEY, SHARED_FIELDS: SHARED_FIELDS,
     normSharedUrl: normSharedUrl, sharedCatalogUrl: sharedCatalogUrl,
     saveSharedCatalogUrl: saveSharedCatalogUrl, normSharedItem: normSharedItem,
@@ -1766,6 +1850,8 @@
     sharePref: sharePref, setSharePref: setSharePref,
     SEARCH_SOURCES: SEARCH_SOURCES,
     normProxyUrl: normProxyUrl, googleBooksUrl: googleBooksUrl, openLibraryUrl: openLibraryUrl,
+    googleBooksIsbnUrl: googleBooksIsbnUrl, openLibraryIsbnUrl: openLibraryIsbnUrl,
+    mergeIsbnResults: mergeIsbnResults, normIsbn: normIsbn, isbnLang: isbnLang,
     proxySearchUrl: proxySearchUrl, parseGoogleBooks: parseGoogleBooks,
     parseOpenLibrary: parseOpenLibrary, parseNaverProxy: parseNaverProxy,
     mergeSearchResults: mergeSearchResults, normSearchItem: normSearchItem,

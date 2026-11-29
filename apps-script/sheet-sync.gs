@@ -48,7 +48,8 @@ var CHUNK = 40000;   // 한 칸에 넣을 수 있는 글자 수(구글 시트 �
 var BOOK_FIELDS = [
   ['id', '아이디'], ['lang', '언어'], ['title', '제목'], ['series', '시리즈'],
   ['author', '지은이'], ['publisher', '출판사'], ['pages', '쪽수'], ['level', '단계'],
-  ['category', '영역'], ['status', '상태'], ['rating', '별점'], ['date', '날짜'], ['memo', '메모']
+  ['category', '영역'], ['status', '상태'], ['rating', '별점'], ['date', '날짜'], ['memo', '메모'],
+  ['isbn', 'ISBN']
 ];
 var LISTEN_FIELDS = [
   ['id', '아이디'], ['type', '종류'], ['date', '날짜'], ['title', '제목'],
@@ -59,11 +60,11 @@ var STUDY_FIELDS = [
 ];
 var SHELF_FIELDS = [
   ['id', '아이디'], ['lang', '언어'], ['level', '단계'], ['category', '영역'], ['title', '제목'],
-  ['author', '지은이'], ['pages', '쪽수']
+  ['author', '지은이'], ['pages', '쪽수'], ['isbn', 'ISBN']
 ];
 var CATALOG_FIELDS = [
   ['id', '아이디'], ['lang', '언어'], ['title', '제목'], ['series', '시리즈'], ['author', '지은이'],
-  ['publisher', '출판사'], ['pages', '쪽수'], ['level', '단계'], ['category', '영역']
+  ['publisher', '출판사'], ['pages', '쪽수'], ['level', '단계'], ['category', '영역'], ['isbn', 'ISBN']
 ];
 
 /* ── 앱이 부르는 곳 (읽기) ─────────────────────────────

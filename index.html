@@ -96,6 +96,27 @@
 
 <div class="toast-wrap" id="toastWrap" aria-live="polite" aria-atomic="true"></div>
 
+<!-- 📷 바코드 스캔 (책 뒤쪽 ISBN) -->
+<div class="scan-backdrop" id="scanBackdrop" hidden>
+  <div class="scan-panel" role="dialog" aria-modal="true" aria-labelledby="scanTitle">
+    <div class="scan-head">
+      <h2 id="scanTitle">📷 바코드 스캔</h2>
+      <button type="button" class="icon-btn" id="scanClose" aria-label="닫기">✕</button>
+    </div>
+    <div class="scan-stage" id="scanStage">
+      <video id="scanVideo" playsinline muted autoplay></video>
+      <div class="scan-reader" id="scanReader"></div>
+      <div class="scan-frame" aria-hidden="true"><span class="scan-laser"></span></div>
+      <p class="scan-tip">책 뒤쪽 <b>ISBN 바코드</b>를 네모 안에 맞춰 주세요</p>
+    </div>
+    <p class="scan-msg" id="scanMsg" aria-live="polite">카메라를 준비하고 있어요…</p>
+    <div class="scan-actions">
+      <button type="button" class="btn" id="scanSwitch" hidden>🔄 카메라 전환</button>
+      <button type="button" class="btn" id="scanCancel">닫기</button>
+    </div>
+  </div>
+</div>
+
 <script src="assets/lib.js"></script>
 <script src="assets/app.js"></script>
 <script>
