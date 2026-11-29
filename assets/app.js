@@ -15,9 +15,13 @@
     studyMode: 'day',
     studyDate: R.todayStr(),
     studyMonth: R.monthKey(R.todayStr()),
+    weekStart: R.weekStart(R.todayStr()),
     monthCursor: R.monthKey(R.todayStr()),
+    yearCursor: R.academicYearOf(R.todayStr()),
     shelfLang: 'ko'
   };
+
+  var acState = { items: [], index: -1 };
 
   /* ── 작은 도우미 ─────────────────────── */
 
@@ -90,6 +94,32 @@
     }).join('');
   }
 
+  // 단계별 책 수·쪽수 막대 (책벌레·월간·학년도에서 같이 씀)
+  function levelCardHtml(levels, title, hint) {
+    if (!levels || (!levels.ko.books && !levels.en.books)) return '';
+    var blocks = [['ko', '한글책'], ['en', '영어책']].map(function (p) {
+      var g = levels[p[0]];
+      if (!g || !g.books) return '';
+      var max = Math.max.apply(null, g.levels.map(function (r) { return r.pages || r.books; }).concat([1]));
+      var color = p[0] === 'en' ? '#5E8C74' : '#D9704F';
+      return '<div class="lv-block">' +
+        '<div class="lv-head">' +
+          '<span class="pill ' + p[0] + '">' + p[1] + '</span>' +
+          '<span class="tiny muted">' + g.books + '권 · ' + g.pages.toLocaleString() + '쪽</span>' +
+        '</div>' +
+        '<div class="lv-rows">' + g.levels.map(function (r) {
+          return '<div class="lv-row">' +
+            '<span class="lv-name">' + R.esc(r.level || '미지정') + '</span>' +
+            '<span class="lv-track"><i style="width:' + Math.max(4, Math.round((r.pages || r.books) / max * 100)) + '%;background:' + color + '"></i></span>' +
+            '<span class="lv-val">' + r.books + '권 · ' + r.pages + '쪽</span>' +
+          '</div>';
+        }).join('') + '</div>' +
+      '</div>';
+    }).join('');
+    return '<div class="card"><div class="card-title"><h3>' + title + '</h3>' +
+      '<span class="hint">' + (hint || '') + '</span></div><div class="lv-grid">' + blocks + '</div></div>';
+  }
+
   function datalist(id, values) {
     var uniq = values.filter(Boolean).filter(function (v, i, a) { return a.indexOf(v) === i; }).slice(0, 60);
     if (!uniq.length) return '';
@@ -143,6 +173,7 @@
     $('#sheetBackdrop').hidden = true;
     $('#sheetBody').innerHTML = '';
     document.body.style.overflow = '';
+    hideBookSuggest();
     if (lastFocus && lastFocus.focus) { try { lastFocus.focus(); } catch (e) {} }
   }
 
@@ -220,6 +251,9 @@
         statCard('ko', '한글책', st.koBooks, goalKo, pctKo, st.koPages, st.readingKo) +
         statCard('en', '영어책', st.enBooks, goalEn, pctEn, st.enPages, st.readingEn) +
       '</div>' +
+
+      levelCardHtml(R.levelBreakdown(R.state.books.filter(function (b) { return b.status === 'done'; })),
+        '단계별 읽은 책 · 쪽수', '완료한 책 기준') +
 
       '<div class="card" style="margin-top:14px">' +
         '<div class="filters">' +
@@ -319,8 +353,12 @@
           '<label><input type="radio" name="lang" value="en"' + (b.lang === 'en' ? ' checked' : '') + '><span>영어책</span></label>' +
         '</div>' +
       '</div>' +
-      '<div class="field"><label for="bkTitle">책 제목 <span class="help">(필수)</span></label>' +
-        '<input type="text" id="bkTitle" name="title" required maxlength="120" value="' + R.esc(b.title) + '" placeholder="예: 구름을 먹은 고양이"></div>' +
+      '<div class="field ac-field"><label for="bkTitle">책 제목 <span class="help">(필수)</span></label>' +
+        '<div class="ac-wrap">' +
+          '<input type="text" id="bkTitle" name="title" required maxlength="120" autocomplete="off" value="' + R.esc(b.title) + '" placeholder="예: 구름을 먹은 고양이">' +
+          '<div class="ac-list" id="bkAc" role="listbox" aria-label="전에 읽은 책 제안" hidden></div>' +
+        '</div>' +
+        '<p class="tiny muted ac-hint" id="bkAcHint">제목을 치면 전에 읽은 책·책장에서 단계·쪽수를 찾아 채워 드려요.</p></div>' +
       '<div class="two">' +
         '<div class="field"><label for="bkSeries">시리즈</label><input type="text" id="bkSeries" name="series" list="dlSeries" maxlength="80" value="' + R.esc(b.series) + '"></div>' +
         '<div class="field"><label for="bkLevel">단계</label><select id="bkLevel" name="level"><option value="">선택 안 함</option>' + levelOptions(b.lang, b.level) + '</select></div>' +
@@ -356,6 +394,80 @@
       datalist('dlAuthor', R.state.books.map(function (x) { return x.author; })) +
       datalist('dlPublisher', R.state.books.map(function (x) { return x.publisher; })) +
     '</div>';
+  }
+
+  /* ── 책 제목 자동완성 ─────────────────── */
+
+  function setFieldValue(sel, val) {
+    var el = $(sel);
+    if (el) el.value = val == null ? '' : val;
+  }
+
+  function hideBookSuggest() {
+    var box = $('#bkAc');
+    if (box) { box.hidden = true; box.innerHTML = ''; }
+    acState = { items: [], index: -1 };
+  }
+
+  function bookSuggestHtml(q) {
+    var items = R.searchCatalog(q, 6);
+    acState.items = items;
+    acState.index = -1;
+    if (!items.length) return '';
+    return items.map(function (e, i) {
+      var badges = [];
+      if (e.readCount > 0) badges.push('<span class="ac-badge read">이미 ' + e.readCount + '번 읽음</span>');
+      if (e.reading) badges.push('<span class="ac-badge reading">읽는 중</span>');
+      if (e.shelf) badges.push('<span class="ac-badge shelf">내 책장</span>');
+      var meta = [R.LANGS[e.lang], e.level, e.pages ? e.pages + '쪽' : '', e.author].filter(Boolean).join(' · ');
+      return '<button type="button" class="ac-item" role="option" data-act="ac-pick" data-i="' + i + '">' +
+        '<span class="ac-title">' + R.esc(e.title) + '</span>' +
+        '<span class="ac-meta">' + R.esc(meta) + '</span>' +
+        (badges.length ? '<span class="ac-badges">' + badges.join('') + '</span>' : '') +
+      '</button>';
+    }).join('');
+  }
+
+  function showBookSuggest(q) {
+    var box = $('#bkAc');
+    if (!box) return;
+    var html = bookSuggestHtml(q);
+    if (!html) { hideBookSuggest(); return; }
+    box.innerHTML = html;
+    box.hidden = false;
+  }
+
+  function markAc() {
+    var box = $('#bkAc');
+    if (!box) return;
+    $$('.ac-item', box).forEach(function (el, i) {
+      el.classList.toggle('on', i === acState.index);
+    });
+  }
+
+  function fillFromCatalog(e) {
+    if (!e) return;
+    setFieldValue('#bkTitle', e.title);
+    var radio = $('#sheetForm input[name="lang"][value="' + e.lang + '"]');
+    if (radio) radio.checked = true;
+    var lv = $('#bkLevel');
+    if (lv) lv.innerHTML = '<option value="">선택 안 함</option>' + levelOptions(e.lang, e.level || '');
+    setFieldValue('#bkSeries', e.series);
+    setFieldValue('#bkAuthor', e.author);
+    setFieldValue('#bkPublisher', e.publisher);
+    setFieldValue('#bkPages', e.pages || '');
+    var cat = $('#bkCat');
+    if (cat && e.category) cat.value = e.category;
+    var hint = $('#bkAcHint');
+    if (hint) {
+      var bits = [];
+      if (e.readCount) bits.push('이전에 ' + e.readCount + '번 읽은 책');
+      if (e.reading) bits.push('읽는 중인 책');
+      if (e.shelf) bits.push('내 책장에 있음');
+      hint.textContent = '책 정보를 채웠어요' + (bits.length ? ' · ' + bits.join(' · ') : '') +
+        (e.level ? ' · ' + e.level : '') + (e.pages ? ' · ' + e.pages + '쪽' : '');
+    }
+    toast('책 정보를 채웠어요');
   }
 
   /* ══ 듣기 기록 ═══════════════════════ */
@@ -485,14 +597,26 @@
   /* ══ 학습노트 ════════════════════════ */
 
   function viewStudy() {
-    var modeSeg = '<div class="seg">' +
-      '<label><input type="radio" name="studyMode" value="day"' + (ui.studyMode === 'day' ? ' checked' : '') + ' data-act="study-mode"><span>일별 보기</span></label>' +
-      '<label><input type="radio" name="studyMode" value="month"' + (ui.studyMode === 'month' ? ' checked' : '') + ' data-act="study-mode"><span>월간 보기</span></label>' +
-      '</div>';
+    var seg = '<div class="seg period">' +
+      [['day', '일'], ['week', '주'], ['month', '월'], ['year', '년']].map(function (m) {
+        return '<label><input type="radio" name="studyMode" value="' + m[0] + '"' +
+          (ui.studyMode === m[0] ? ' checked' : '') + ' data-act="study-mode"><span>' + m[1] + '</span></label>';
+      }).join('') + '</div>';
+
+    var desc = ui.studyMode === 'week'
+      ? '월요일부터 일요일까지 한 주의 공부·독서를 모아 봐요.'
+      : ui.studyMode === 'month'
+        ? '한 달의 공부 시간과 읽은 책·쪽수를 봐요.'
+        : ui.studyMode === 'year'
+          ? '3월부터 다음 해 2월까지, 학년도 전체를 봐요.'
+          : '달력에서 하루를 눌러 그날의 독서·듣기·공부를 한눈에 봐요.';
 
     return '' +
-      '<div class="page-head"><div><h2>학습노트</h2><p>달력에서 하루를 눌러 그날의 독서·듣기·공부를 한눈에 봐요.</p></div>' + modeSeg + '</div>' +
-      (ui.studyMode === 'day' ? studyDayView() : studyMonthView());
+      '<div class="page-head"><div><h2>학습노트</h2><p>' + desc + '</p></div>' + seg + '</div>' +
+      (ui.studyMode === 'week' ? studyWeekView()
+        : ui.studyMode === 'month' ? studyMonthView()
+          : ui.studyMode === 'year' ? studyYearView()
+            : studyDayView());
   }
 
   function studyDayView() {
@@ -553,7 +677,10 @@
 
         (!day.books.length && !day.listening.length && !day.study.length ? emptyBox('🌤', '이 날은 아직 기록이 없어요. 아래 버튼으로 학습 기록을 더해 보세요.') : '') +
 
-        '<button class="btn primary block" style="margin-top:14px" data-act="new-study">＋ 이 날 학습 기록 추가</button>' +
+        '<div class="row" style="gap:8px;margin-top:14px">' +
+          '<button class="btn primary" style="flex:1;min-width:140px" data-act="batch-study">📝 한 번에 입력</button>' +
+          '<button class="btn" style="flex:1;min-width:140px" data-act="new-study">＋ 하나씩 추가</button>' +
+        '</div>' +
       '</div>';
   }
 
@@ -575,7 +702,7 @@
           '<div class="mini-stat"><div class="k">공부 기록</div><div class="v">' + R.fmtMinShort(m.totalStudy) + '</div></div>' +
           '<div class="mini-stat"><div class="k">듣기</div><div class="v">' + R.fmtMinShort(m.totalListen) + '</div></div>' +
           '<div class="mini-stat"><div class="k">읽은 책</div><div class="v">' + m.booksDone + '권</div></div>' +
-          '<div class="mini-stat"><div class="k">듣기 기록</div><div class="v">' + m.listenCount + '건</div></div>' +
+          '<div class="mini-stat"><div class="k">읽은 쪽수</div><div class="v">' + m.pagesDone.toLocaleString() + '쪽</div></div>' +
         '</div>' +
         '<div class="progress" style="margin-top:14px"><i style="width:' + englishPct + '%;background:#5E8C74"></i></div>' +
         '<div class="tiny muted" style="margin-top:6px">영어 시간 ' + R.fmtMinShort(m.english) + ' · 그 밖의 학습 ' + R.fmtMinShort(Math.max(0, m.totalAll - m.english)) + '</div>' +
@@ -590,7 +717,133 @@
             '<span class="val">' + c.days + '일 · ' + R.fmtMinShort(c.minutes) + '</span>' +
           '</div>';
         }).join('') + '</div>' : emptyBox('📝', '이번 달 학습 기록이 아직 없어요.')) +
+      '</div>' +
+
+      levelCardHtml(m.levels, '이번 달 단계별 독서', '완료한 책 기준');
+  }
+
+  function studyWeekView() {
+    var w = R.weekSummary(ui.weekStart || ui.studyDate);
+    ui.weekStart = w.start;
+    var isThisWeek = w.start === R.weekStart(R.todayStr());
+    var maxDay = Math.max.apply(null, w.days.map(function (d) { return d.minutes; }).concat([1]));
+    var englishPct = w.totalAll ? Math.round(w.english / w.totalAll * 100) : 0;
+    var maxCat = w.categories.length ? w.categories[0].minutes : 1;
+
+    var rows = w.days.map(function (d) {
+      var cls = 'week-row' + (d.iso === R.todayStr() ? ' today' : '') + (d.minutes || d.books ? ' has' : '');
+      return '<button type="button" class="' + cls + '" data-act="sel-day" data-date="' + d.iso + '">' +
+        '<span class="wk">' + d.weekday + '</span>' +
+        '<span class="wk-date">' + R.fmtDateShort(d.iso) + '</span>' +
+        '<span class="wk-track"><i style="width:' + Math.round(d.minutes / maxDay * 100) + '%"></i></span>' +
+        '<span class="wk-val">' + (d.minutes ? compactMin(d.minutes) : '·') + '</span>' +
+        '<span class="wk-books">' + (d.books ? '📚' + d.books : '') + '</span>' +
+      '</button>';
+    }).join('');
+
+    return '<div class="card">' +
+        '<div class="month-nav">' +
+          '<button class="icon-btn" data-act="week-prev" aria-label="이전 주">‹</button>' +
+          '<div class="label">' + R.fmtDateShort(w.start) + ' ~ ' + R.fmtDateShort(w.end) +
+            '<small>' + (isThisWeek ? '이번 주' : '') + '</small></div>' +
+          '<button class="icon-btn" data-act="week-next" aria-label="다음 주">›</button>' +
+        '</div>' +
+        '<div class="sum-grid">' +
+          '<div class="sum-box"><div class="k">총 기록 시간</div><div class="v">' + R.fmtMinShort(w.totalAll) + '</div></div>' +
+          '<div class="sum-box"><div class="k">공부 기록</div><div class="v">' + R.fmtMinShort(w.totalStudy) + '</div></div>' +
+          '<div class="sum-box"><div class="k">듣기</div><div class="v">' + R.fmtMinShort(w.totalListen) + '</div></div>' +
+          '<div class="sum-box"><div class="k">읽은 책</div><div class="v">' + w.booksDone + '<small>권</small></div></div>' +
+        '</div>' +
+        '<div class="mini-stats">' +
+          '<div class="mini-stat"><div class="k">읽은 쪽수</div><div class="v">' + w.pagesDone.toLocaleString() + '쪽</div></div>' +
+          '<div class="mini-stat"><div class="k">영어 비중</div><div class="v">' + englishPct + '%</div></div>' +
+          '<div class="mini-stat"><div class="k">기록한 날</div><div class="v">' + w.daysPracticed + '/7일</div></div>' +
+        '</div>' +
+        '<div class="week-list">' + rows + '</div>' +
+        '<div class="row" style="gap:8px;margin-top:12px">' +
+          '<button class="btn primary" style="flex:1;min-width:120px" data-act="batch-study">📝 한 번에 입력</button>' +
+          '<button class="btn" style="flex:1;min-width:120px" data-act="week-today">이번 주로</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card">' +
+        '<div class="card-title"><h3>영역별 기록</h3><span class="hint">일수 · 시간</span></div>' +
+        (w.categories.length ? '<div class="cat-bars">' + w.categories.map(function (c) {
+          return '<div class="cat-bar">' +
+            '<span class="name"><i style="background:' + (R.STUDY_COLORS[c.category] || '#A79B8F') + '"></i>' + R.esc(c.category) + '</span>' +
+            '<div class="track"><i style="width:' + Math.max(3, Math.round(c.minutes / maxCat * 100)) + '%;background:' + (R.STUDY_COLORS[c.category] || '#A79B8F') + '"></i></div>' +
+            '<span class="val">' + c.days + '일 · ' + R.fmtMinShort(c.minutes) + '</span>' +
+          '</div>';
+        }).join('') + '</div>' : emptyBox('📝', '이번 주 학습 기록이 아직 없어요.')) +
+      '</div>' +
+
+      levelCardHtml(w.levels, '이번 주 단계별 독서', '완료한 책 기준');
+  }
+
+  function studyYearView() {
+    var year = ui.yearCursor || R.academicYearOf(R.todayStr());
+    var s = R.academicYearSummary(year);
+    var thisYear = year === R.academicYearOf(R.todayStr());
+    var maxM = Math.max.apply(null, s.months.map(function (m) { return m.total; }).concat([1]));
+    var englishPct = s.totalAll ? Math.round(s.english / s.totalAll * 100) : 0;
+
+    var bars = s.months.map(function (m) {
+      var hgt = Math.max(m.total ? 4 : 0, Math.round(m.total / maxM * 100));
+      return '<div class="mb" title="' + m.label + ' · ' + R.fmtMin(m.total) + '">' +
+        '<span class="mb-val">' + (m.total ? compactMin(m.total) : '') + '</span>' +
+        '<span class="mb-bar"><i style="height:' + hgt + '%"></i></span>' +
+        '<span class="mb-k">' + m.label + '</span>' +
       '</div>';
+    }).join('');
+
+    var rows = s.months.map(function (m) {
+      return '<tr><th scope="row">' + m.label + '</th>' +
+        '<td>' + (m.total ? R.fmtMinShort(m.total) : '·') + '</td>' +
+        '<td>' + (m.books || '·') + '</td>' +
+        '<td>' + (m.pages ? m.pages.toLocaleString() : '·') + '</td></tr>';
+    }).join('') + '<tr><th scope="row">합계</th>' +
+      '<td class="total">' + R.fmtMinShort(s.totalAll) + '</td>' +
+      '<td class="total">' + s.booksDone + '</td>' +
+      '<td class="total">' + s.pagesDone.toLocaleString() + '</td></tr>';
+
+    return '<div class="card">' +
+        '<div class="month-nav">' +
+          '<button class="icon-btn" data-act="year-prev" aria-label="이전 학년도">‹</button>' +
+          '<div class="label">' + year + '학년도<small>' + year + '.03 ~ ' + (year + 1) + '.02' +
+            (thisYear ? ' · 지금' : '') + '</small></div>' +
+          '<button class="icon-btn" data-act="year-next" aria-label="다음 학년도">›</button>' +
+        '</div>' +
+        '<div class="sum-grid">' +
+          '<div class="sum-box"><div class="k">총 기록 시간</div><div class="v">' + R.fmtMinShort(s.totalAll) + '</div></div>' +
+          '<div class="sum-box"><div class="k">하루 평균</div><div class="v">' + R.fmtMinShort(s.avgPerDay) + '</div></div>' +
+          '<div class="sum-box"><div class="k">영어 비중</div><div class="v">' + englishPct + '<small>%</small></div></div>' +
+          '<div class="sum-box"><div class="k">기록한 날</div><div class="v">' + s.daysPracticed + '<small>일</small></div></div>' +
+        '</div>' +
+        '<div class="mini-stats">' +
+          '<div class="mini-stat"><div class="k">공부 기록</div><div class="v">' + R.fmtMinShort(s.totalStudy) + '</div></div>' +
+          '<div class="mini-stat"><div class="k">듣기</div><div class="v">' + R.fmtMinShort(s.totalListen) + '</div></div>' +
+          '<div class="mini-stat"><div class="k">읽은 책</div><div class="v">' + s.booksDone + '권</div></div>' +
+          '<div class="mini-stat"><div class="k">읽은 쪽수</div><div class="v">' + s.pagesDone.toLocaleString() + '쪽</div></div>' +
+        '</div>' +
+        '<div class="month-bars">' + bars + '</div>' +
+        '<div class="row" style="gap:8px;margin-top:12px">' +
+          '<button class="btn primary" style="flex:1;min-width:120px" data-act="batch-study">📝 한 번에 입력</button>' +
+          '<button class="btn" style="flex:1;min-width:120px" data-act="year-now">지금 학년도</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="card">' +
+        '<div class="card-title"><h3>12개월 기록</h3><span class="hint">시간 · 책 · 쪽수</span></div>' +
+        '<div class="table-scroll"><table class="matrix year-table"><thead><tr>' +
+          '<th>달</th><th>시간</th><th>책</th><th>쪽수</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '</div>' +
+
+      levelCardHtml(s.levels, '학년도 단계별 독서', '완료한 책 기준');
+  }
+
+  function compactMin(min) {
+    var m = Math.max(0, Math.round(Number(min) || 0));
+    return m >= 60 ? Math.floor(m / 60) + ':' + (m % 60 < 10 ? '0' : '') + (m % 60) : String(m);
   }
 
   function monthNavHtml(ym, scope) {
@@ -690,6 +943,39 @@
       '<div class="sheet-actions"><button type="button" class="btn" data-act="close-sheet">취소</button>' +
       '<button type="submit" class="btn primary">저장</button></div>' +
     '</div>';
+  }
+
+  /* 한 화면에서 여러 영역을 한 번에 입력 */
+  function batchStudyHtml(dateVal) {
+    var d = R.isValidIso(dateVal) ? dateVal : R.todayStr();
+    return '<div class="batch-head">' +
+        '<div class="field"><label for="bchDate">날짜</label>' +
+          '<input type="date" id="bchDate" name="date" value="' + R.esc(d) + '"></div>' +
+        '<div class="row" style="gap:6px">' +
+          '<button type="button" class="btn small' + (d === R.todayStr() ? ' primary' : '') + '" data-act="batch-date" data-val="today">오늘</button>' +
+          '<button type="button" class="btn small' + (d === R.shiftDays(R.todayStr(), -1) ? ' primary' : '') + '" data-act="batch-date" data-val="yesterday">어제</button>' +
+        '</div>' +
+      '</div>' +
+      '<p class="tiny muted" style="margin:8px 0 4px">시간이 있거나 메모를 적은 줄만 저장돼요. 빠진 영역은 비워 두세요.</p>' +
+      '<div class="batch-list">' + R.STUDY_CATS.map(function (c) {
+        return '<div class="batch-row" data-cat="' + R.esc(c) + '">' +
+          '<div class="batch-line">' +
+            '<span class="batch-name"><i style="background:' + (R.STUDY_COLORS[c] || '#A79B8F') + '"></i>' + R.esc(c) + '</span>' +
+            '<span class="batch-input">' +
+              '<input type="number" class="batch-min" inputmode="numeric" min="0" max="1440" placeholder="0" aria-label="' + R.esc(c) + ' 분" name="min:' + R.esc(c) + '">' +
+              '<span class="unit">분</span>' +
+            '</span>' +
+          '</div>' +
+          '<div class="batch-chips">' +
+            [10, 15, 20, 30, 60].map(function (n) {
+              return '<button type="button" class="chip-btn" data-act="batch-add" data-cat="' + R.esc(c) + '" data-n="' + n + '">+' + n + '</button>';
+            }).join('') +
+            '<button type="button" class="chip-btn clear" data-act="batch-clear" data-cat="' + R.esc(c) + '">비우기</button>' +
+          '</div>' +
+          '<input type="text" class="batch-memo" name="memo:' + R.esc(c) + '" maxlength="300" placeholder="메모 (선택)">' +
+        '</div>';
+      }).join('') + '</div>' +
+      '<div class="batch-save"><button type="submit" class="btn primary block">한 번에 저장</button></div>';
   }
 
   /* ══ 우리집책장 ═══════════════════════ */
@@ -813,13 +1099,16 @@
               '<div class="dc"><div class="k">듣기</div><div class="v">' + c.listening + '건</div></div>' +
               '<div class="dc"><div class="k">학습노트</div><div class="v">' + c.study + '건</div></div>' +
               '<div class="dc"><div class="k">책장</div><div class="v">' + c.shelf + '건</div></div>' +
+              '<div class="dc"><div class="k">책 정보</div><div class="v">' + (c.catalog + R.catalog().length) + '권</div></div>' +
             '</div>' +
             '<div class="stack" style="gap:8px">' +
               '<button class="btn block" data-act="export-json">JSON으로 내려받기 <span class="tiny muted">(전체 백업)</span></button>' +
               '<button class="btn block" data-act="export-csv">CSV로 내려받기 <span class="tiny muted">(엑셀에서 열기)</span></button>' +
               '<label class="btn block" style="cursor:pointer">파일에서 가져오기<input type="file" id="importFile" accept=".json,.csv,text/csv,application/json" hidden></label>' +
+              '<label class="btn block" style="cursor:pointer">책 목록(카탈로그) 가져오기 <span class="tiny muted">제목만 채우기</span><input type="file" id="catalogFile" accept=".json,.csv,text/csv,application/json" hidden></label>' +
             '</div>' +
             '<p class="tiny muted" style="margin-top:10px">CSV는 <b>날짜·구분·책 제목·지은이·출판사·단계·쪽수·시간·메모</b> 같은 머리글을 알아서 찾아 읽어요. 이미 있는 기록과 똑같은 줄은 건너뜁니다.</p>' +
+            '<p class="tiny muted" style="margin-top:8px">책 정보 <b>' + (c.catalog + R.catalog().length) + '권</b>이 제목 자동완성에 쓰여요. 책벌레·책장에 담긴 책은 저절로 쌓이고, 전에 쓰던 책 목록(제목·단계·쪽수)을 파일로 넣으면 바로 찾아집니다. 기록은 바뀌지 않아요.</p>' +
           '</div>' +
 
           '<div class="card">' +
@@ -842,7 +1131,7 @@
           '<li>홈 화면의 아이콘으로 앱처럼 열 수 있어요.</li>' +
         '</ol>' +
         '<div class="notice soft" style="margin-top:12px">기록은 이 브라우저(이 기기)에만 저장돼요. 다른 기기와 나누려면 JSON 파일로 내려받아 옮겨 주세요. 사파리에서 <b>방문 기록 지우기</b>를 하면 기록도 지워질 수 있으니 가끔 꼭 백업해 주세요.</div>' +
-        '<p class="tiny muted" style="margin-top:12px">1단계 버전 1.0 · 책벌레 · 듣기 기록 · 학습노트 · 우리집책장 · 백업</p>' +
+        '<p class="tiny muted" style="margin-top:12px">1단계 버전 1.1 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 우리집책장 · 백업 · 제목 자동완성</p>' +
       '</div>';
   }
 
@@ -850,10 +1139,16 @@
 
   function onClick(e) {
     var btn = e.target.closest('[data-act]');
-    if (!btn) return;
+    if (!btn) { hideBookSuggest(); return; }
     var act = btn.getAttribute('data-act');
 
     if (act === 'close-sheet') { closeSheet(); return; }
+
+    if (act === 'ac-pick') {
+      fillFromCatalog(acState.items[Number(btn.getAttribute('data-i'))]);
+      hideBookSuggest();
+      return;
+    }
 
     if (act === 'new-book') {
       openSheet('책 추가', bookFormHtml(null), 'book-new');
@@ -915,9 +1210,47 @@
     }
 
     if (act === 'study-mode') {
-      ui.studyMode = btn.value === 'month' ? 'month' : 'day';
+      var modeVal = btn.value;
+      ui.studyMode = (modeVal === 'week' || modeVal === 'month' || modeVal === 'year') ? modeVal : 'day';
+      if (ui.studyMode === 'week') ui.weekStart = R.weekStart(ui.studyDate);
       if (ui.studyMode === 'month') ui.monthCursor = R.monthKey(ui.studyDate);
+      if (ui.studyMode === 'year') ui.yearCursor = R.academicYearOf(ui.studyDate);
       render(); return;
+    }
+    if (act === 'week-prev' || act === 'week-next') {
+      ui.weekStart = R.weekStart(R.shiftDays(ui.weekStart, act === 'week-prev' ? -7 : 7));
+      render(); return;
+    }
+    if (act === 'week-today') {
+      ui.weekStart = R.weekStart(R.todayStr());
+      render(); return;
+    }
+    if (act === 'year-prev' || act === 'year-next') {
+      ui.yearCursor = (ui.yearCursor || R.academicYearOf(R.todayStr())) + (act === 'year-prev' ? -1 : 1);
+      render(); return;
+    }
+    if (act === 'year-now') {
+      ui.yearCursor = R.academicYearOf(R.todayStr());
+      render(); return;
+    }
+    if (act === 'batch-study') {
+      openSheet('한 번에 학습 기록 입력', batchStudyHtml(ui.studyDate), 'study-batch');
+      return;
+    }
+    if (act === 'batch-add' || act === 'batch-clear') {
+      var bRow = btn.closest('.batch-row');
+      var bMin = bRow ? bRow.querySelector('.batch-min') : null;
+      if (bMin) {
+        bMin.value = act === 'batch-clear'
+          ? ''
+          : (Number(bMin.value) || 0) + Number(btn.getAttribute('data-n'));
+      }
+      return;
+    }
+    if (act === 'batch-date') {
+      var bd = $('#bchDate');
+      if (bd) bd.value = btn.getAttribute('data-val') === 'yesterday' ? R.shiftDays(R.todayStr(), -1) : R.todayStr();
+      return;
     }
     if (act === 'sel-day') {
       ui.studyDate = btn.getAttribute('data-date') || R.todayStr();
@@ -1112,6 +1445,24 @@
       return;
     }
 
+    if (kind === 'study-batch') {
+      var fb = new FormData(form);
+      var bdate = String(fb.get('date') || '');
+      if (!R.isValidIso(bdate)) bdate = ui.studyDate || R.todayStr();
+      var rows = R.STUDY_CATS.map(function (c) {
+        return { category: c, minutes: fb.get('min:' + c), memo: fb.get('memo:' + c) };
+      });
+      var added = R.addStudyBatch(bdate, rows);
+      if (!added) { toast('시간이나 메모를 적은 줄이 없어요'); return; }
+      ui.studyDate = bdate;
+      ui.weekStart = R.weekStart(bdate);
+      ui.monthCursor = R.monthKey(bdate);
+      ui.yearCursor = R.academicYearOf(bdate);
+      closeSheet(); render();
+      toast(added + '개 기록을 한 번에 저장했어요');
+      return;
+    }
+
     if (kind.indexOf('study-') === 0) {
       var f7 = new FormData(form);
       var id7 = kind.split(':')[1] || '';
@@ -1172,6 +1523,9 @@
       ui.bookFilter.q = e.target.value;
       refreshBookList();
     }
+    if (e.target.id === 'bkTitle') {
+      showBookSuggest(e.target.value);
+    }
   }
 
   function importFile(file) {
@@ -1197,6 +1551,18 @@
     reader.readAsText(file, 'utf-8');
   }
 
+  function importCatalogFile(file) {
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      var res = R.importCatalogText(String(reader.result || ''));
+      if (!res.ok) { toast(res.message || '가져오지 못했어요'); return; }
+      render();
+      toast('책 정보 ' + res.added + '권을 담았어요' + (res.merged ? ' (이미 있던 ' + res.merged + '권은 그대로)' : ''));
+    };
+    reader.readAsText(file, 'utf-8');
+  }
+
   function init() {
     R.load();
 
@@ -1204,6 +1570,7 @@
     document.addEventListener('submit', onSubmit);
     document.addEventListener('change', function (e) {
       if (e.target && e.target.id === 'importFile') { importFile(e.target.files && e.target.files[0]); e.target.value = ''; return; }
+      if (e.target && e.target.id === 'catalogFile') { importCatalogFile(e.target.files && e.target.files[0]); e.target.value = ''; return; }
       onChange(e);
     });
     document.addEventListener('input', onInput);
@@ -1213,7 +1580,30 @@
       if (e.target === $('#sheetBackdrop')) closeSheet();
     });
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && !$('#sheetBackdrop').hidden) closeSheet();
+      if (e.target && e.target.id === 'bkTitle' && acState.items.length) {
+        var box = $('#bkAc');
+        if (box && !box.hidden) {
+          if (e.key === 'ArrowDown') {
+            acState.index = Math.min(acState.items.length - 1, acState.index + 1);
+            markAc(); e.preventDefault(); return;
+          }
+          if (e.key === 'ArrowUp') {
+            acState.index = Math.max(-1, acState.index - 1);
+            markAc(); e.preventDefault(); return;
+          }
+          if (e.key === 'Enter' && acState.index >= 0) {
+            e.preventDefault();
+            fillFromCatalog(acState.items[acState.index]);
+            hideBookSuggest();
+            return;
+          }
+        }
+      }
+      if (e.key === 'Escape') {
+        var acBox = $('#bkAc');
+        if (acBox && !acBox.hidden) { hideBookSuggest(); return; }
+        if (!$('#sheetBackdrop').hidden) closeSheet();
+      }
     });
 
     window.addEventListener('hashchange', function () {

@@ -149,6 +149,7 @@
       listening: [],
       study: [],
       shelf: [],
+      catalog: [],
       updatedAt: null
     };
   }
@@ -166,6 +167,7 @@
     s.listening = Array.isArray(raw.listening) ? raw.listening.filter(Boolean).map(normListening) : [];
     s.study = Array.isArray(raw.study) ? raw.study.filter(Boolean).map(normStudy) : [];
     s.shelf = Array.isArray(raw.shelf) ? raw.shelf.filter(Boolean).map(normShelf) : [];
+    s.catalog = Array.isArray(raw.catalog) ? raw.catalog.filter(Boolean).map(normCatalog) : [];
     s.updatedAt = raw.updatedAt || null;
     return s;
   }
@@ -220,6 +222,20 @@
     };
   }
 
+  function normCatalog(c) {
+    return {
+      id: c.id || uid('ct'),
+      lang: c.lang === 'en' ? 'en' : 'ko',
+      title: String(c.title || '').trim(),
+      series: String(c.series || '').trim(),
+      author: String(c.author || '').trim(),
+      publisher: String(c.publisher || '').trim(),
+      pages: Math.max(0, Math.round(num(c.pages))),
+      level: normLevel(c.level, c.lang === 'en' ? 'en' : 'ko'),
+      category: CATEGORIES.indexOf(c.category) >= 0 ? c.category : ''
+    };
+  }
+
   function normLevel(v, lang) {
     var list = LEVELS[lang === 'en' ? 'en' : 'ko'];
     if (!v) return '';
@@ -259,6 +275,90 @@
   }
 
   /* ── 계산 ────────────────────────────── */
+
+  /* ── 책 정보 카탈로그 (제목 자동완성) ───── */
+
+  // 띄어쓰기·괄호·문장부호를 빼고 비교해서 '구름을 먹은 고양이'와 '구름을먹은고양이'를 같이 찾는다
+  function titleKey(t) {
+    return String(t == null ? '' : t).toLowerCase()
+      .replace(/[「」『』\[\](){}<>·・:;,.!?'"~\-]/g, '')
+      .replace(/\s+/g, '')
+      .trim();
+  }
+
+  function catalogEntries() {
+    var map = {};
+    var keys = [];
+
+    function put(src, kind) {
+      var title = String(src.title || '').trim();
+      var k = titleKey(title);
+      if (!k) return;
+      var e = map[k];
+      if (!e) {
+        e = map[k] = {
+          key: k, title: title, lang: src.lang === 'en' ? 'en' : 'ko',
+          series: '', author: '', publisher: '', pages: 0, level: '', category: '',
+          readCount: 0, reading: false, shelf: false, lastDate: '', sources: []
+        };
+        keys.push(k);
+      }
+      ['series', 'author', 'publisher', 'category', 'level'].forEach(function (f) {
+        if (!e[f] && src[f]) e[f] = String(src[f]).trim();
+      });
+      if (!e.pages && src.pages) e.pages = Math.max(0, Math.round(num(src.pages)));
+      if (!e.lang && src.lang) e.lang = src.lang === 'en' ? 'en' : 'ko';
+      if (kind === 'book') {
+        if (src.status === 'reading') e.reading = true;
+        else e.readCount += 1;
+        if (src.date && src.date > e.lastDate) e.lastDate = src.date;
+      }
+      if (kind === 'shelf') e.shelf = true;
+      if (kind && e.sources.indexOf(kind) < 0) e.sources.push(kind);
+    }
+
+    state.books.forEach(function (b) { put(b, 'book'); });
+    state.shelf.forEach(function (s) { put(s, 'shelf'); });
+    state.catalog.forEach(function (c) { put(c, 'catalog'); });
+
+    return keys.map(function (k) { return map[k]; });
+  }
+
+  // 모든 기록에서 모은 책 목록 (많이 읽은 책이 앞으로)
+  function catalog() {
+    return catalogEntries().sort(function (a, b) {
+      return b.readCount - a.readCount || String(a.title).localeCompare(String(b.title));
+    });
+  }
+
+  function searchCatalog(q, limit) {
+    var n = titleKey(q);
+    var all = catalogEntries();
+    var max = limit || 6;
+    if (!n) {
+      return all.sort(function (a, b) {
+        return b.readCount - a.readCount || String(a.title).localeCompare(String(b.title));
+      }).slice(0, max);
+    }
+    var hits = all.filter(function (e) { return String(e.key).indexOf(n) >= 0; });
+    hits.sort(function (a, b) {
+      var as = String(a.key).indexOf(n) === 0 ? 0 : 1;
+      var bs = String(b.key).indexOf(n) === 0 ? 0 : 1;
+      return as - bs || b.readCount - a.readCount ||
+        (a.key.length - b.key.length) || String(a.title).localeCompare(String(b.title));
+    });
+    return hits.slice(0, max);
+  }
+
+  function findCatalog(title) {
+    var k = titleKey(title);
+    if (!k) return null;
+    var all = catalogEntries();
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].key === k) return all[i];
+    }
+    return null;
+  }
 
   function bookStats() {
     var done = state.books.filter(function (b) { return b.status === 'done'; });
@@ -316,7 +416,26 @@
     var st = state.study.filter(function (s) { return monthKey(s.date) === ym; });
     var ls = state.listening.filter(function (l) { return monthKey(l.date) === ym; });
     var bk = state.books.filter(function (b) { return monthKey(b.date) === ym; });
+    var from = ym + '-01';
+    var to = ym + '-' + pad(new Date(Number(String(ym).slice(0, 4)), Number(String(ym).slice(5, 7)), 0).getDate());
+    var r = summaryOf(st, ls, bk, from, to);
+    r.ym = ym;
+    return r;
+  }
 
+  // 기간(from~to, 날짜 문자열 포함)의 학습·듣기·독서를 한 번에 계산
+  function rangeSummary(from, to) {
+    var st = state.study.filter(function (s) { return inRange(s.date, from, to); });
+    var ls = state.listening.filter(function (l) { return inRange(l.date, from, to); });
+    var bk = state.books.filter(function (b) { return inRange(b.date, from, to); });
+    return summaryOf(st, ls, bk, from, to);
+  }
+
+  function inRange(iso, from, to) {
+    return isValidIso(iso) && String(iso) >= from && String(iso) <= to;
+  }
+
+  function summaryOf(st, ls, bk, from, to) {
     var perCat = {};
     STUDY_CATS.forEach(function (c) { perCat[c] = { minutes: 0, days: {} }; });
     st.forEach(function (s) {
@@ -343,8 +462,11 @@
     }).filter(function (x) { return x.minutes > 0; })
       .sort(function (a, b) { return b.minutes - a.minutes; });
 
+    var done = bk.filter(function (b) { return b.status === 'done'; });
+
     return {
-      ym: ym,
+      from: from,
+      to: to,
       totalStudy: totalStudy,
       totalListen: totalListen,
       totalAll: totalStudy + totalListen,
@@ -352,10 +474,122 @@
       daysPracticed: daysPracticed,
       avgPerDay: daysPracticed ? Math.round((totalStudy + totalListen) / daysPracticed) : 0,
       categories: catList,
-      booksDone: bk.filter(function (b) { return b.status === 'done'; }).length,
+      booksDone: done.length,
       booksTotal: bk.length,
-      listenCount: ls.length
+      pagesDone: sum(done, function (b) { return b.pages; }),
+      listenCount: ls.length,
+      levels: levelBreakdown(done),
+      bookList: done.slice().sort(byDateDesc)
     };
+  }
+
+  // 완료한 책을 단계별로 책 수·쪽수 집계
+  function levelBreakdown(books) {
+    var out = {};
+    ['ko', 'en'].forEach(function (lang) {
+      var rows = {};
+      LEVELS[lang].forEach(function (lv) { rows[lv] = { level: lv, books: 0, pages: 0 }; });
+      var extra = { level: '', books: 0, pages: 0 };
+      (books || []).filter(function (b) { return b.lang === lang; }).forEach(function (b) {
+        var row = (b.level && rows[b.level]) ? rows[b.level] : extra;
+        row.books += 1;
+        row.pages += Math.max(0, Number(b.pages) || 0);
+      });
+      var list = LEVELS[lang].map(function (lv) { return rows[lv]; })
+        .filter(function (r) { return r.books > 0; });
+      if (extra.books) list.push(extra);
+      out[lang] = {
+        levels: list,
+        books: sum(list, function (r) { return r.books; }),
+        pages: sum(list, function (r) { return r.pages; })
+      };
+    });
+    return out;
+  }
+
+  // 주(월요일~일요일)
+  function weekStart(iso) {
+    var base = isValidIso(iso) ? iso : todayStr();
+    var back = (dateObj(base).getDay() + 6) % 7;
+    return shiftDays(base, -back);
+  }
+
+  function weekSummary(startIso) {
+    var start = weekStart(startIso);
+    var end = shiftDays(start, 6);
+    var r = rangeSummary(start, end);
+    r.start = start;
+    r.end = end;
+    r.days = [];
+    for (var i = 0; i < 7; i++) {
+      var iso = shiftDays(start, i);
+      var d = daySummary(iso);
+      r.days.push({
+        iso: iso,
+        weekday: weekdayName(iso),
+        minutes: d.total,
+        study: d.studyTotal,
+        listen: d.listenTotal,
+        books: d.books.length,
+        pages: sum(d.books.filter(function (b) { return b.status === 'done'; }), function (b) { return b.pages; })
+      });
+    }
+    return r;
+  }
+
+  // 학년도 (3월 ~ 다음 해 2월)
+  function academicYearOf(iso) {
+    var base = isValidIso(iso) ? iso : todayStr();
+    var y = Number(base.slice(0, 4));
+    var m = Number(base.slice(5, 7));
+    return m >= 3 ? y : y - 1;
+  }
+
+  function academicYearRange(year) {
+    var y = Number(year) || academicYearOf(todayStr());
+    var lastFeb = new Date(y + 1, 2, 0).getDate();
+    return { from: y + '-03-01', to: (y + 1) + '-02-' + pad(lastFeb), year: y };
+  }
+
+  function academicYearSummary(year) {
+    var rg = academicYearRange(year);
+    var r = rangeSummary(rg.from, rg.to);
+    r.year = rg.year;
+    r.from = rg.from;
+    r.to = rg.to;
+    r.label = rg.year + '학년도 (' + rg.year + '.03 ~ ' + (rg.year + 1) + '.02)';
+    r.months = [];
+    for (var i = 0; i < 12; i++) {
+      var d = new Date(rg.year, 2 + i, 1);
+      var ym = d.getFullYear() + '-' + pad(d.getMonth() + 1);
+      var m = monthSummary(ym);
+      r.months.push({
+        ym: ym,
+        label: (d.getMonth() + 1) + '월',
+        total: m.totalAll,
+        study: m.totalStudy,
+        listen: m.totalListen,
+        books: m.booksDone,
+        pages: m.pagesDone
+      });
+    }
+    return r;
+  }
+
+  // 학습 기록을 여러 줄 한 번에 저장 (비어 있는 줄은 건너뜀)
+  function addStudyBatch(date, rows) {
+    var d = isValidIso(date) ? date : todayStr();
+    var added = 0;
+    (rows || []).forEach(function (row) {
+      var minutes = clamp(Math.round(num(row && row.minutes)), 0, 1440);
+      var memo = String((row && row.memo) || '').trim();
+      var category = row && STUDY_CATS.indexOf(row.category) >= 0 ? row.category : '교과';
+      if (!minutes && !memo) return;
+      state.study.push(normStudy({ date: d, category: category, minutes: minutes, memo: memo }));
+      added++;
+    });
+    if (added) save();
+    return added;
   }
 
   /* ── CSV ─────────────────────────────── */
@@ -402,7 +636,8 @@
       books: state.books,
       listening: state.listening,
       study: state.study,
-      shelf: state.shelf
+      shelf: state.shelf,
+      catalog: state.catalog
     }, null, 2);
   }
 
@@ -688,6 +923,84 @@
     return { ok: true, added: added, skipped: skipped };
   }
 
+  /* 책 제목·단계·쪽수만 담긴 목록(카탈로그) 가져오기 — 기존 책 정보를 덮지 않고 빈 칸만 채움 */
+  function importCatalogText(text) {
+    var raw = String(text || '').replace(/^\ufeff/, '');
+    var entries = [];
+
+    if (/^\s*[\[{]/.test(raw)) {
+      var data;
+      try { data = JSON.parse(raw); } catch (e) {
+        return { ok: false, message: 'JSON 파일 형식이 올바르지 않아요.' };
+      }
+      if (Array.isArray(data)) entries = data;
+      else if (data && Array.isArray(data.catalog)) entries = data.catalog;
+      else if (data && (Array.isArray(data.books) || Array.isArray(data.shelf))) {
+        entries = (data.books || []).concat(data.shelf || []);
+      } else return { ok: false, message: '책 목록을 찾지 못했어요.' };
+    } else {
+      var rows = parseCSVText(raw);
+      if (!rows.length) return { ok: false, message: '표에서 읽을 내용을 찾지 못했어요.' };
+      var map = mapHeaders(rows[0]);
+      if (map.title == null) return { ok: false, message: '책 제목 열을 찾지 못했어요.' };
+      for (var i = 1; i < rows.length; i++) {
+        var r = rows[i];
+        var levelRaw = pick(r, map, 'level');
+        entries.push({
+          lang: parseLang(pick(r, map, 'lang'), levelRaw),
+          title: pick(r, map, 'title'),
+          series: pick(r, map, 'series'),
+          author: pick(r, map, 'author'),
+          publisher: pick(r, map, 'publisher'),
+          pages: num(pick(r, map, 'pages') || pick(r, map, 'pagesOrMinutes')),
+          level: levelRaw,
+          category: parseCategory(pick(r, map, 'category'), '')
+        });
+      }
+    }
+
+    var known = {};
+    var inRecords = {};
+    state.catalog.forEach(function (c) { known[titleKey(c.title)] = c; });
+    state.books.forEach(function (b) { inRecords[titleKey(b.title)] = 1; });
+    state.shelf.forEach(function (sh) { inRecords[titleKey(sh.title)] = 1; });
+    var added = 0, merged = 0;
+
+    entries.forEach(function (e) {
+      var title = String((e && e.title) || '').trim();
+      if (!title) return;
+      var k = titleKey(title);
+      if (inRecords[k] && !known[k]) { merged++; return; }
+      var cur = known[k];
+      if (cur) {
+        ['series', 'author', 'publisher'].forEach(function (f) {
+          if (!cur[f] && e[f]) cur[f] = String(e[f]).trim();
+        });
+        if (!cur.pages && num(e.pages)) cur.pages = Math.max(0, Math.round(num(e.pages)));
+        if (!cur.level && e.level) cur.level = normLevel(e.level, cur.lang);
+        if (!cur.category && e.category) cur.category = parseCategory(e.category, '');
+        merged++;
+      } else {
+        var c = normCatalog({
+          lang: e.lang === 'en' ? 'en' : parseLang(e.lang, e.level),
+          title: title,
+          series: e.series,
+          author: e.author,
+          publisher: e.publisher,
+          pages: e.pages,
+          level: e.level,
+          category: e.category
+        });
+        state.catalog.push(c);
+        known[k] = c;
+        added++;
+      }
+    });
+
+    if (added || merged) save();
+    return { ok: true, added: added, merged: merged };
+  }
+
   function importJSON(text) {
     var raw;
     try { raw = JSON.parse(String(text).replace(/^\ufeff/, '')); } catch (e) {
@@ -705,7 +1018,8 @@
       books: state.books.length,
       listening: state.listening.length,
       study: state.study.length,
-      shelf: state.shelf.length
+      shelf: state.shelf.length,
+      catalog: state.catalog.length
     };
   }
 
@@ -791,9 +1105,14 @@
     isValidIso: isValidIso, weekdayName: weekdayName, monthKey: monthKey, monthLabel: monthLabel,
     fmtDate: fmtDate, fmtDateShort: fmtDateShort, fmtMin: fmtMin, fmtMinShort: fmtMinShort,
     bookStats: bookStats, daySummary: daySummary, monthSummary: monthSummary,
+    rangeSummary: rangeSummary, weekSummary: weekSummary, weekStart: weekStart,
+    academicYearOf: academicYearOf, academicYearRange: academicYearRange,
+    academicYearSummary: academicYearSummary, levelBreakdown: levelBreakdown,
+    catalog: catalog, searchCatalog: searchCatalog, findCatalog: findCatalog, titleKey: titleKey,
+    addStudyBatch: addStudyBatch, importCatalogText: importCatalogText,
     booksOn: booksOn, listeningOn: listeningOn, studyOn: studyOn,
     normBook: normBook, normListening: normListening, normStudy: normStudy, normShelf: normShelf,
-    normLevel: normLevel,
+    normCatalog: normCatalog, normLevel: normLevel,
     buildCSV: buildCSV, buildJSON: buildJSON, importCSV: importCSV, importJSON: importJSON,
     counts: counts, fillDemo: fillDemo, parseCSVText: parseCSVText
   };
