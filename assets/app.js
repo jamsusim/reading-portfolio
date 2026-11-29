@@ -421,6 +421,7 @@
         }).join('') + '</div>' +
       '</div>' +
       '<div class="field"><label for="bkMemo">메모</label><textarea id="bkMemo" name="memo" maxlength="1000" placeholder="느낀 점, 다음에 읽을 책, 아이 반응 등">' + R.esc(b.memo) + '</textarea></div>' +
+      shareFieldHtml() +
       '<div class="sheet-actions">' +
         '<button type="button" class="btn" data-act="close-sheet">취소</button>' +
         '<button type="submit" class="btn primary">' + (book ? '수정 저장' : '기록 추가') + '</button>' +
@@ -455,6 +456,10 @@
       if (e.readCount > 0) badges.push('<span class="ac-badge read">이미 ' + e.readCount + '번 읽음</span>');
       if (e.reading) badges.push('<span class="ac-badge reading">읽는 중</span>');
       if (e.shelf) badges.push('<span class="ac-badge shelf">내 책장</span>');
+      // 내 기록에 없는 책을 공용 책 사전에서 찾았을 때만 조용히 표시한다
+      if (e.shared && !e.readCount && !e.reading && !e.shelf) {
+        badges.push('<span class="ac-badge shared" title="공용 책 사전에서 찾은 책 정보예요">🌐 공용</span>');
+      }
       var meta = [R.LANGS[e.lang], e.level, e.pages ? e.pages + '쪽' : '', e.author].filter(Boolean).join(' · ');
       return '<button type="button" class="ac-item" role="option" data-act="ac-pick" data-i="' + i + '">' +
         '<span class="ac-title">' + R.esc(e.title) + '</span>' +
@@ -990,6 +995,199 @@
     syncState.lastError = '';
     render();
     toast('동기화 연결을 해제했어요');
+  }
+
+  /* ══ 🌐 공용 책 사전 ═════════════════════
+     모두가 함께 채우는 책 정보(종류·제목·지은이·쪽수·단계·영역).
+     보내는 것은 책 정보 여섯 칸뿐이고(날짜·메모·별점·이름 없음), 받은 목록은 이 기기에
+     담아 두었다가 제목 자동완성에 쓴다. 주소도 이 기기에만 저장한다. */
+
+  var sharedState = { busy: false, status: 'off', error: '', count: 0, fetchedAt: '' };
+
+  function sharedUrl() { return R.sharedCatalogUrl(); }
+
+  function fmtSharedTime(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    var now = new Date();
+    var hh = (d.getHours() < 10 ? '0' : '') + d.getHours();
+    var mm = (d.getMinutes() < 10 ? '0' : '') + d.getMinutes();
+    if (d.toDateString() === now.toDateString()) return '오늘 ' + hh + ':' + mm;
+    return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hh + ':' + mm;
+  }
+
+  function sharedStatusText() {
+    if (!sharedUrl()) return '연결 안 됨';
+    if (sharedState.busy) return '받는 중…';
+    if (sharedState.status === 'error') return '오류';
+    var info = R.sharedCatalogInfo();
+    var n = sharedState.count || info.count;
+    var t = sharedState.fetchedAt || info.fetchedAt;
+    return (n ? '연결됨 · ' + n.toLocaleString() + '권' : '연결됨 (아직 비어 있음)') +
+      (t ? ' · ' + fmtSharedTime(t) : '');
+  }
+
+  function refreshSharedPanel() {
+    var st = $('#sharedStatus');
+    if (st) {
+      var cls = !sharedUrl() ? 'off' : sharedState.busy ? 'busy' : sharedState.status === 'error' ? 'error' : 'on';
+      st.className = 'sync-status ' + cls;
+      st.textContent = sharedStatusText();
+    }
+    updateSyncBadge();
+  }
+
+  function sharedGetJson(url, ms) {
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        if (ctrl) { try { ctrl.abort(); } catch (e) {} }
+        reject(new Error('timeout'));
+      }, ms || 15000);
+      fetch(url, ctrl ? { signal: ctrl.signal, cache: 'no-store' } : { cache: 'no-store' })
+        .then(function (res) { return res.text(); })
+        .then(function (text) {
+          if (done) return;
+          done = true; clearTimeout(timer);
+          try { resolve(JSON.parse(String(text || '').replace(/^\)\]\}'\n/, ''))); }
+          catch (e) { reject(new Error('json')); }
+        })
+        .catch(function (err) {
+          if (done) return;
+          done = true; clearTimeout(timer); reject(err);
+        });
+    });
+  }
+
+  // 공용 사전 목록 받기 — 앱을 열 때와 설정의 [지금 새로고침]에서 부른다
+  function refreshSharedCatalog(silent) {
+    var url = sharedUrl();
+    if (!url) { sharedState.status = 'off'; refreshSharedPanel(); return Promise.resolve(false); }
+    if (sharedState.busy) return Promise.resolve(false);
+    var listUrl = R.sharedListUrl(url, '');
+    if (!listUrl) return Promise.resolve(false);
+    sharedState.busy = true;
+    refreshSharedPanel();
+    return sharedGetJson(listUrl).catch(function () { return sharedJsonp(listUrl); }).then(function (raw) {
+      sharedState.busy = false;
+      var res = R.parseSharedCatalogResponse(raw);
+      if (!res.ok) {
+        sharedState.status = 'error';
+        sharedState.error = res.message || '공용 책 사전을 읽지 못했어요.';
+        refreshSharedPanel();
+        if (!silent) toast(sharedState.error);
+        return false;
+      }
+      R.saveSharedCatalog(res.items, new Date().toISOString());
+      sharedState.status = 'ok';
+      sharedState.error = '';
+      sharedState.count = res.items.length;
+      sharedState.fetchedAt = new Date().toISOString();
+      refreshSharedPanel();
+      if (!silent) {
+        toast(res.items.length
+          ? '공용 책 사전 ' + res.items.length.toLocaleString() + '권을 새로 받았어요'
+          : '연결됐어요. 아직 공용 책 사전이 비어 있어요' + (res.hint ? ' · ' + res.hint : ''));
+      }
+      return true;
+    }).catch(function () {
+      sharedState.busy = false;
+      sharedState.status = 'error';
+      sharedState.error = '공용 책 사전에 연결하지 못했어요. 주소와 배포 설정(액세스: 모든 사용자)을 확인해 주세요.';
+      refreshSharedPanel();
+      if (!silent) toast(sharedState.error);
+      return false;
+    });
+  }
+
+  // 앱스 스크립트가 CORS를 막으면 JSONP로 한 번 더
+  function sharedJsonp(url) {
+    return new Promise(function (resolve, reject) {
+      var name = '__rpSharedJsonp' + (++jsonpSeq);
+      var script = document.createElement('script');
+      var done = false;
+      var timer = setTimeout(function () { finish(new Error('timeout')); }, 15000);
+      function finish(err, data) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        try { delete window[name]; } catch (e) { window[name] = undefined; }
+        if (script && script.parentNode) script.parentNode.removeChild(script);
+        if (err) reject(err); else resolve(data);
+      }
+      window[name] = function (data) { finish(null, data); };
+      script.onerror = function () { finish(new Error('jsonp')); };
+      script.src = url + (url.indexOf('?') >= 0 ? '&' : '?') + 'callback=' + name;
+      document.head.appendChild(script);
+    });
+  }
+
+  // 책 정보 나누기 — 저장을 막지 않도록 조용히 보내고, 실패해도 기록은 그대로 남긴다
+  function contributeBook(item) {
+    var url = sharedUrl();
+    if (!url || !item || !String(item.title || '').trim()) return;
+    var body = R.buildContributeBody(item);
+    var opts = { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body };
+    try {
+      fetch(url, opts).then(function (res) { return res.text(); }).then(function (text) {
+        try {
+          var j = JSON.parse(String(text || ''));
+          if (j && j.ok === false) console.warn('공용 책 사전 저장 실패', j.error || j.code);
+        } catch (e) { /* 답을 못 읽어도 저장됐을 수 있다 */ }
+      }).catch(function () {
+        // 응답을 읽지 못하는 경우(no-cors)에도 시트에는 들어갔을 수 있어 한 번 더 보낸다.
+        // 같은 책이면 비어 있던 칸만 채우므로 두 번 보내도 결과는 같다.
+        try { fetch(url, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body }); } catch (e2) { /* 무시 */ }
+      });
+    } catch (e) { /* 인터넷이 없어도 기록 저장은 계속된다 */ }
+  }
+
+  // 두 창(책 추가·책장에 추가)에 들어가는 체크박스
+  function shareFieldHtml() {
+    if (!sharedUrl()) {
+      return '<p class="tiny muted share-hint">🌐 <b>설정·백업 → 공용 책 사전</b>을 연결하면 이 책의 제목·지은이·쪽수·단계·영역을 이웃과 나눌 수 있어요.</p>';
+    }
+    return '<label class="switch-row share-row">' +
+      '<input type="checkbox" id="shareCatalog" name="shareCatalog"' + (R.sharePref() ? ' checked' : '') + '>' +
+      '<span>🌐 공용 책 사전에 책 정보 나누기 <span class="tiny muted">(제목·지은이·쪽수·단계·영역만 · 읽은 날짜·메모·이름은 올리지 않아요)</span></span>' +
+    '</label>';
+  }
+
+  function sharedCardHtml() {
+    var url = sharedUrl();
+    var info = R.sharedCatalogInfo();
+    var cls = !url ? 'off' : sharedState.busy ? 'busy' : sharedState.status === 'error' ? 'error' : 'on';
+    return '<div class="card shared-card">' +
+        '<div class="card-title"><h3>🌐 공용 책 사전 <span class="tiny muted">(모두가 함께 채우는 책 정보)</span></h3>' +
+          '<span class="sync-status ' + cls + '" id="sharedStatus">' + R.esc(sharedStatusText()) + '</span></div>' +
+        '<p class="desc tiny muted">책의 <b>종류·제목·지은이·쪽수·단계·영역</b>만 함께 나누고 받아요. 읽은 날짜·별점·메모·아이 이름 같은 기록은 <b>올리지도 받지도 않아요</b>. 내 책벌레·책장에 이미 있는 책은 내가 적은 정보가 늘 먼저예요.</p>' +
+        '<form data-form="shared-settings" novalidate>' +
+          '<div class="field"><label for="sharedUrl">공용 책 사전 웹 앱 주소</label>' +
+            '<input type="url" id="sharedUrl" name="sharedUrl" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec" value="' + R.esc(url) + '">' +
+          '</div>' +
+          '<div class="row" style="gap:8px;margin-top:10px">' +
+            '<button type="submit" class="btn small primary">저장</button>' +
+            '<button type="button" class="btn small" data-act="shared-refresh">지금 새로고침</button>' +
+            (url ? '<button type="button" class="link-btn danger" data-act="shared-clear">받은 목록 지우기</button>' : '') +
+          '</div>' +
+          '<div class="tiny muted" id="sharedResult" style="margin-top:8px">' +
+            (url && info.count ? '이 기기에 담아 둔 책 ' + info.count.toLocaleString() + '권 · 마지막 받기 ' + R.esc(fmtSharedTime(info.fetchedAt)) : '') +
+          '</div>' +
+        '</form>' +
+        '<details class="net-help">' +
+          '<summary>공용 책 사전 만드는 법 (3단계)</summary>' +
+          '<ol>' +
+            '<li>새 구글 시트를 만들고 이름을 <b>공용 책 사전</b>으로 바꿉니다. 받은 <b>공용책사전_초기목록.csv</b>를 열어 전체 복사해 <b>A1</b>에 붙여 넣으면 책 목록이 한 번에 들어가요.</li>' +
+            '<li>시트에서 <b>확장 프로그램 → Apps Script</b>를 누르고 <b>공용책사전_코드.txt</b> 내용을 전부 붙여 넣어 저장합니다.</li>' +
+            '<li><b>배포 → 새 배포</b>에서 유형 <b>웹 앱</b>, 실행 <b>나</b>, 액세스 <b>모든 사용자</b>로 배포하고 나온 주소(<b>…/exec</b>)를 위 칸에 붙여 넣고 <b>저장</b>을 누르면 끝!</li>' +
+          '</ol>' +
+          '<p class="tiny muted" style="margin-top:6px">주소는 이 기기 브라우저에만 저장되고 백업 파일·시트 동기화에는 들어가지 않아요. 코드를 고쳤다면 배포 관리에서 <b>새 버전</b>으로 다시 배포해야 반영됩니다.</p>' +
+        '</details>' +
+      '</div>';
   }
 
   /* ══ 듣기 기록 ═══════════════════════ */
@@ -1698,6 +1896,7 @@
         '<div class="field"><label for="shAuthor">지은이</label><input type="text" id="shAuthor" name="author" maxlength="60" value="' + R.esc(s.author) + '"></div>' +
         '<div class="field"><label for="shPages">쪽수</label><input type="number" id="shPages" name="pages" inputmode="numeric" min="0" max="9999" value="' + (s.pages || '') + '" placeholder="0"></div>' +
       '</div>' +
+      shareFieldHtml() +
       '<div class="sheet-actions">' +
         '<button type="button" class="btn" data-act="close-sheet">취소</button>' +
         '<button type="submit" class="btn primary">' + (item ? '수정 저장' : '책장에 담기') + '</button>' +
@@ -1849,6 +2048,8 @@
 
           syncCardHtml() +
 
+          sharedCardHtml() +
+
           '<div class="card">' +
             '<div class="card-title"><h3>인터넷 책 검색 연결 <span class="tiny muted">(선택)</span></h3>' +
               '<span class="hint">' + (s.bookSearchProxyUrl ? '연결됨' : '연결 안 됨') + '</span></div>' +
@@ -1892,7 +2093,8 @@
               '<label class="btn block" style="cursor:pointer">책 목록(카탈로그) 가져오기 <span class="tiny muted">제목만 채우기</span><input type="file" id="catalogFile" accept=".json,.csv,text/csv,application/json" hidden></label>' +
             '</div>' +
             '<p class="tiny muted" style="margin-top:10px">CSV는 <b>날짜·구분·책 제목·지은이·출판사·단계·쪽수·시간·메모</b> 같은 머리글을 알아서 찾아 읽어요. 이미 있는 기록과 똑같은 줄은 건너뜁니다.</p>' +
-            '<p class="tiny muted" style="margin-top:8px">책 정보 <b>' + (c.catalog + R.catalog().length) + '권</b>이 제목 자동완성에 쓰여요. 책벌레·책장에 담긴 책은 저절로 쌓이고, 전에 쓰던 책 목록(제목·단계·쪽수)을 파일로 넣으면 바로 찾아집니다. 기록은 바뀌지 않아요.</p>' +
+            '<p class="tiny muted" style="margin-top:8px">책 정보 <b>' + (c.catalog + R.catalog().length) + '권</b>이 제목 자동완성에 쓰여요. 책벌레·책장에 담긴 책은 저절로 쌓이고, 전에 쓰던 책 목록(제목·단계·쪽수)을 파일로 넣으면 바로 찾아집니다. 기록은 바뀌지 않아요.' +
+              (R.sharedCatalogInfo().count ? ' 공용 책 사전에서 받은 책도 함께 쓰고 있어요.' : '') + '</p>' +
           '</div>' +
 
           '<div class="card">' +
@@ -1915,7 +2117,7 @@
           '<li>홈 화면의 아이콘으로 앱처럼 열 수 있어요.</li>' +
         '</ol>' +
         '<div class="notice soft" style="margin-top:12px">기록은 이 브라우저(이 기기)에 저장돼요. 폰·PC를 함께 쓰려면 위의 <b>구글 시트 실시간 동기화</b>를 연결하거나 JSON 파일로 내려받아 옮겨 주세요. 사파리에서 <b>방문 기록 지우기</b>를 하면 기록도 지워질 수 있으니 가끔 꼭 백업해 주세요.</div>' +
-        '<p class="tiny muted" style="margin-top:12px">버전 1.5 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 인터넷에서 책 찾기 · 우리집책장(쪽수·인터넷 찾기) · 구글 시트 동기화 · 백업</p>' +
+        '<p class="tiny muted" style="margin-top:12px">버전 1.6 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 인터넷에서 책 찾기 · 우리집책장(쪽수·인터넷 찾기) · 구글 시트 동기화 · 🌐 공용 책 사전 · 백업</p>' +
       '</div>';
   }
 
@@ -1940,6 +2142,26 @@
 
     if (act === 'sync-push') { syncPush(false); return; }
     if (act === 'sync-disconnect') { syncDisconnect(); return; }
+
+    if (act === 'shared-refresh') {
+      if (!sharedUrl()) { toast('공용 책 사전 주소를 먼저 저장해 주세요'); var su = $('#sharedUrl'); if (su) su.focus(); return; }
+      var outShared = $('#sharedResult');
+      if (outShared) outShared.textContent = '공용 책 사전에서 목록을 받는 중…';
+      refreshSharedCatalog(false).then(function (ok) {
+        var o = $('#sharedResult');
+        if (o) o.textContent = ok ? sharedStatusText() : (sharedState.error || '받지 못했어요');
+      });
+      return;
+    }
+    if (act === 'shared-clear') {
+      if (!confirm('이 기기에 받아 둔 공용 책 사전 목록을 지울까요? 주소는 그대로 두고, 다음에 다시 받을 수 있어요.')) return;
+      R.clearSharedCatalog();
+      sharedState.count = 0;
+      sharedState.fetchedAt = '';
+      render();
+      toast('받아 둔 공용 책 목록을 지웠어요');
+      return;
+    }
 
     if (act === 'test-proxy') {
       var out = $('#netProxyResult');
@@ -2258,6 +2480,8 @@
       } else {
         R.state.shelf = R.state.shelf.map(function (s) { return s.id === shelfData.id ? shelfData : s; });
       }
+      // 🌐 공용 책 사전에 책 정보 나누기 (날짜·메모 없는 여섯 칸만 — lib.sharePayload 에서 추린다)
+      if (sharedUrl() && fs.get('shareCatalog')) contributeBook(shelfData);
       ui.shelfLang = shelfData.lang;
       saveOrWarn(); closeSheet(); render();
       toast(kind === 'shelf-new' ? '책장에 담았어요' : '책장 책 정보를 고쳤어요');
@@ -2299,6 +2523,23 @@
       return;
     }
 
+    if (kind === 'shared-settings') {
+      var f10 = new FormData(form);
+      var rawShared = String(f10.get('sharedUrl') || '').trim();
+      var fixedShared = R.normSharedUrl(rawShared);
+      if (rawShared && !fixedShared) {
+        toast('주소가 올바르지 않아요. https:// 로 시작하는 …/exec 주소를 넣어 주세요');
+        return;
+      }
+      R.saveSharedCatalogUrl(fixedShared);
+      sharedState.status = 'off';
+      sharedState.count = R.sharedCatalogInfo().count;
+      render();
+      if (!fixedShared) { toast('공용 책 사전 연결을 비웠어요'); return; }
+      refreshSharedCatalog(false);
+      return;
+    }
+
     if (kind === 'net-settings') {
       var f8 = new FormData(form);
       var rawUrl = String(f8.get('proxyUrl') || '').trim();
@@ -2336,6 +2577,8 @@
         data.id = editId;
         R.state.books = R.state.books.map(function (b) { return b.id === editId ? data : b; });
       }
+      // 🌐 공용 책 사전에는 책 정보만 보낸다 (읽은 날짜·별점·메모·출판사·시리즈 제외)
+      if (sharedUrl() && f5.get('shareCatalog')) contributeBook(data);
       saveOrWarn(); closeSheet(); render();
       toast(kind === 'book-new' ? '책을 기록했어요' : '수정했어요');
       return;
@@ -2427,6 +2670,11 @@
       R.saveSyncConfig(sc);
       updateSyncBadge();
       toast(t.checked ? '자동 동기화를 켰어요' : '자동 동기화를 껐어요');
+      return;
+    }
+
+    if (t.id === 'shareCatalog') {
+      R.setSharePref(!!t.checked);
       return;
     }
 
@@ -2598,7 +2846,14 @@
     window.addEventListener('online', function () {
       var onCfg = syncCfg();
       if (R.isSyncReady(onCfg) && onCfg.autoSync) syncPull(true);
+      if (sharedUrl()) refreshSharedCatalog(true);
     });
+
+    /* 🌐 공용 책 사전: 주소가 있으면 앱을 열 때 조용히 새 목록을 받아 둔다 */
+    var sharedInfo = R.sharedCatalogInfo();
+    sharedState.count = sharedInfo.count;
+    sharedState.fetchedAt = sharedInfo.fetchedAt;
+    if (sharedUrl()) setTimeout(function () { refreshSharedCatalog(true); }, 1200);
 
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
       window.addEventListener('load', function () {
@@ -2614,7 +2869,7 @@
   window.__rp = {
     ui: ui, render: render, setTab: setTab, toast: toast,
     forms: { book: bookFormHtml, shelf: shelfFormHtml, listen: listenFormHtml, study: studyFormHtml, batch: batchStudyHtml },
-    ac: { fill: fillFromCatalog, hide: hideBookSuggest },
+    ac: { fill: fillFromCatalog, hide: hideBookSuggest, suggest: bookSuggestHtml },
     net: {
       state: function () { return netState; },
       setItems: function (list) { netState.items = list || []; },
@@ -2625,6 +2880,11 @@
       state: function () { return syncState; },
       pull: syncPull, push: syncPush, connect: syncConnect,
       schedule: scheduleSyncPush, card: syncCardHtml, statusText: syncStatusText
+    },
+    shared: {
+      state: function () { return sharedState; },
+      url: sharedUrl, refresh: refreshSharedCatalog, card: sharedCardHtml,
+      statusText: sharedStatusText, contribute: contributeBook, field: shareFieldHtml
     }
   };
 })();

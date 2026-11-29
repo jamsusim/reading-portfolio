@@ -7,6 +7,9 @@
   var SYNC_APP = 'reading-portfolio';
   var SCHEMA_VERSION = 1;
 
+  // 공용 책 사전(모두가 함께 채우는 책 정보) 웹 앱 주소 — 비워 두면 설정 화면에서 넣은 주소를 쓴다
+  var SHARED_CATALOG_URL = '';
+
   var LANGS = { ko: '한글책', en: '영어책' };
 
   var LEVELS = {
@@ -327,7 +330,7 @@
         e = map[k] = {
           key: k, title: title, lang: src.lang === 'en' ? 'en' : 'ko',
           series: '', author: '', publisher: '', pages: 0, level: '', category: '',
-          readCount: 0, reading: false, shelf: false, lastDate: '', sources: []
+          readCount: 0, reading: false, shelf: false, shared: false, lastDate: '', sources: []
         };
         keys.push(k);
       }
@@ -342,12 +345,18 @@
         if (src.date && src.date > e.lastDate) e.lastDate = src.date;
       }
       if (kind === 'shelf') e.shelf = true;
+      if (kind === 'shared') e.shared = true;
       if (kind && e.sources.indexOf(kind) < 0) e.sources.push(kind);
     }
 
     state.books.forEach(function (b) { put(b, 'book'); });
     state.shelf.forEach(function (s) { put(s, 'shelf'); });
     state.catalog.forEach(function (c) { put(c, 'catalog'); });
+    // 공용 책 사전은 맨 뒤에 붙인다 — 내 기록·책장·목록이 늘 먼저 채워지고,
+    // 모르는 책의 빈 칸만 공용 정보로 채워진다
+    sharedCatalogItems().forEach(function (s) {
+      put({ lang: s.kind, title: s.title, author: s.author, pages: s.pages, level: s.level, category: s.category }, 'shared');
+    });
 
     return keys.map(function (k) { return map[k]; });
   }
@@ -386,6 +395,183 @@
       if (all[i].key === k) return all[i];
     }
     return null;
+  }
+
+  /* ── 🌐 공용 책 사전 (모두가 함께 채우는 책 정보) ──────────
+     책의 정보(종류·제목·지은이·쪽수·단계·영역)만 주고받는다.
+     읽은 날짜·메모·별점·이름 같은 개인 기록은 보내지도 받지도 않는다.
+     주소는 이 기기에만 저장하고(백업 파일·시트 동기화에 넣지 않음), 받아 둔 목록은
+     rp_shared_catalog_v1 에 담았다가 제목 자동완성의 맨 뒤에 붙인다. */
+
+  var SHARED_KEY = 'rp_shared_catalog_v1';
+  var SHARE_PREF_KEY = 'rp_share_book_v1';
+  var SHARED_FIELDS = ['kind', 'title', 'author', 'pages', 'level', 'category'];
+  var sharedMemo = { raw: null, items: [] };
+
+  function normSharedUrl(v) {
+    var s = String(v == null ? '' : v).trim();
+    if (!s) return '';
+    if (/^http:\/\//i.test(s)) s = 'https://' + s.slice(7);
+    if (!/^https?:\/\//i.test(s)) {
+      if (/^[\w.-]+\.[a-z]{2,}(\/|$|\?|#)/i.test(s)) s = 'https://' + s;
+      else return '';
+    }
+    return s.slice(0, 600);
+  }
+
+  function sharedStore() {
+    try {
+      var raw = localStorage.getItem(SHARED_KEY);
+      var o = raw ? JSON.parse(raw) : null;
+      return (o && typeof o === 'object') ? o : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function sharedCatalogUrl() {
+    return normSharedUrl(sharedStore().url) || normSharedUrl(SHARED_CATALOG_URL);
+  }
+
+  function saveSharedCatalogUrl(v) {
+    var s = sharedStore();
+    var next = normSharedUrl(v);
+    // 주소를 바꾸면 다른 사전이므로 받아 둔 목록은 버린다
+    if (next !== normSharedUrl(s.url)) { s.items = []; s.count = 0; s.fetchedAt = ''; }
+    s.url = next;
+    try { localStorage.setItem(SHARED_KEY, JSON.stringify(s)); } catch (e) { /* 무시 */ }
+    return s.url;
+  }
+
+  // 공용 사전에서 받은 책 — 약속한 여섯 칸만 남긴다 (날짜·메모·이름은 아예 들이지 않음)
+  function normSharedItem(raw) {
+    var it = raw || {};
+    var title = String(it.title || '').trim().slice(0, 120);
+    if (!title) return null;
+    var kindRaw = it.kind || it.lang;
+    var kind = kindRaw === 'en' || kindRaw === 'ko' ? kindRaw : (guessLang(title, it.author) || 'ko');
+    var pages = Math.round(num(it.pages));
+    if (!isFinite(pages) || pages < 0 || pages > 5000) pages = 0;
+    return {
+      kind: kind,
+      title: title,
+      author: String(it.author || '').trim().slice(0, 60),
+      pages: pages,
+      level: normLevel(it.level, kind),
+      category: CATEGORIES.indexOf(it.category) >= 0 ? it.category : '',
+      contributions: clamp(Math.round(num(it.contributions)), 0, 9999)
+    };
+  }
+
+  function sharedCatalogItems() {
+    var raw = null;
+    try { raw = localStorage.getItem(SHARED_KEY); } catch (e) { raw = null; }
+    // 제목을 칼 때마다 다시 해석하지 않도록 마지막 결과를 들고 있는다
+    if (raw === sharedMemo.raw) return sharedMemo.items;
+    var s = null;
+    try { s = raw ? JSON.parse(raw) : null; } catch (e) { s = null; }
+    var list = (s && Array.isArray(s.items)) ? s.items.map(normSharedItem).filter(Boolean) : [];
+    sharedMemo.raw = raw;
+    sharedMemo.items = list;
+    return list;
+  }
+
+  function saveSharedCatalog(items, fetchedAt) {
+    var s = sharedStore();
+    var list = (items || []).map(normSharedItem).filter(Boolean);
+    s.items = list;
+    s.count = list.length;
+    s.fetchedAt = String(fetchedAt || new Date().toISOString()).slice(0, 32);
+    try {
+      localStorage.setItem(SHARED_KEY, JSON.stringify(s));
+    } catch (e) {
+      return false;
+    }
+    return true;
+  }
+
+  function clearSharedCatalog() {
+    var s = sharedStore();
+    s.items = [];
+    s.count = 0;
+    s.fetchedAt = '';
+    try { localStorage.setItem(SHARED_KEY, JSON.stringify(s)); } catch (e) { /* 무시 */ }
+  }
+
+  function sharedCatalogInfo() {
+    var s = sharedStore();
+    return {
+      url: sharedCatalogUrl(),
+      count: Array.isArray(s.items) ? s.items.length : 0,
+      fetchedAt: typeof s.fetchedAt === 'string' ? s.fetchedAt : ''
+    };
+  }
+
+  function sharedListUrl(url, q, limit) {
+    var base = normSharedUrl(url);
+    if (!base) return '';
+    var sep = base.indexOf('?') >= 0 ? '&' : '?';
+    var out = base + sep + 'action=list';
+    var s = String(q == null ? '' : q).replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (s) out += '&q=' + encodeURIComponent(s);
+    if (limit) out += '&limit=' + Math.round(Number(limit) || 0);
+    return out;
+  }
+
+  function parseSharedCatalogResponse(raw) {
+    if (!raw || typeof raw !== 'object') {
+      return { ok: false, message: '공용 책 사전에서 답을 읽지 못했어요.', items: [] };
+    }
+    if (Object.prototype.toString.call(raw) === '[object Array]') raw = { ok: true, items: raw };
+    if (raw.ok === false) {
+      return {
+        ok: false,
+        message: String(raw.error || raw.hint || '공용 책 사전을 읽지 못했어요.').slice(0, 200),
+        items: []
+      };
+    }
+    var arr = Array.isArray(raw.items) ? raw.items : (Array.isArray(raw.catalog) ? raw.catalog : []);
+    var items = arr.map(normSharedItem).filter(Boolean);
+    return {
+      ok: true, items: items, count: items.length, empty: !items.length,
+      hint: String(raw.hint || '').slice(0, 200)
+    };
+  }
+
+  // 공용 사전으로 보낼 책 정보 — 이 여섯 칸만. 날짜·메모·별점·출판사·시리즈·이름은 담지 않는다
+  function sharePayload(item) {
+    var it = item || {};
+    var title = String(it.title || '').trim().slice(0, 120);
+    var kind = it.kind === 'en' || it.lang === 'en' ? 'en'
+      : (it.kind === 'ko' || it.lang === 'ko' ? 'ko' : (guessLang(title) === 'en' ? 'en' : 'ko'));
+    var pages = Math.round(num(it.pages));
+    return {
+      kind: kind,
+      title: title,
+      author: String(it.author || '').trim().slice(0, 60),
+      pages: (isFinite(pages) && pages >= 0 && pages <= 5000) ? pages : 0,
+      level: normLevel(it.level, kind),
+      category: CATEGORIES.indexOf(it.category) >= 0 ? it.category : ''
+    };
+  }
+
+  function buildContributeBody(item) {
+    return JSON.stringify({ action: 'contribute', item: sharePayload(item) });
+  }
+
+  // '공용 책 사전에 책 정보 나누기' 체크 상태 (한 번 고른 값을 기억)
+  function sharePref() {
+    try {
+      var v = localStorage.getItem(SHARE_PREF_KEY);
+      return v === null ? true : v === '1';
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function setSharePref(on) {
+    try { localStorage.setItem(SHARE_PREF_KEY, on ? '1' : '0'); } catch (e) { /* 무시 */ }
+    return !!on;
   }
 
   /* ── 인터넷 책 검색 (Google Books · Open Library · 네이버 책 연결) ─────
@@ -1570,6 +1756,14 @@
     academicYearOf: academicYearOf, academicYearRange: academicYearRange,
     academicYearSummary: academicYearSummary, levelBreakdown: levelBreakdown,
     catalog: catalog, searchCatalog: searchCatalog, findCatalog: findCatalog, titleKey: titleKey,
+    SHARED_KEY: SHARED_KEY, SHARE_PREF_KEY: SHARE_PREF_KEY, SHARED_FIELDS: SHARED_FIELDS,
+    normSharedUrl: normSharedUrl, sharedCatalogUrl: sharedCatalogUrl,
+    saveSharedCatalogUrl: saveSharedCatalogUrl, normSharedItem: normSharedItem,
+    sharedCatalogItems: sharedCatalogItems, saveSharedCatalog: saveSharedCatalog,
+    clearSharedCatalog: clearSharedCatalog, sharedCatalogInfo: sharedCatalogInfo,
+    sharedListUrl: sharedListUrl, parseSharedCatalogResponse: parseSharedCatalogResponse,
+    sharePayload: sharePayload, buildContributeBody: buildContributeBody,
+    sharePref: sharePref, setSharePref: setSharePref,
     SEARCH_SOURCES: SEARCH_SOURCES,
     normProxyUrl: normProxyUrl, googleBooksUrl: googleBooksUrl, openLibraryUrl: openLibraryUrl,
     proxySearchUrl: proxySearchUrl, parseGoogleBooks: parseGoogleBooks,
