@@ -210,6 +210,8 @@
     hideBookSuggest();
     hideBatchSuggest();
     netReset();
+    isbnState.lastIsbn = '';
+    isbnState.lastFilled = {};
     if (lastFocus && lastFocus.focus) { try { lastFocus.focus(); } catch (e) {} }
   }
 
@@ -747,7 +749,7 @@
   var SCAN_CDN = 'https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js';
   var ISBN_HINT_DEFAULT = '책 뒤쪽 바코드를 찍거나 ISBN을 적고 <b>ISBN 찾기</b>를 누르면 제목·지은이·쪽수를 찾아 채워요.';
 
-  var isbnState = { seq: 0, busy: false };
+  var isbnState = { seq: 0, busy: false, lastIsbn: '', lastFilled: {} };
   var scanState = {
     open: false, tier: '', stream: null, detector: null, loop: 0,
     facing: 'environment', html5: null, libPromise: null, starting: false
@@ -1050,11 +1052,27 @@
     if (!item) return { filled: [] };
     var ids = fieldIds();
     var filled = [];
+
+    // 이 창에서 전에 다른 ISBN으로 채워 둔 칸은 비운다 (사용자가 고쳐 쓴 칸은 건드리지 않는다)
+    var thisIsbn = R.normIsbn(item.isbn) || R.normIsbn(isbnFieldValue());
+    if (isbnState.lastIsbn && thisIsbn && isbnState.lastIsbn !== thisIsbn) {
+      Object.keys(isbnState.lastFilled).forEach(function (sel) {
+        var el = $(sel);
+        if (el && String(el.value) === String(isbnState.lastFilled[sel])) el.value = '';
+      });
+    }
+    isbnState.lastIsbn = thisIsbn;
+    var nowFilled = {};
+
     function fillIfEmpty(sel, val, label) {
       if (!sel || val == null || val === '') return;
       var el = $(sel);
       if (!el) return;
-      if (!String(el.value || '').trim()) { el.value = val; filled.push(label); }
+      if (!String(el.value || '').trim()) {
+        el.value = val;
+        nowFilled[sel] = val;
+        filled.push(label);
+      }
     }
     fillIfEmpty(ids.title, item.title, '제목');
     fillIfEmpty(ids.author, item.author, '지은이');
@@ -1079,6 +1097,7 @@
     if (!item.pages && isbn && typeof fillPagesByIsbn === 'function') fillPagesByIsbn(isbn);
 
     var head = filled.length ? 'ISBN으로 ' + filled.join('·') + ' 칸을 채웠어요' : '이미 적은 칸은 그대로 두었어요';
+    isbnState.lastFilled = nowFilled;
     isbnHint(head + (note ? ' · ' + note : '') + ' · 이 ISBN으로 저장됩니다', 'ok');
     toast(filled.length ? '책 정보를 채웠어요' : '이미 적은 정보를 그대로 두었어요');
     return { filled: filled };
