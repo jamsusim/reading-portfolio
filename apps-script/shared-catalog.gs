@@ -277,6 +277,7 @@ function readAll_(layout) {
     var item = itemFromRow_(values[i], layout.map);
     if (!item.title) continue;
     item.row = i + 2;
+    item.raw = values[i].slice(0);   // 사람이 덧붙인 칸을 지우지 않도록 원래 줄을 기억해 둔다
     out.push(item);
   }
   return out;
@@ -306,7 +307,10 @@ function itemFromRow_(row, map) {
 
 function rowValues_(item, width, map) {
   var row = [];
-  for (var i = 0; i < width; i++) row.push('');
+  for (var i = 0; i < width; i++) {
+    var keep = item.raw && item.raw[i];
+    row.push(keep === undefined || keep === null ? '' : keep);
+  }
   for (var j = 0; j < FIELDS.length; j++) {
     var k = FIELDS[j];
     var c = map[k];
