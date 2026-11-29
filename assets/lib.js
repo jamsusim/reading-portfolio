@@ -615,6 +615,12 @@
       if (kind === 'book' && !title) { skipped++; continue; }
 
       if (kind === 'book') {
+        // 잠수네처럼 제목 앞에 [JK8] 단계가 붙어 있으면 단계 칸으로 옮긴다
+        var titleLevel = String(title).match(/^\s*[\[\(（]\s*(JK?\s?\d{1,2})\s*[\]\)）]\s*(.+)$/i);
+        if (titleLevel) {
+          title = titleLevel[2].trim();
+          if (!levelRaw) levelRaw = titleLevel[1].replace(/\s/g, '').toUpperCase();
+        }
         var lang = parseLang(langRaw, levelRaw);
         var book = normBook({
           lang: lang,
