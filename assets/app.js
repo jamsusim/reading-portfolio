@@ -2616,7 +2616,7 @@
     }
     return '<div class="card cmp-mine">' +
       '<div class="card-title"><h3>내 기록 <span class="tiny muted">이 숫자와 책 목록이 친구에게 보여요</span></h3>' +
-        '<button type="button" class="btn primary small" data-act="cmp-make">📤 내 비교 코드·링크 만들기</button></div>' +
+        (ui.compare.code ? '' : '<button type="button" class="btn primary small" data-act="cmp-make">📤 내 비교 코드·링크 만들기</button>') + '</div>' +
       '<div class="field"><label for="cmpName">친구에게 보일 이름 <span class="help">(아이 이름 대신 애칭도 좋아요)</span></label>' +
         '<input type="text" id="cmpName" maxlength="20" value="' + R.esc(name) + '" placeholder="예: 시온, 엄마">' +
       '</div>' +

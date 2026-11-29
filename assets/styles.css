@@ -746,8 +746,7 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
   .data-split { display: grid; grid-template-columns: 1.05fr .95fr; gap: 14px; align-items: start; }
   .lv-grid { grid-template-columns: 1fr 1fr; }
   .cmp-own { grid-template-columns: repeat(4, 1fr); }
-  .cmp-groups { grid-template-columns: repeat(3, 1fr); }
-  .cmp-card .cmp-groups { align-items: start; }
+  #view .cmp-groups { grid-template-columns: repeat(3, 1fr); align-items: start; }
   .batch-list { grid-template-columns: 1fr 1fr; }
   .month-bars { gap: 6px; }
   .mb { height: 130px; }
