@@ -26,6 +26,9 @@
 
 * { box-sizing: border-box; }
 
+/* hidden 속성이 클래스의 display 보다 우선하도록 */
+[hidden] { display: none !important; }
+
 html { -webkit-text-size-adjust: 100%; }
 
 body {
@@ -372,7 +375,10 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
   position: sticky; top: 0; background: var(--bg); border-radius: 22px 22px 0 0; z-index: 1;
 }
 .sheet-head h2 { font-size: 17px; }
-.sheet-body { padding: 16px 16px calc(56px + var(--safe-bottom)); overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.sheet-body {
+  padding: 16px 16px calc(56px + var(--safe-bottom)); overflow-y: auto;
+  -webkit-overflow-scrolling: touch; flex: 1 1 auto; min-height: 0;
+}
 .sheet .form-grid { display: grid; gap: 13px; }
 .sheet .form-grid .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .sheet-actions { display: flex; gap: 8px; margin-top: 6px; }
@@ -510,7 +516,43 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
 .chip-btn:active { background: var(--primary-soft); }
 .chip-btn.clear { color: var(--muted); border-color: transparent; background: var(--bg); }
 .batch-memo { min-height: 38px; padding: 7px 10px; font-size: 14px; border-radius: 10px; }
-.batch-save { position: sticky; bottom: 0; margin-top: 12px; padding: 10px 0 4px; background: linear-gradient(to top, var(--bg) 70%, rgba(251, 246, 239, 0)); }
+
+/* 한 번에 입력 창: 내용만 스크롤하고 저장 버튼은 맨 아래에 고정 */
+.sheet-body.batch-body { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+.sheet-body.batch-body form { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.batch-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 16px; }
+.batch-save {
+  flex: 0 0 auto; display: flex; gap: 8px; align-items: center;
+  background: var(--bg); border-top: 1px solid var(--line-strong);
+  padding: 10px 16px max(14px, var(--safe-bottom));
+  box-shadow: 0 -6px 16px rgba(74, 54, 38, .06);
+}
+.batch-save .btn { flex: 1; }
+.batch-save .btn.primary { flex: 2; }
+
+/* 한글책·영어책 줄에서 읽은 책 바로 담기 */
+.batch-books { display: grid; gap: 7px; border-top: 1px dashed var(--line-strong); padding-top: 8px; }
+.batch-books .chips:empty { display: none; }
+.bb-chip { font-size: 13px; }
+.bb-editor { display: grid; gap: 7px; }
+.bb-editor[hidden] { display: none; }
+.bb-title-wrap { position: relative; }
+.bb-title { min-height: 40px; padding: 8px 10px; font-size: 14px; border-radius: 10px; }
+.bb-ac { max-height: 200px; }
+.bb-row { display: grid; grid-template-columns: 1fr 88px auto; gap: 6px; align-items: center; }
+.bb-row select, .bb-row input { min-height: 38px; padding: 7px 9px; font-size: 13.5px; border-radius: 10px; }
+.bb-add-btn { min-height: 38px; white-space: nowrap; }
+.bb-toggle { justify-self: start; color: var(--en); font-weight: 700; }
+.bb-toggle:hover { background: var(--en-soft); }
+
+/* 영어 5종 기록 블록 */
+.en-block { background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 11px 12px; margin-top: 12px; }
+.en-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 9px; }
+.en-head .pill.en { background: var(--en-soft); color: #3F6B53; }
+.en-total { font-size: 19px; font-weight: 800; letter-spacing: -.02em; }
+.en-head .hint { font-size: 11.5px; color: var(--muted); margin-left: auto; }
+.en-bars .cat-bar { grid-template-columns: 58px 1fr 104px; }
+.en-bars .cat-bar .val { font-variant-numeric: tabular-nums; }
 
 /* ── 데스크톱 ─────────────────────────── */
 @media (min-width: 720px) {
@@ -524,12 +566,13 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
   .sheet { border-radius: 22px; max-height: 88vh; }
   .sheet-head { border-radius: 22px 22px 0 0; }
   .sheet-body { padding-bottom: 24px; }
-  .sheet-body.batch-body, .sheet .batch-save { position: static; }
+  .sheet-body.batch-body { padding: 0; }
+  .batch-scroll { padding: 18px 18px 8px; }
+  .batch-save { padding: 12px 18px; }
   .day { min-height: 62px; }
   .data-split { display: grid; grid-template-columns: 1.05fr .95fr; gap: 14px; align-items: start; }
   .lv-grid { grid-template-columns: 1fr 1fr; }
   .batch-list { grid-template-columns: 1fr 1fr; }
-  .batch-save { grid-column: 1 / -1; }
   .month-bars { gap: 6px; }
   .mb { height: 130px; }
   .mb-val { font-size: 10px; }

@@ -13,15 +13,24 @@
   };
 
   var CATEGORIES = ['창작', '사회', '과학', '수학', '인문/역사', '리더스북', '챕터북', '기타'];
-  var STUDY_CATS = ['영어', '한글책읽기', '교과', '수학', '연산', '음미체', '엄마공부', '메모'];
+
+  // 영어는 다섯 가지로 나눠 기록하고, 통계에서는 합계도 함께 본다
+  var ENGLISH_CATS = ['영어책', '흘듣', '집듣', '리딩', '보카'];
+  var LEGACY_ENGLISH = '영어'; // 예전 기록에 남아 있는 '영어' 항목 (지우지 않고 영어 합계에 포함)
+  var NO_TIME_CATS = ['엄마공부', '메모']; // 시간 없이 메모만 남기는 항목
+  var BOOK_LANG_CATS = { '한글책읽기': 'ko', '영어책': 'en' }; // 이 줄에서는 책도 함께 담을 수 있다
+
+  var STUDY_CATS = ENGLISH_CATS.concat(['한글책읽기', '교과', '수학', '연산', '음미체', '한자', '엄마공부', '메모']);
 
   var CAT_COLORS = {
     '창작': '#D9704F', '사회': '#B9863F', '과학': '#5E8C74', '수학': '#5A7FA8',
     '인문/역사': '#8E6FA8', '리더스북': '#C97B9A', '챕터북': '#6E9AA8', '기타': '#A79B8F'
   };
   var STUDY_COLORS = {
-    '영어': '#5E8C74', '한글책읽기': '#D9704F', '교과': '#B9863F', '수학': '#5A7FA8',
-    '연산': '#8E6FA8', '음미체': '#C97B9A', '엄마공부': '#6E9AA8', '메모': '#A79B8F'
+    '영어책': '#4E8C6E', '흘듣': '#86B39A', '집듣': '#2F6A52', '리딩': '#4F8A8B', '보카': '#6E6FA8',
+    '영어': '#4E8C6E',
+    '한글책읽기': '#D9704F', '교과': '#B9863F', '수학': '#5A7FA8',
+    '연산': '#8E6FA8', '음미체': '#C97B9A', '한자': '#8A6A4F', '엄마공부': '#8C93A8', '메모': '#A79B8F'
   };
 
   var LISTEN_TYPES = { focus: '집중듣기', passive: '흘려듣기' };
@@ -206,11 +215,16 @@
     return {
       id: s.id || uid('st'),
       date: isValidIso(s.date) ? s.date : todayStr(),
-      category: STUDY_CATS.indexOf(s.category) >= 0 ? s.category : '교과',
+      category: isValidStudyCat(s.category) ? s.category : '교과',
       minutes: clamp(Math.round(num(s.minutes)), 0, 1440),
       memo: String(s.memo || '').trim()
     };
   }
+
+  function isValidStudyCat(c) { return STUDY_CATS.indexOf(c) >= 0 || c === LEGACY_ENGLISH; }
+  function isEnglishCat(c) { return ENGLISH_CATS.indexOf(c) >= 0 || c === LEGACY_ENGLISH; }
+  function isNoTimeCat(c) { return NO_TIME_CATS.indexOf(c) >= 0; }
+  function bookLangOfCat(c) { return BOOK_LANG_CATS[c] || ''; }
 
   function normShelf(s) {
     return {
@@ -391,16 +405,23 @@
   function daySummary(iso) {
     var listen = listeningOn(iso);
     var st = studyOn(iso);
-    var englishStudy = sum(st, function (s) { return s.category === '영어' ? s.minutes : 0; });
+    var englishStudy = sum(st, function (s) { return isEnglishCat(s.category) ? s.minutes : 0; });
     var englishListen = sum(listen, function (l) { return l.minutes; });
-    var other = sum(st, function (s) { return s.category === '영어' ? 0 : s.minutes; });
+    var other = sum(st, function (s) { return isEnglishCat(s.category) ? 0 : s.minutes; });
     var studyTotal = sum(st, function (s) { return s.minutes; });
     var cats = {};
     st.forEach(function (s) { if (s.minutes > 0) cats[s.category] = (cats[s.category] || 0) + s.minutes; });
+    var engRows = ENGLISH_CATS.map(function (c) {
+      return { category: c, minutes: cats[c] || 0, days: (cats[c] || 0) > 0 ? 1 : 0 };
+    });
+    if (cats[LEGACY_ENGLISH] > 0) {
+      engRows.push({ category: LEGACY_ENGLISH, minutes: cats[LEGACY_ENGLISH], days: 1, legacy: true });
+    }
     return {
       english: englishStudy + englishListen,
       englishStudy: englishStudy,
       englishListen: englishListen,
+      englishCats: engRows,
       other: other,
       total: englishStudy + englishListen + other,
       studyTotal: studyTotal,
@@ -450,10 +471,27 @@
 
     var totalStudy = sum(st, function (s) { return s.minutes; });
     var totalListen = sum(ls, function (l) { return l.minutes; });
-    var englishStudy = sum(st, function (s) { return s.category === '영어' ? s.minutes : 0; });
     var daysPracticed = Object.keys(daySet).length;
 
-    var catList = STUDY_CATS.map(function (c) {
+    // 영어는 영어책·흘듣·집듣·리딩·보카 각각과 합계를 함께 넘긴다
+    var engRows = ENGLISH_CATS.map(function (c) {
+      return {
+        category: c,
+        minutes: perCat[c].minutes,
+        days: Object.keys(perCat[c].days).length
+      };
+    });
+    if (perCat[LEGACY_ENGLISH] && perCat[LEGACY_ENGLISH].minutes > 0) {
+      engRows.push({
+        category: LEGACY_ENGLISH,
+        minutes: perCat[LEGACY_ENGLISH].minutes,
+        days: Object.keys(perCat[LEGACY_ENGLISH].days).length,
+        legacy: true
+      });
+    }
+    var englishStudy = sum(engRows, function (r) { return r.minutes; });
+
+    var catList = STUDY_CATS.filter(function (c) { return !isEnglishCat(c); }).map(function (c) {
       return {
         category: c,
         minutes: perCat[c].minutes,
@@ -471,6 +509,8 @@
       totalListen: totalListen,
       totalAll: totalStudy + totalListen,
       english: englishStudy + totalListen,
+      englishStudy: englishStudy,
+      englishCats: engRows,
       daysPracticed: daysPracticed,
       avgPerDay: daysPracticed ? Math.round((totalStudy + totalListen) / daysPracticed) : 0,
       categories: catList,
@@ -581,15 +621,51 @@
     var d = isValidIso(date) ? date : todayStr();
     var added = 0;
     (rows || []).forEach(function (row) {
-      var minutes = clamp(Math.round(num(row && row.minutes)), 0, 1440);
+      var category = row && isValidStudyCat(row.category) ? row.category : '교과';
+      // 엄마공부·메모는 시간 없이 메모만 남긴다
+      var minutes = isNoTimeCat(category) ? 0 : clamp(Math.round(num(row && row.minutes)), 0, 1440);
       var memo = String((row && row.memo) || '').trim();
-      var category = row && STUDY_CATS.indexOf(row.category) >= 0 ? row.category : '교과';
       if (!minutes && !memo) return;
       state.study.push(normStudy({ date: d, category: category, minutes: minutes, memo: memo }));
       added++;
     });
     if (added) save();
     return added;
+  }
+
+  // 그날 읽은 책을 책벌레에 바로 담기 (같은 날 같은 제목은 한 번만)
+  function addBooksForDay(date, lang, items) {
+    var d = isValidIso(date) ? date : todayStr();
+    var lg = lang === 'en' ? 'en' : 'ko';
+    var seen = {};
+    state.books.forEach(function (b) {
+      if (b.date === d && b.lang === lg) seen[titleKey(b.title)] = 1;
+    });
+    var added = 0;
+    (items || []).forEach(function (it) {
+      var title = String((it && it.title) || '').trim();
+      if (!title) return;
+      var k = titleKey(title);
+      if (!k || seen[k]) return;
+      seen[k] = 1;
+      state.books.push(normBook({
+        lang: lg, title: title, pages: it.pages, level: it.level,
+        category: it.category, status: 'done', date: d, memo: it.memo
+      }));
+      added++;
+    });
+    if (added) save();
+    return added;
+  }
+
+  // 한 번에 입력: 학습 줄과 그날 읽은 책을 함께 저장
+  function saveDayBatch(date, rows, books) {
+    var d = isValidIso(date) ? date : todayStr();
+    var studyCount = addStudyBatch(d, rows);
+    var bookCount = 0;
+    bookCount += addBooksForDay(d, 'ko', books && books.ko);
+    bookCount += addBooksForDay(d, 'en', books && books.en);
+    return { study: studyCount, books: bookCount };
   }
 
   /* ── CSV ─────────────────────────────── */
@@ -775,7 +851,13 @@
     for (var i = 0; i < STUDY_CATS.length; i++) {
       if (s === STUDY_CATS[i].replace(/\s/g, '')) return STUDY_CATS[i];
     }
-    if (/영어|듣기|원서/.test(s)) return '영어';
+    if (s === LEGACY_ENGLISH) return LEGACY_ENGLISH;
+    if (/흘려|흘듣/.test(s)) return '흘듣';
+    if (/집중듣기|집듣/.test(s)) return '집듣';
+    if (/리딩|reading/i.test(s)) return '리딩';
+    if (/보카|단어장|vocab/i.test(s)) return '보카';
+    if (/한자|漢字/.test(s)) return '한자';
+    if (/영어|듣기|원서/.test(s)) return LEGACY_ENGLISH;
     if (/한글|독서|읽기|책/.test(s)) return '한글책읽기';
     if (/수학|연산/.test(s)) return /연산/.test(s) ? '연산' : '수학';
     if (/음악|미술|체육|음미체/.test(s)) return '음미체';
@@ -1055,14 +1137,19 @@
     ].map(function (l) { return normListening(Object.assign({}, l, { id: uid('ls') })); });
 
     var demoStudy = [
-      { date: d(0), category: '영어', minutes: 25, memo: '리딩 교재 1단원' },
+      { date: d(0), category: '영어책', minutes: 20, memo: 'The Little Blue Bird 읽기' },
+      { date: d(0), category: '리딩', minutes: 25, memo: '리딩 교재 1단원' },
+      { date: d(0), category: '보카', minutes: 10, memo: '단어 10개' },
       { date: d(0), category: '수학', minutes: 20, memo: '분수 문제 3장' },
       { date: d(0), category: '한글책읽기', minutes: 30, memo: '잠자리 독서' },
+      { date: d(1), category: '흘듣', minutes: 40, memo: '이동 중에 들려줌' },
+      { date: d(1), category: '집듣', minutes: 15, memo: '' },
       { date: d(1), category: '연산', minutes: 10, memo: '' },
       { date: d(1), category: '교과', minutes: 35, memo: '과학 숙제' },
-      { date: d(2), category: '영어', minutes: 15, memo: '' },
+      { date: d(2), category: '리딩', minutes: 15, memo: '' },
+      { date: d(2), category: '한자', minutes: 10, memo: '8급 한자 5자' },
       { date: d(3), category: '음미체', minutes: 40, memo: '줄넘기' },
-      { date: d(4), category: '엄마공부', minutes: 20, memo: '기록 정리' },
+      { date: d(4), category: '엄마공부', minutes: 0, memo: '기록 정리' },
       { date: d(5), category: '수학', minutes: 25, memo: '' },
       { date: d(6), category: '메모', minutes: 0, memo: '도서관 책 반납일 확인하기' }
     ].map(function (s) { return normStudy(Object.assign({}, s, { id: uid('st') })); });
@@ -1092,6 +1179,14 @@
     LEVELS: LEVELS,
     CATEGORIES: CATEGORIES,
     STUDY_CATS: STUDY_CATS,
+    ENGLISH_CATS: ENGLISH_CATS,
+    LEGACY_ENGLISH: LEGACY_ENGLISH,
+    NO_TIME_CATS: NO_TIME_CATS,
+    BOOK_LANG_CATS: BOOK_LANG_CATS,
+    isValidStudyCat: isValidStudyCat,
+    isEnglishCat: isEnglishCat,
+    isNoTimeCat: isNoTimeCat,
+    bookLangOfCat: bookLangOfCat,
     CAT_COLORS: CAT_COLORS,
     STUDY_COLORS: STUDY_COLORS,
     LISTEN_TYPES: LISTEN_TYPES,
@@ -1109,7 +1204,8 @@
     academicYearOf: academicYearOf, academicYearRange: academicYearRange,
     academicYearSummary: academicYearSummary, levelBreakdown: levelBreakdown,
     catalog: catalog, searchCatalog: searchCatalog, findCatalog: findCatalog, titleKey: titleKey,
-    addStudyBatch: addStudyBatch, importCatalogText: importCatalogText,
+    addStudyBatch: addStudyBatch, addBooksForDay: addBooksForDay, saveDayBatch: saveDayBatch,
+    importCatalogText: importCatalogText,
     booksOn: booksOn, listeningOn: listeningOn, studyOn: studyOn,
     normBook: normBook, normListening: normListening, normStudy: normStudy, normShelf: normShelf,
     normCatalog: normCatalog, normLevel: normLevel,

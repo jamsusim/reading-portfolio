@@ -157,10 +157,12 @@
 
   var lastFocus = null;
 
-  function openSheet(title, bodyHtml, formType) {
+  function openSheet(title, bodyHtml, formType, opts) {
     lastFocus = document.activeElement;
     $('#sheetTitle').textContent = title;
-    $('#sheetBody').innerHTML = '<form id="sheetForm" data-form="' + formType + '" novalidate>' + bodyHtml + '</form>';
+    var body = $('#sheetBody');
+    body.className = 'sheet-body' + (opts && opts.bodyClass ? ' ' + opts.bodyClass : '');
+    body.innerHTML = '<form id="sheetForm" data-form="' + formType + '" novalidate>' + bodyHtml + '</form>';
     $('#sheetBackdrop').hidden = false;
     document.body.style.overflow = 'hidden';
     setTimeout(function () {
@@ -171,9 +173,11 @@
 
   function closeSheet() {
     $('#sheetBackdrop').hidden = true;
+    $('#sheetBody').className = 'sheet-body';
     $('#sheetBody').innerHTML = '';
     document.body.style.overflow = '';
     hideBookSuggest();
+    hideBatchSuggest();
     if (lastFocus && lastFocus.focus) { try { lastFocus.focus(); } catch (e) {} }
   }
 
@@ -622,20 +626,17 @@
   function studyDayView() {
     var ym = R.monthKey(ui.studyDate);
     var day = R.daySummary(ui.studyDate);
-    var maxBar = Math.max(day.english, day.other, 1);
-
-    var catNames = Object.keys(day.categories);
-    var legendCats = catNames.filter(function (c) { return day.categories[c] > 0; });
 
     return '<div class="card">' +
         monthNavHtml(ym, 'cal') +
         calendarHtml(ym, ui.studyDate) +
         '<div class="legend">' +
           '<span><i style="background:#D9704F"></i>한글책</span>' +
-          '<span><i style="background:#7FA88B"></i>영어/듣기</span>' +
+          '<span><i style="background:#4E8C6E"></i>영어·듣기</span>' +
           '<span><i style="background:#5A7FA8"></i>수학</span>' +
           '<span><i style="background:#B9863F"></i>교과</span>' +
           '<span><i style="background:#8E6FA8"></i>연산</span>' +
+          '<span><i style="background:#8A6A4F"></i>한자</span>' +
           '<span><i style="background:#A79B8F"></i>메모</span>' +
         '</div>' +
       '</div>' +
@@ -646,15 +647,12 @@
           (ui.studyDate !== R.todayStr() ? '<button class="link-btn" data-act="cal-today">오늘로</button>' : '<span class="tiny muted">오늘</span>') +
         '</div>' +
         '<div class="sum-grid" style="margin-top:12px">' +
-          '<div class="sum-box"><div class="k">영어 시간</div><div class="v">' + R.fmtMinShort(day.english) + '</div></div>' +
+          '<div class="sum-box"><div class="k">영어 합계</div><div class="v">' + R.fmtMinShort(day.englishStudy) + '</div></div>' +
           '<div class="sum-box"><div class="k">그 밖의 학습</div><div class="v">' + R.fmtMinShort(day.other) + '</div></div>' +
           '<div class="sum-box"><div class="k">읽은 책</div><div class="v">' + day.books.length + '<small>권</small></div></div>' +
           '<div class="sum-box"><div class="k">듣기</div><div class="v">' + R.fmtMinShort(day.listenTotal) + '</div></div>' +
         '</div>' +
-        '<div class="bars">' +
-          '<div class="bar-row"><span class="name">영어</span><div class="track"><i style="width:' + Math.round(day.english / maxBar * 100) + '%;background:#5E8C74"></i></div><span class="val">' + R.fmtMinShort(day.english) + '</span></div>' +
-          '<div class="bar-row"><span class="name">그 밖의 학습</span><div class="track"><i style="width:' + Math.round(day.other / maxBar * 100) + '%;background:#D9A441"></i></div><span class="val">' + R.fmtMinShort(day.other) + '</span></div>' +
-        '</div>' +
+        englishBlockHtml(day.englishCats, { listen: day.listenTotal }) +
 
         (day.books.length ? '<div class="log-group"><h4>📚 읽은 책</h4><div class="log-list">' + day.books.map(function (b) {
           return '<div class="log-row"><div style="min-width:0"><div class="t">' + R.esc(b.title) + '</div>' +
@@ -705,12 +703,17 @@
           '<div class="mini-stat"><div class="k">읽은 쪽수</div><div class="v">' + m.pagesDone.toLocaleString() + '쪽</div></div>' +
         '</div>' +
         '<div class="progress" style="margin-top:14px"><i style="width:' + englishPct + '%;background:#5E8C74"></i></div>' +
-        '<div class="tiny muted" style="margin-top:6px">영어 시간 ' + R.fmtMinShort(m.english) + ' · 그 밖의 학습 ' + R.fmtMinShort(Math.max(0, m.totalAll - m.english)) + '</div>' +
+        '<div class="tiny muted" style="margin-top:6px">영어 합계 ' + R.fmtMinShort(m.englishStudy) + ' · 듣기 ' + R.fmtMinShort(m.totalListen) + ' · 그 밖의 학습 ' + R.fmtMinShort(Math.max(0, m.totalStudy - m.englishStudy)) + '</div>' +
         '<button class="btn primary block" style="margin-top:12px" data-act="batch-study">📝 한 번에 입력</button>' +
       '</div>' +
 
       '<div class="card">' +
-        '<div class="card-title"><h3>영역별 기록</h3><span class="hint">일수 · 시간</span></div>' +
+        '<div class="card-title"><h3>영어 기록</h3><span class="hint">합계 · 5종 각각</span></div>' +
+        englishBlockHtml(m.englishCats, { listen: m.totalListen, showDays: true }) +
+      '</div>' +
+
+      '<div class="card">' +
+        '<div class="card-title"><h3>영역별 기록</h3><span class="hint">영어 제외 · 일수 · 시간</span></div>' +
         (m.categories.length ? '<div class="cat-bars">' + m.categories.map(function (c) {
           return '<div class="cat-bar">' +
             '<span class="name"><i style="background:' + (R.STUDY_COLORS[c.category] || '#A79B8F') + '"></i>' + R.esc(c.category) + '</span>' +
@@ -768,7 +771,12 @@
       '</div>' +
 
       '<div class="card">' +
-        '<div class="card-title"><h3>영역별 기록</h3><span class="hint">일수 · 시간</span></div>' +
+        '<div class="card-title"><h3>영어 기록</h3><span class="hint">합계 · 5종 각각</span></div>' +
+        englishBlockHtml(w.englishCats, { listen: w.totalListen, showDays: true }) +
+      '</div>' +
+
+      '<div class="card">' +
+        '<div class="card-title"><h3>영역별 기록</h3><span class="hint">영어 제외 · 일수 · 시간</span></div>' +
         (w.categories.length ? '<div class="cat-bars">' + w.categories.map(function (c) {
           return '<div class="cat-bar">' +
             '<span class="name"><i style="background:' + (R.STUDY_COLORS[c.category] || '#A79B8F') + '"></i>' + R.esc(c.category) + '</span>' +
@@ -831,6 +839,11 @@
           '<button class="btn primary" style="flex:1;min-width:120px" data-act="batch-study">📝 한 번에 입력</button>' +
           '<button class="btn" style="flex:1;min-width:120px" data-act="year-now">지금 학년도</button>' +
         '</div>' +
+      '</div>' +
+
+      '<div class="card">' +
+        '<div class="card-title"><h3>영어 기록</h3><span class="hint">합계 · 5종 각각</span></div>' +
+        englishBlockHtml(s.englishCats, { listen: s.totalListen, showDays: true }) +
       '</div>' +
 
       '<div class="card">' +
@@ -927,57 +940,207 @@
 
   function studyFormHtml(entry, date) {
     var v = entry || { date: date || ui.studyDate, category: '교과', minutes: '', memo: '' };
+    var noTime = R.isNoTimeCat(v.category);
+    var catOpts = R.STUDY_CATS.map(function (c) {
+      return '<option value="' + c + '"' + (c === v.category ? ' selected' : '') + '>' + c + '</option>';
+    }).join('');
+    if (v.category === R.LEGACY_ENGLISH) {
+      catOpts = '<option value="' + R.LEGACY_ENGLISH + '" selected>' + R.LEGACY_ENGLISH + ' (예전 기록)</option>' + catOpts;
+    }
     return '<div class="form-grid">' +
       '<div class="two">' +
         '<div class="field"><label for="stDate">날짜</label><input type="date" id="stDate" name="date" value="' + R.esc(v.date) + '"></div>' +
         '<div class="field"><label for="stCat">영역</label><select id="stCat" name="category">' +
-          R.STUDY_CATS.map(function (c) {
-            return '<option value="' + c + '"' + (c === v.category ? ' selected' : '') + '>' + c + '</option>';
-          }).join('') +
+          catOpts +
         '</select></div>' +
       '</div>' +
-      '<div class="field"><label for="stMinutes">시간(분) <span class="help">메모만 남길 때는 비워 두세요</span></label>' +
-        '<input type="number" id="stMinutes" name="minutes" inputmode="numeric" min="0" max="1440" value="' + (v.minutes || '') + '" placeholder="예: 30"></div>' +
-      '<div class="row">' + [10, 15, 20, 30, 40, 60].map(function (n) {
-        return '<button type="button" class="btn small" data-act="study-min" data-n="' + n + '">+' + n + '분</button>';
-      }).join('') + '</div>' +
+      '<div class="st-time stack"' + (noTime ? ' hidden' : '') + '>' +
+        '<div class="field"><label for="stMinutes">시간(분) <span class="help">메모만 남길 때는 비워 두세요</span></label>' +
+          '<input type="number" id="stMinutes" name="minutes" inputmode="numeric" min="0" max="1440" value="' + (v.minutes || '') + '" placeholder="예: 30"></div>' +
+        '<div class="row">' + [10, 15, 20, 30, 40, 60].map(function (n) {
+          return '<button type="button" class="btn small" data-act="study-min" data-n="' + n + '">+' + n + '분</button>';
+        }).join('') + '</div>' +
+      '</div>' +
       '<div class="field"><label for="stMemo">메모</label><textarea id="stMemo" name="memo" maxlength="500" placeholder="무엇을 했는지, 어땠는지">' + R.esc(v.memo) + '</textarea></div>' +
       '<div class="sheet-actions"><button type="button" class="btn" data-act="close-sheet">취소</button>' +
       '<button type="submit" class="btn primary">저장</button></div>' +
     '</div>';
   }
 
+  /* 영어는 합계와 영어책·흘듣·집듣·리딩·보카 각각을 함께 보여 준다 */
+  function englishBlockHtml(rows, opts) {
+    var o = opts || {};
+    var list = rows || [];
+    var total = R.sum(list, function (r) { return r.minutes; });
+    var bars = list.map(function (r) {
+      var color = R.STUDY_COLORS[r.category] || '#A79B8F';
+      var pct = total > 0 ? Math.round(r.minutes / total * 100) : 0;
+      var label = r.legacy ? r.category + ' (예전)' : r.category;
+      var val = !r.minutes ? '·'
+        : (o.showDays && r.days ? r.days + '일 · ' : '') + R.fmtMinShort(r.minutes) + ' · ' + pct + '%';
+      return '<div class="cat-bar">' +
+        '<span class="name"><i style="background:' + color + '"></i>' + R.esc(label) + '</span>' +
+        '<div class="track"><i style="width:' + (r.minutes ? Math.max(3, pct) : 0) + '%;background:' + color + '"></i></div>' +
+        '<span class="val">' + val + '</span>' +
+      '</div>';
+    }).join('');
+    return '<div class="en-block">' +
+      '<div class="en-head">' +
+        '<span class="pill en">영어 합계</span>' +
+        '<span class="en-total">' + R.fmtMinShort(total) + '</span>' +
+        (o.listen ? '<span class="hint">듣기 기록 ' + R.fmtMinShort(o.listen) + ' 따로</span>'
+          : '<span class="hint">영어책·흘듣·집듣·리딩·보카</span>') +
+      '</div>' +
+      '<div class="cat-bars en-bars">' + bars + '</div>' +
+    '</div>';
+  }
+
   /* 한 화면에서 여러 영역을 한 번에 입력 */
   function batchStudyHtml(dateVal) {
     var d = R.isValidIso(dateVal) ? dateVal : R.todayStr();
-    return '<div class="batch-head">' +
-        '<div class="field"><label for="bchDate">날짜</label>' +
-          '<input type="date" id="bchDate" name="date" value="' + R.esc(d) + '"></div>' +
-        '<div class="row" style="gap:6px">' +
-          '<button type="button" class="btn small' + (d === R.todayStr() ? ' primary' : '') + '" data-act="batch-date" data-val="today">오늘</button>' +
-          '<button type="button" class="btn small' + (d === R.shiftDays(R.todayStr(), -1) ? ' primary' : '') + '" data-act="batch-date" data-val="yesterday">어제</button>' +
+    return '<div class="batch-scroll">' +
+        '<div class="batch-head">' +
+          '<div class="field"><label for="bchDate">날짜</label>' +
+            '<input type="date" id="bchDate" name="date" value="' + R.esc(d) + '"></div>' +
+          '<div class="row" style="gap:6px">' +
+            '<button type="button" class="btn small' + (d === R.todayStr() ? ' primary' : '') + '" data-act="batch-date" data-val="today">오늘</button>' +
+            '<button type="button" class="btn small' + (d === R.shiftDays(R.todayStr(), -1) ? ' primary' : '') + '" data-act="batch-date" data-val="yesterday">어제</button>' +
+          '</div>' +
         '</div>' +
+        '<p class="tiny muted" style="margin:8px 0 4px">시간이 있거나 메모를 적은 줄만 저장돼요. <b>한글책읽기·영어책</b> 줄에서는 읽은 책도 함께 담을 수 있어요.</p>' +
+        '<div class="batch-list">' + R.STUDY_CATS.map(batchRowHtml).join('') + '</div>' +
       '</div>' +
-      '<p class="tiny muted" style="margin:8px 0 4px">시간이 있거나 메모를 적은 줄만 저장돼요. 빠진 영역은 비워 두세요.</p>' +
-      '<div class="batch-list">' + R.STUDY_CATS.map(function (c) {
-        return '<div class="batch-row" data-cat="' + R.esc(c) + '">' +
-          '<div class="batch-line">' +
-            '<span class="batch-name"><i style="background:' + (R.STUDY_COLORS[c] || '#A79B8F') + '"></i>' + R.esc(c) + '</span>' +
-            '<span class="batch-input">' +
+      '<div class="batch-save">' +
+        '<button type="button" class="btn" data-act="close-sheet">취소</button>' +
+        '<button type="submit" class="btn primary">한 번에 저장</button>' +
+      '</div>';
+  }
+
+  function batchRowHtml(c) {
+    var noTime = R.isNoTimeCat(c);
+    var bookLang = R.bookLangOfCat(c);
+    return '<div class="batch-row" data-cat="' + R.esc(c) + '">' +
+      '<div class="batch-line">' +
+        '<span class="batch-name"><i style="background:' + (R.STUDY_COLORS[c] || '#A79B8F') + '"></i>' + R.esc(c) + '</span>' +
+        (noTime
+          ? '<span class="tiny muted">메모만 적어요</span>'
+          : '<span class="batch-input">' +
               '<input type="number" class="batch-min" inputmode="numeric" min="0" max="1440" placeholder="0" aria-label="' + R.esc(c) + ' 분" name="min:' + R.esc(c) + '">' +
               '<span class="unit">분</span>' +
-            '</span>' +
-          '</div>' +
-          '<div class="batch-chips">' +
-            [10, 15, 20, 30, 60].map(function (n) {
-              return '<button type="button" class="chip-btn" data-act="batch-add" data-cat="' + R.esc(c) + '" data-n="' + n + '">+' + n + '</button>';
-            }).join('') +
-            '<button type="button" class="chip-btn clear" data-act="batch-clear" data-cat="' + R.esc(c) + '">비우기</button>' +
-          '</div>' +
-          '<input type="text" class="batch-memo" name="memo:' + R.esc(c) + '" maxlength="300" placeholder="메모 (선택)">' +
-        '</div>';
-      }).join('') + '</div>' +
-      '<div class="batch-save"><button type="submit" class="btn primary block">한 번에 저장</button></div>';
+            '</span>') +
+      '</div>' +
+      (noTime ? '' : '<div class="batch-chips">' +
+        [10, 15, 20, 30, 60].map(function (n) {
+          return '<button type="button" class="chip-btn" data-act="batch-add" data-cat="' + R.esc(c) + '" data-n="' + n + '">+' + n + '</button>';
+        }).join('') +
+        '<button type="button" class="chip-btn clear" data-act="batch-clear" data-cat="' + R.esc(c) + '">비우기</button>' +
+      '</div>') +
+      '<input type="text" class="batch-memo" name="memo:' + R.esc(c) + '" maxlength="300" placeholder="메모 (선택)">' +
+      (bookLang ? batchBooksHtml(bookLang) : '') +
+    '</div>';
+  }
+
+  // 한글책읽기·영어책 줄에서 그날 읽은 책을 바로 담는 칸
+  function batchBooksHtml(lang) {
+    var label = lang === 'en' ? '영어책' : '한글책';
+    return '<div class="batch-books" data-lang="' + lang + '">' +
+      '<div class="chips bb-chips"></div>' +
+      '<div class="bb-editor" hidden>' +
+        '<div class="ac-wrap bb-title-wrap">' +
+          '<input type="text" class="bb-title" autocomplete="off" maxlength="120" placeholder="' + label + ' 제목 검색·입력" aria-label="' + label + ' 제목">' +
+          '<div class="ac-list bb-ac" hidden></div>' +
+        '</div>' +
+        '<div class="bb-row">' +
+          '<select class="bb-level" aria-label="' + label + ' 단계"><option value="">단계</option>' + levelOptions(lang, '') + '</select>' +
+          '<input type="number" class="bb-pages" inputmode="numeric" min="0" max="9999" placeholder="쪽수" aria-label="쪽수">' +
+          '<button type="button" class="btn small bb-add-btn" data-act="bb-add">＋ 추가</button>' +
+        '</div>' +
+      '</div>' +
+      '<button type="button" class="link-btn bb-toggle" data-act="bb-open">📖 ' + label + ' 담기</button>' +
+    '</div>';
+  }
+
+  function addBatchBook(bb, item) {
+    if (!bb || !item) return;
+    var title = String(item.title || '').trim();
+    if (!title) return;
+    var chips = $('.bb-chips', bb);
+    if (!chips) return;
+    var key = R.titleKey(title);
+    var dup = $$('.bb-chip', chips).some(function (el) { return el.getAttribute('data-key') === key; });
+    if (dup) { toast('이미 담은 책이에요'); return; }
+    var meta = [item.level, item.pages ? item.pages + '쪽' : ''].filter(Boolean).join(' · ');
+    var el = document.createElement('span');
+    el.className = 'chip bb-chip';
+    el.setAttribute('data-key', key);
+    el.setAttribute('data-title', title);
+    el.setAttribute('data-level', item.level || '');
+    el.setAttribute('data-pages', item.pages || '');
+    el.setAttribute('data-cat', item.category || '');
+    el.innerHTML = R.esc(title) +
+      (meta ? ' <span class="tiny muted">' + R.esc(meta) + '</span>' : '') +
+      '<button type="button" data-act="bb-del" aria-label="빼기">✕</button>';
+    chips.appendChild(el);
+  }
+
+  function addBatchBookFrom(bb) {
+    if (!bb) return;
+    var ti = $('.bb-title', bb);
+    var lv = $('.bb-level', bb);
+    var pg = $('.bb-pages', bb);
+    var title = ti ? String(ti.value || '').trim() : '';
+    if (!title) { if (ti) ti.focus(); toast('책 제목을 적어 주세요'); return; }
+    var found = R.findCatalog(title);
+    addBatchBook(bb, {
+      title: title,
+      level: (lv && lv.value) || (found ? found.level : ''),
+      pages: (pg && pg.value) || (found ? found.pages : ''),
+      category: found ? found.category : ''
+    });
+    if (ti) { ti.value = ''; ti.focus(); }
+    if (pg) pg.value = '';
+    if (lv) lv.value = '';
+  }
+
+  var bbAc = { box: null, items: [], index: -1 };
+
+  function hideBatchSuggest() {
+    if (bbAc.box) { bbAc.box.hidden = true; bbAc.box.innerHTML = ''; }
+    bbAc = { box: null, items: [], index: -1 };
+  }
+
+  function showBatchSuggest(input) {
+    var bb = input.closest('.batch-books');
+    var box = bb ? $('.bb-ac', bb) : null;
+    if (!box) return;
+    var items = R.searchCatalog(input.value, 5);
+    if (!items.length) { hideBatchSuggest(); return; }
+    bbAc.items = items;
+    bbAc.index = -1;
+    bbAc.box = box;
+    box.innerHTML = items.map(function (e, i) {
+      var meta = [R.LANGS[e.lang], e.level, e.pages ? e.pages + '쪽' : '', e.author].filter(Boolean).join(' · ');
+      return '<button type="button" class="ac-item" role="option" data-act="bb-pick" data-i="' + i + '"' +
+        ' data-title="' + R.esc(e.title) + '" data-level="' + R.esc(e.level) + '"' +
+        ' data-pages="' + (e.pages || '') + '" data-cat="' + R.esc(e.category) + '">' +
+        '<span class="ac-title">' + R.esc(e.title) + '</span>' +
+        '<span class="ac-meta">' + R.esc(meta) + '</span>' +
+      '</button>';
+    }).join('');
+    box.hidden = false;
+  }
+
+  function batchBooksOf(form, lang) {
+    var bb = form.querySelector('.batch-books[data-lang="' + lang + '"]');
+    if (!bb) return [];
+    return $$('.bb-chip', bb).map(function (el) {
+      return {
+        title: el.getAttribute('data-title') || '',
+        level: el.getAttribute('data-level') || '',
+        pages: el.getAttribute('data-pages') || '',
+        category: el.getAttribute('data-cat') || ''
+      };
+    }).filter(function (x) { return x.title; });
   }
 
   /* ══ 우리집책장 ═══════════════════════ */
@@ -1133,7 +1296,7 @@
           '<li>홈 화면의 아이콘으로 앱처럼 열 수 있어요.</li>' +
         '</ol>' +
         '<div class="notice soft" style="margin-top:12px">기록은 이 브라우저(이 기기)에만 저장돼요. 다른 기기와 나누려면 JSON 파일로 내려받아 옮겨 주세요. 사파리에서 <b>방문 기록 지우기</b>를 하면 기록도 지워질 수 있으니 가끔 꼭 백업해 주세요.</div>' +
-        '<p class="tiny muted" style="margin-top:12px">1단계 버전 1.1 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 우리집책장 · 백업 · 제목 자동완성</p>' +
+        '<p class="tiny muted" style="margin-top:12px">버전 1.2 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 우리집책장 · 백업</p>' +
       '</div>';
   }
 
@@ -1236,7 +1399,7 @@
       render(); return;
     }
     if (act === 'batch-study') {
-      openSheet('한 번에 학습 기록 입력', batchStudyHtml(ui.studyDate), 'study-batch');
+      openSheet('한 번에 학습 기록 입력', batchStudyHtml(ui.studyDate), 'study-batch', { bodyClass: 'batch-body' });
       return;
     }
     if (act === 'batch-add' || act === 'batch-clear') {
@@ -1247,6 +1410,45 @@
           ? ''
           : (Number(bMin.value) || 0) + Number(btn.getAttribute('data-n'));
       }
+      return;
+    }
+    if (act === 'bb-open') {
+      var bb = btn.closest('.batch-books');
+      if (!bb) return;
+      var ed = $('.bb-editor', bb);
+      if (ed) {
+        ed.hidden = false;
+        var ti = $('.bb-title', ed);
+        if (ti) ti.focus();
+      }
+      btn.classList.add('hidden');
+      return;
+    }
+    if (act === 'bb-add') {
+      addBatchBookFrom(btn.closest('.batch-books'));
+      return;
+    }
+    if (act === 'bb-pick') {
+      var bb2 = btn.closest('.batch-books');
+      var pickIdx = Number(btn.getAttribute('data-i'));
+      var item = bbAc.items[pickIdx];
+      addBatchBook(bb2, item || {
+        title: btn.getAttribute('data-title'),
+        level: btn.getAttribute('data-level'),
+        pages: btn.getAttribute('data-pages'),
+        category: btn.getAttribute('data-cat')
+      });
+      hideBatchSuggest();
+      return;
+    }
+    if (act === 'bb-del') {
+      var chipEl = btn.closest('.bb-chip');
+      if (chipEl && chipEl.parentNode) chipEl.parentNode.removeChild(chipEl);
+      return;
+    }
+    if (act === 'study-cat-clear') {
+      var stMin = $('#stMinutes');
+      if (stMin) stMin.value = '';
       return;
     }
     if (act === 'batch-date') {
@@ -1454,25 +1656,30 @@
       var rows = R.STUDY_CATS.map(function (c) {
         return { category: c, minutes: fb.get('min:' + c), memo: fb.get('memo:' + c) };
       });
-      var added = R.addStudyBatch(bdate, rows);
-      if (!added) { toast('시간이나 메모를 적은 줄이 없어요'); return; }
+      var books = { ko: batchBooksOf(form, 'ko'), en: batchBooksOf(form, 'en') };
+      var res = R.saveDayBatch(bdate, rows, books);
+      if (!res.study && !res.books) { toast('시간·메모를 적거나 읽은 책을 담아 주세요'); return; }
       ui.studyDate = bdate;
       ui.weekStart = R.weekStart(bdate);
       ui.monthCursor = R.monthKey(bdate);
       ui.yearCursor = R.academicYearOf(bdate);
       closeSheet(); render();
-      toast(added + '개 기록을 한 번에 저장했어요');
+      var bits = [];
+      if (res.study) bits.push('학습 ' + res.study + '줄');
+      if (res.books) bits.push('책 ' + res.books + '권');
+      toast(bits.join(' · ') + '을 저장했어요');
       return;
     }
 
     if (kind.indexOf('study-') === 0) {
       var f7 = new FormData(form);
       var id7 = kind.split(':')[1] || '';
+      var cat7 = String(f7.get('category') || '교과');
       var entry = R.normStudy({
         id: id7 || undefined,
         date: f7.get('date'),
-        category: f7.get('category') || '교과',
-        minutes: f7.get('minutes'),
+        category: cat7,
+        minutes: R.isNoTimeCat(cat7) ? 0 : f7.get('minutes'),
         memo: f7.get('memo')
       });
       if (!entry.minutes && !entry.memo) { toast('시간이나 메모를 적어 주세요'); return; }
@@ -1513,6 +1720,15 @@
       return;
     }
 
+    if (t.id === 'stCat') {
+      var stWrap = $('#sheetForm .st-time');
+      var noT = R.isNoTimeCat(t.value);
+      if (stWrap) stWrap.hidden = noT;
+      var stMi = $('#stMinutes');
+      if (stMi && noT) stMi.value = '';
+      return;
+    }
+
     if (t.name === 'lang') {
       var lvSel = $('#bkLevel') || $('#shLevel');
       if (lvSel) lvSel.innerHTML = levelOptions(t.value, '');
@@ -1527,6 +1743,9 @@
     }
     if (e.target.id === 'bkTitle') {
       showBookSuggest(e.target.value);
+    }
+    if (e.target.classList && e.target.classList.contains('bb-title')) {
+      showBatchSuggest(e.target);
     }
   }
 
@@ -1601,9 +1820,41 @@
           }
         }
       }
+      if (e.target && e.target.classList && e.target.classList.contains('bb-title')) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          var bbBox = bbAc.box;
+          if (bbBox && !bbBox.hidden && bbAc.index >= 0) {
+            var chosen = bbAc.items[bbAc.index];
+            addBatchBook(e.target.closest('.batch-books'), chosen);
+            hideBatchSuggest();
+            e.target.value = '';
+          } else {
+            addBatchBookFrom(e.target.closest('.batch-books'));
+            e.target.value = '';
+            hideBatchSuggest();
+          }
+          return;
+        }
+        if (bbAc.items.length && bbAc.box && !bbAc.box.hidden) {
+          if (e.key === 'ArrowDown') {
+            bbAc.index = Math.min(bbAc.items.length - 1, bbAc.index + 1);
+            $$('.ac-item', bbAc.box).forEach(function (el, i) { el.classList.toggle('on', i === bbAc.index); });
+            e.preventDefault();
+            return;
+          }
+          if (e.key === 'ArrowUp') {
+            bbAc.index = Math.max(-1, bbAc.index - 1);
+            $$('.ac-item', bbAc.box).forEach(function (el, i) { el.classList.toggle('on', i === bbAc.index); });
+            e.preventDefault();
+            return;
+          }
+        }
+      }
       if (e.key === 'Escape') {
         var acBox = $('#bkAc');
         if (acBox && !acBox.hidden) { hideBookSuggest(); return; }
+        if (bbAc.box && !bbAc.box.hidden) { hideBatchSuggest(); return; }
         if (!$('#sheetBackdrop').hidden) closeSheet();
       }
     });
@@ -1627,5 +1878,8 @@
   else init();
 
   /* 시험용 (콘솔에서 확인할 때만 사용) */
-  window.__rp = { ui: ui, render: render, setTab: setTab, toast: toast, forms: { book: bookFormHtml, listen: listenFormHtml, study: studyFormHtml } };
+  window.__rp = {
+    ui: ui, render: render, setTab: setTab, toast: toast,
+    forms: { book: bookFormHtml, listen: listenFormHtml, study: studyFormHtml, batch: batchStudyHtml }
+  };
 })();
