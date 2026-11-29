@@ -1,0 +1,767 @@
+/* lib.js — 데이터 저장·계산·CSV 가져오기/내보내기 (외부 라이브러리 없음) */
+(function (global) {
+  'use strict';
+
+  var STORE_KEY = 'readingPortfolio.v1';
+  var SCHEMA_VERSION = 1;
+
+  var LANGS = { ko: '한글책', en: '영어책' };
+
+  var LEVELS = {
+    ko: ['J0', 'J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9', 'J10'],
+    en: ['JK1', 'JK2', 'JK3', 'JK4', 'JK5', 'JK6', 'JK7', 'JK8', 'JK9', 'JK10']
+  };
+
+  var CATEGORIES = ['창작', '사회', '과학', '수학', '인문/역사', '리더스북', '챕터북', '기타'];
+  var STUDY_CATS = ['영어', '한글책읽기', '교과', '수학', '연산', '음미체', '엄마공부', '메모'];
+
+  var CAT_COLORS = {
+    '창작': '#D9704F', '사회': '#B9863F', '과학': '#5E8C74', '수학': '#5A7FA8',
+    '인문/역사': '#8E6FA8', '리더스북': '#C97B9A', '챕터북': '#6E9AA8', '기타': '#A79B8F'
+  };
+  var STUDY_COLORS = {
+    '영어': '#5E8C74', '한글책읽기': '#D9704F', '교과': '#B9863F', '수학': '#5A7FA8',
+    '연산': '#8E6FA8', '음미체': '#C97B9A', '엄마공부': '#6E9AA8', '메모': '#A79B8F'
+  };
+
+  var LISTEN_TYPES = { focus: '집중듣기', passive: '흘려듣기' };
+  var STATUS = { reading: '읽는중', done: '완료' };
+
+  var RATES = [
+    { v: 5, label: '아주 재미있다', face: '😍' },
+    { v: 4, label: '재미있다', face: '🙂' },
+    { v: 3, label: '보통', face: '😐' },
+    { v: 2, label: '재미없다', face: '🙁' },
+    { v: 1, label: '아주 재미없다', face: '😖' }
+  ];
+
+  /* ── 기본 유틸 ───────────────────────── */
+
+  function uid(prefix) {
+    return (prefix || 'id') + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+
+  function toDateStr(d) {
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  }
+
+  function todayStr() { return toDateStr(new Date()); }
+
+  function shiftDays(iso, days) {
+    var p = iso.split('-');
+    var d = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+    d.setDate(d.getDate() + days);
+    return toDateStr(d);
+  }
+
+  function dateObj(iso) {
+    var p = String(iso || '').split('-');
+    return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2] || 1));
+  }
+
+  function isValidIso(s) { return /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')); }
+
+  var WD = ['일', '월', '화', '수', '목', '금', '토'];
+
+  function weekdayName(iso) { return WD[dateObj(iso).getDay()]; }
+
+  function monthKey(iso) { return String(iso || '').slice(0, 7); }
+
+  function monthLabel(ym) {
+    var p = String(ym).split('-');
+    return Number(p[0]) + '년 ' + Number(p[1]) + '월';
+  }
+
+  function fmtDate(iso) {
+    if (!isValidIso(iso)) return '';
+    var p = iso.split('-');
+    return Number(p[1]) + '월 ' + Number(p[2]) + '일 (' + weekdayName(iso) + ')';
+  }
+
+  function fmtDateShort(iso) {
+    if (!isValidIso(iso)) return '';
+    var p = iso.split('-');
+    return Number(p[1]) + '/' + Number(p[2]);
+  }
+
+  function fmtMin(min) {
+    var m = Math.max(0, Math.round(Number(min) || 0));
+    if (m < 60) return m + '분';
+    var h = Math.floor(m / 60), r = m % 60;
+    return r === 0 ? h + '시간' : h + '시간 ' + r + '분';
+  }
+
+  function fmtMinShort(min) {
+    var m = Math.max(0, Math.round(Number(min) || 0));
+    if (m < 60) return m + '분';
+    var h = Math.floor(m / 60), r = m % 60;
+    return r === 0 ? h + '시간' : h + '시간' + r + '분';
+  }
+
+  function num(v) {
+    var n = Number(String(v == null ? '' : v).replace(/[^0-9.\-]/g, ''));
+    return isFinite(n) ? n : 0;
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function clamp(n, lo, hi) { return Math.min(hi, Math.max(lo, n)); }
+
+  function sum(arr, fn) {
+    var t = 0;
+    for (var i = 0; i < arr.length; i++) t += fn ? fn(arr[i]) : Number(arr[i]) || 0;
+    return t;
+  }
+
+  function groupBy(arr, fn) {
+    var out = {};
+    arr.forEach(function (x) {
+      var k = fn(x);
+      (out[k] = out[k] || []).push(x);
+    });
+    return out;
+  }
+
+  /* ── 상태 저장 ───────────────────────── */
+
+  function defaultState() {
+    return {
+      version: SCHEMA_VERSION,
+      settings: { goalKo: 300, goalEn: 1000, profile: '' },
+      books: [],
+      listening: [],
+      study: [],
+      shelf: [],
+      updatedAt: null
+    };
+  }
+
+  var state = defaultState();
+
+  function normalizeLoaded(raw) {
+    var s = defaultState();
+    if (!raw || typeof raw !== 'object') return s;
+    var st = raw.settings || {};
+    s.settings.goalKo = Math.max(1, Math.round(num(st.goalKo) || 300));
+    s.settings.goalEn = Math.max(1, Math.round(num(st.goalEn) || 1000));
+    s.settings.profile = typeof st.profile === 'string' ? st.profile.slice(0, 40) : '';
+    s.books = Array.isArray(raw.books) ? raw.books.filter(Boolean).map(normBook) : [];
+    s.listening = Array.isArray(raw.listening) ? raw.listening.filter(Boolean).map(normListening) : [];
+    s.study = Array.isArray(raw.study) ? raw.study.filter(Boolean).map(normStudy) : [];
+    s.shelf = Array.isArray(raw.shelf) ? raw.shelf.filter(Boolean).map(normShelf) : [];
+    s.updatedAt = raw.updatedAt || null;
+    return s;
+  }
+
+  function normBook(b) {
+    return {
+      id: b.id || uid('bk'),
+      lang: b.lang === 'en' ? 'en' : 'ko',
+      title: String(b.title || '').trim(),
+      series: String(b.series || '').trim(),
+      author: String(b.author || '').trim(),
+      publisher: String(b.publisher || '').trim(),
+      pages: Math.max(0, Math.round(num(b.pages))),
+      level: normLevel(b.level, b.lang === 'en' ? 'en' : 'ko'),
+      category: CATEGORIES.indexOf(b.category) >= 0 ? b.category : '',
+      status: b.status === 'reading' ? 'reading' : 'done',
+      rating: clamp(Math.round(num(b.rating)), 0, 5),
+      date: isValidIso(b.date) ? b.date : todayStr(),
+      memo: String(b.memo || '').trim()
+    };
+  }
+
+  function normListening(l) {
+    return {
+      id: l.id || uid('ls'),
+      type: l.type === 'passive' ? 'passive' : 'focus',
+      minutes: clamp(Math.round(num(l.minutes)), 0, 1440),
+      title: String(l.title || '').trim(),
+      date: isValidIso(l.date) ? l.date : todayStr(),
+      rating: clamp(Math.round(num(l.rating)), 0, 5),
+      memo: String(l.memo || '').trim()
+    };
+  }
+
+  function normStudy(s) {
+    return {
+      id: s.id || uid('st'),
+      date: isValidIso(s.date) ? s.date : todayStr(),
+      category: STUDY_CATS.indexOf(s.category) >= 0 ? s.category : '교과',
+      minutes: clamp(Math.round(num(s.minutes)), 0, 1440),
+      memo: String(s.memo || '').trim()
+    };
+  }
+
+  function normShelf(s) {
+    return {
+      id: s.id || uid('sh'),
+      lang: s.lang === 'en' ? 'en' : 'ko',
+      level: normLevel(s.level, s.lang === 'en' ? 'en' : 'ko'),
+      category: CATEGORIES.indexOf(s.category) >= 0 ? s.category : '기타',
+      title: String(s.title || '').trim()
+    };
+  }
+
+  function normLevel(v, lang) {
+    var list = LEVELS[lang === 'en' ? 'en' : 'ko'];
+    if (!v) return '';
+    var s = String(v).toUpperCase().replace(/\s+/g, '');
+    if (list.indexOf(s) >= 0) return s;
+    var m = s.match(/^(JK|J)?(\d{1,2})/);
+    if (m) {
+      var n = String(Number(m[2]));
+      var want = m[1] === 'JK' ? 'JK' + n : (m[1] === 'J' ? 'J' + n : null);
+      if (want && list.indexOf(want) >= 0) return want;
+      var fallback = (lang === 'en' ? 'JK' : 'J') + n;
+      if (list.indexOf(fallback) >= 0) return fallback;
+    }
+    return '';
+  }
+
+  function load() {
+    try {
+      var raw = localStorage.getItem(STORE_KEY);
+      state = raw ? normalizeLoaded(JSON.parse(raw)) : defaultState();
+    } catch (e) {
+      console.warn('저장된 기록을 읽지 못했습니다.', e);
+      state = defaultState();
+    }
+    return state;
+  }
+
+  function save() {
+    state.updatedAt = new Date().toISOString();
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify(state));
+      return true;
+    } catch (e) {
+      console.error('저장 실패', e);
+      return false;
+    }
+  }
+
+  /* ── 계산 ────────────────────────────── */
+
+  function bookStats() {
+    var done = state.books.filter(function (b) { return b.status === 'done'; });
+    var ko = done.filter(function (b) { return b.lang === 'ko'; });
+    var en = done.filter(function (b) { return b.lang === 'en'; });
+    var reading = state.books.filter(function (b) { return b.status === 'reading'; });
+    return {
+      koBooks: ko.length,
+      koPages: sum(ko, function (b) { return b.pages; }),
+      enBooks: en.length,
+      enPages: sum(en, function (b) { return b.pages; }),
+      readingKo: reading.filter(function (b) { return b.lang === 'ko'; }).length,
+      readingEn: reading.filter(function (b) { return b.lang === 'en'; }).length,
+      readingTotal: reading.length
+    };
+  }
+
+  function booksOn(iso) {
+    return state.books.filter(function (b) { return b.date === iso; });
+  }
+
+  function listeningOn(iso) {
+    return state.listening.filter(function (l) { return l.date === iso; });
+  }
+
+  function studyOn(iso) {
+    return state.study.filter(function (s) { return s.date === iso; });
+  }
+
+  function daySummary(iso) {
+    var listen = listeningOn(iso);
+    var st = studyOn(iso);
+    var englishStudy = sum(st, function (s) { return s.category === '영어' ? s.minutes : 0; });
+    var englishListen = sum(listen, function (l) { return l.minutes; });
+    var other = sum(st, function (s) { return s.category === '영어' ? 0 : s.minutes; });
+    var studyTotal = sum(st, function (s) { return s.minutes; });
+    var cats = {};
+    st.forEach(function (s) { if (s.minutes > 0) cats[s.category] = (cats[s.category] || 0) + s.minutes; });
+    return {
+      english: englishStudy + englishListen,
+      englishStudy: englishStudy,
+      englishListen: englishListen,
+      other: other,
+      total: englishStudy + englishListen + other,
+      studyTotal: studyTotal,
+      listenTotal: englishListen,
+      categories: cats,
+      books: booksOn(iso),
+      listening: listen,
+      study: st
+    };
+  }
+
+  function monthSummary(ym) {
+    var st = state.study.filter(function (s) { return monthKey(s.date) === ym; });
+    var ls = state.listening.filter(function (l) { return monthKey(l.date) === ym; });
+    var bk = state.books.filter(function (b) { return monthKey(b.date) === ym; });
+
+    var perCat = {};
+    STUDY_CATS.forEach(function (c) { perCat[c] = { minutes: 0, days: {} }; });
+    st.forEach(function (s) {
+      if (!perCat[s.category]) perCat[s.category] = { minutes: 0, days: {} };
+      perCat[s.category].minutes += s.minutes;
+      if (s.minutes > 0) perCat[s.category].days[s.date] = 1;
+    });
+
+    var daySet = {};
+    st.forEach(function (s) { if (s.minutes > 0) daySet[s.date] = 1; });
+    ls.forEach(function (l) { if (l.minutes > 0) daySet[l.date] = 1; });
+
+    var totalStudy = sum(st, function (s) { return s.minutes; });
+    var totalListen = sum(ls, function (l) { return l.minutes; });
+    var englishStudy = sum(st, function (s) { return s.category === '영어' ? s.minutes : 0; });
+    var daysPracticed = Object.keys(daySet).length;
+
+    var catList = STUDY_CATS.map(function (c) {
+      return {
+        category: c,
+        minutes: perCat[c].minutes,
+        days: Object.keys(perCat[c].days).length
+      };
+    }).filter(function (x) { return x.minutes > 0; })
+      .sort(function (a, b) { return b.minutes - a.minutes; });
+
+    return {
+      ym: ym,
+      totalStudy: totalStudy,
+      totalListen: totalListen,
+      totalAll: totalStudy + totalListen,
+      english: englishStudy + totalListen,
+      daysPracticed: daysPracticed,
+      avgPerDay: daysPracticed ? Math.round((totalStudy + totalListen) / daysPracticed) : 0,
+      categories: catList,
+      booksDone: bk.filter(function (b) { return b.status === 'done'; }).length,
+      booksTotal: bk.length,
+      listenCount: ls.length
+    };
+  }
+
+  /* ── CSV ─────────────────────────────── */
+
+  var CSV_HEADERS = ['기록', '언어', '날짜', '제목', '시리즈', '지은이', '출판사', '쪽수', '단계', '영역', '유형', '상태', '별점', '시간(분)', '메모'];
+
+  function csvCell(v) {
+    var s = v == null ? '' : String(v);
+    if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  }
+
+  function buildCSV() {
+    var rows = [CSV_HEADERS];
+    state.books.slice().sort(byDateDesc).forEach(function (b) {
+      rows.push(['책벌레', LANGS[b.lang], b.date, b.title, b.series, b.author, b.publisher,
+        b.pages || '', b.level, b.category, '', STATUS[b.status], b.rating || '', '', b.memo]);
+    });
+    state.listening.slice().sort(byDateDesc).forEach(function (l) {
+      rows.push(['듣기', '', l.date, l.title, '', '', '', '', '', '', LISTEN_TYPES[l.type],
+        '', l.rating || '', l.minutes || '', l.memo]);
+    });
+    state.study.slice().sort(byDateDesc).forEach(function (s) {
+      rows.push(['학습노트', '', s.date, '', '', '', '', '', '', s.category, '', '', '',
+        s.minutes || '', s.memo]);
+    });
+    state.shelf.slice().sort(function (a, b) {
+      return a.lang === b.lang ? (a.level || '').localeCompare(b.level || '') || a.title.localeCompare(b.title)
+        : a.lang.localeCompare(b.lang);
+    }).forEach(function (s) {
+      rows.push(['책장', LANGS[s.lang], '', s.title, '', '', '', '', s.level, s.category, '', '', '', '', '']);
+    });
+    return '\ufeff' + rows.map(function (r) { return r.map(csvCell).join(','); }).join('\r\n');
+  }
+
+  function byDateDesc(a, b) { return String(b.date).localeCompare(String(a.date)); }
+
+  function buildJSON() {
+    return JSON.stringify({
+      app: 'reading-portfolio',
+      version: SCHEMA_VERSION,
+      exportedAt: new Date().toISOString(),
+      settings: state.settings,
+      books: state.books,
+      listening: state.listening,
+      study: state.study,
+      shelf: state.shelf
+    }, null, 2);
+  }
+
+  function parseCSVText(text) {
+    var s = String(text || '').replace(/^\ufeff/, '');
+    var rows = [];
+    var row = [];
+    var field = '';
+    var inQ = false;
+    for (var i = 0; i < s.length; i++) {
+      var ch = s[i];
+      if (inQ) {
+        if (ch === '"') {
+          if (s[i + 1] === '"') { field += '"'; i++; } else { inQ = false; }
+        } else field += ch;
+      } else if (ch === '"') {
+        inQ = true;
+      } else if (ch === ',') {
+        row.push(field); field = '';
+      } else if (ch === '\n') {
+        row.push(field); field = ''; rows.push(row); row = [];
+      } else if (ch === '\r') {
+        /* skip */
+      } else {
+        field += ch;
+      }
+    }
+    if (field.length || row.length) { row.push(field); rows.push(row); }
+    return rows.filter(function (r) { return r.some(function (c) { return String(c).trim() !== ''; }); });
+  }
+
+  function normHeader(h) {
+    return String(h || '').replace(/[\s_()\[\].]/g, '').toLowerCase();
+  }
+
+  var HEADER_ALIASES = {
+    kind: ['기록', '기록종류', '종류'],
+    lang: ['언어', '구분', '책구분', '독서구분'],
+    date: ['날짜', '일자', 'date', '등록일', '읽은날짜', '기록일'],
+    title: ['제목', '책제목', '도서명', 'title', '책'],
+    series: ['시리즈', 'series'],
+    author: ['지은이', '저자', '작가', 'author'],
+    publisher: ['출판사', '출판', 'publisher'],
+    pages: ['쪽수', '페이지', '쪽', 'pages', 'page'],
+    level: ['단계', '레벨', 'level'],
+    category: ['영역', '분류', '카테고리', '장르', 'category'],
+    type: ['유형', '듣기종류', '듣기구분'],
+    status: ['상태', 'status'],
+    rating: ['별점', '평점', 'rating'],
+    minutes: ['시간분', '시간', '분', 'minutes', 'min', '쪽수/시간분', '쪽수/시간', '시간(분)'],
+    memo: ['메모', '한줄메모', '노트', '비고', 'memo', 'note']
+  };
+
+  var HEADER_LOOKUP = {};
+  Object.keys(HEADER_ALIASES).forEach(function (k) {
+    HEADER_ALIASES[k].forEach(function (a) { HEADER_LOOKUP[normHeader(a)] = k; });
+  });
+
+  function mapHeaders(headerRow) {
+    var map = {};
+    headerRow.forEach(function (h, idx) {
+      var key = HEADER_LOOKUP[normHeader(h)];
+      if (key && map[key] == null) map[key] = idx;
+    });
+    return map;
+  }
+
+  function pick(row, map, key) {
+    return map[key] == null ? '' : String(row[map[key]] == null ? '' : row[map[key]]).trim();
+  }
+
+  function parseDate(v) {
+    var s = String(v || '').trim();
+    if (!s) return '';
+    var m = s.match(/(\d{4})\s*[.\-\/년]\s*(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})/);
+    if (m) return m[1] + '-' + pad(Number(m[2])) + '-' + pad(Number(m[3]));
+    m = s.match(/^(\d{1,2})\s*[.\-\/]\s*(\d{1,2})$/);
+    if (m) return new Date().getFullYear() + '-' + pad(Number(m[1])) + '-' + pad(Number(m[2]));
+    return '';
+  }
+
+  function parseRating(v) {
+    var s = String(v || '');
+    if (/[★☆]/.test(s)) {
+      var on = (s.match(/★/g) || []).length;
+      return clamp(on, 0, 5);
+    }
+    var n = Math.round(num(s.replace(/[^0-9.]/g, '')));
+    return clamp(n, 0, 5);
+  }
+
+  function parseLang(v, level) {
+    var s = String(v || '');
+    if (/영어|원서|english|en\b/i.test(s)) return 'en';
+    if (/한글|국어|korean/i.test(s)) return 'ko';
+    if (/^JK/i.test(String(level || ''))) return 'en';
+    return 'ko';
+  }
+
+  function parseCategory(v, fallback) {
+    var s = String(v || '').replace(/\s/g, '');
+    if (!s) return fallback || '';
+    for (var i = 0; i < CATEGORIES.length; i++) {
+      if (s === CATEGORIES[i].replace(/\s/g, '')) return CATEGORIES[i];
+    }
+    var keys = ['리더스', '챕터', '창작', '동화', '그림책', '사회', '과학', '수학', '역사', '인문'];
+    var hit = keys.filter(function (k) { return s.indexOf(k) >= 0; })[0];
+    if (hit === '리더스') return '리더스북';
+    if (hit === '챕터') return '챕터북';
+    if (hit === '동화' || hit === '그림책') return '창작';
+    if (hit === '역사') return '인문/역사';
+    if (hit === '인문') return '인문/역사';
+    if (hit) return hit;
+    return fallback || '';
+  }
+
+  function parseStudyCat(v) {
+    var s = String(v || '').replace(/\s/g, '');
+    if (!s) return '교과';
+    for (var i = 0; i < STUDY_CATS.length; i++) {
+      if (s === STUDY_CATS[i].replace(/\s/g, '')) return STUDY_CATS[i];
+    }
+    if (/영어|듣기|원서/.test(s)) return '영어';
+    if (/한글|독서|읽기|책/.test(s)) return '한글책읽기';
+    if (/수학|연산/.test(s)) return /연산/.test(s) ? '연산' : '수학';
+    if (/음악|미술|체육|음미체/.test(s)) return '음미체';
+    if (/엄마/.test(s)) return '엄마공부';
+    if (/메모|일기|노트/.test(s)) return '메모';
+    if (/교과|국어|사회|과학|숙제/.test(s)) return '교과';
+    return '교과';
+  }
+
+  var dedupeKeys = {
+    book: function (b) { return ['b', b.lang, b.date, b.title, b.pages, b.level].join('|'); },
+    listening: function (l) { return ['l', l.type, l.date, l.title, l.minutes].join('|'); },
+    study: function (s) { return ['s', s.date, s.category, s.minutes, s.memo].join('|'); },
+    shelf: function (s) { return ['h', s.lang, s.level, s.title].join('|'); }
+  };
+
+  function importCSV(text) {
+    var rows = parseCSVText(text);
+    if (!rows.length) return { ok: false, message: '표에서 읽을 내용을 찾지 못했어요.' };
+
+    var header = rows[0];
+    var map = mapHeaders(header);
+    if (map.date == null && map.title == null && map.memo == null) {
+      // 머리글이 없는 표로 보고 첫 줄부터 데이터로 처리
+      rows.unshift(['날짜', '구분', '책 제목', '지은이', '출판사', '단계', '쪽수', '시간(분)', '메모']);
+      header = rows[0];
+      map = mapHeaders(header);
+    }
+    if (map.date == null) map.date = 0;
+
+    var haveKind = map.kind != null;
+    var added = { books: 0, listening: 0, study: 0, shelf: 0 };
+    var skipped = 0;
+    var seen = {
+      books: {}, listening: {}, study: {}, shelf: {}
+    };
+    state.books.forEach(function (b) { seen.books[dedupeKeys.book(b)] = 1; });
+    state.listening.forEach(function (l) { seen.listening[dedupeKeys.listening(l)] = 1; });
+    state.study.forEach(function (s) { seen.study[dedupeKeys.study(s)] = 1; });
+    state.shelf.forEach(function (s) { seen.shelf[dedupeKeys.shelf(s)] = 1; });
+
+    for (var i = 1; i < rows.length; i++) {
+      var r = rows[i];
+      var date = parseDate(pick(r, map, 'date')) || todayStr();
+      var kindRaw = haveKind ? pick(r, map, 'kind') : '';
+      var langRaw = pick(r, map, 'lang');
+      var title = pick(r, map, 'title');
+      var pages = Math.round(num(pick(r, map, 'pages')));
+      var minutes = Math.round(num(pick(r, map, 'minutes')));
+      var memo = pick(r, map, 'memo');
+      var levelRaw = pick(r, map, 'level');
+      var catRaw = pick(r, map, 'category');
+      var typeRaw = pick(r, map, 'type');
+      var statusRaw = pick(r, map, 'status');
+      var rating = parseRating(pick(r, map, 'rating'));
+
+      var kind = '';
+      if (kindRaw) {
+        if (/책장|보유|소장/.test(kindRaw)) kind = 'shelf';
+        else if (/듣기/.test(kindRaw)) kind = 'listening';
+        else if (/학습|공부|노트|메모/.test(kindRaw)) kind = 'study';
+        else if (/책|독서|도서/.test(kindRaw)) kind = 'book';
+      }
+      if (!kind) {
+        if (title && (pages > 0 || /한글|영어|원서/.test(langRaw) || levelRaw)) kind = 'book';
+        else if (title && minutes > 0) kind = 'listening';
+        else if (!title && (minutes > 0 || memo)) kind = 'study';
+        else if (title) kind = 'book';
+        else { skipped++; continue; }
+      }
+      if (kind === 'book' && !title) { skipped++; continue; }
+
+      if (kind === 'book') {
+        var lang = parseLang(langRaw, levelRaw);
+        var book = normBook({
+          lang: lang,
+          title: title,
+          series: pick(r, map, 'series'),
+          author: pick(r, map, 'author'),
+          publisher: pick(r, map, 'publisher'),
+          pages: pages,
+          level: levelRaw,
+          category: parseCategory(catRaw, '기타'),
+          status: /읽는|읽기|중$/.test(statusRaw) ? 'reading' : 'done',
+          rating: rating,
+          date: date,
+          memo: memo
+        });
+        var k = dedupeKeys.book(book);
+        if (seen.books[k]) { skipped++; continue; }
+        seen.books[k] = 1;
+        state.books.push(book);
+        added.books++;
+      } else if (kind === 'listening') {
+        var item = normListening({
+          type: /흘려/.test(typeRaw) || /흘려/.test(kindRaw) ? 'passive' : 'focus',
+          minutes: minutes || 0,
+          title: title,
+          date: date,
+          rating: rating,
+          memo: memo
+        });
+        var k2 = dedupeKeys.listening(item);
+        if (seen.listening[k2]) { skipped++; continue; }
+        seen.listening[k2] = 1;
+        state.listening.push(item);
+        added.listening++;
+      } else if (kind === 'study') {
+        var st = normStudy({
+          date: date,
+          category: parseStudyCat(catRaw || kindRaw),
+          minutes: minutes || 0,
+          memo: memo
+        });
+        if (st.minutes === 0 && !st.memo) { skipped++; continue; }
+        var k3 = dedupeKeys.study(st);
+        if (seen.study[k3]) { skipped++; continue; }
+        seen.study[k3] = 1;
+        state.study.push(st);
+        added.study++;
+      } else if (kind === 'shelf') {
+        var sh = normShelf({
+          lang: parseLang(langRaw, levelRaw),
+          level: levelRaw,
+          category: parseCategory(catRaw, '기타'),
+          title: title
+        });
+        if (!sh.title) { skipped++; continue; }
+        var k4 = dedupeKeys.shelf(sh);
+        if (seen.shelf[k4]) { skipped++; continue; }
+        seen.shelf[k4] = 1;
+        state.shelf.push(sh);
+        added.shelf++;
+      }
+    }
+
+    save();
+    return { ok: true, added: added, skipped: skipped };
+  }
+
+  function importJSON(text) {
+    var raw;
+    try { raw = JSON.parse(String(text).replace(/^\ufeff/, '')); } catch (e) {
+      return { ok: false, message: 'JSON 파일 형식이 올바르지 않아요.' };
+    }
+    if (!raw || typeof raw !== 'object') return { ok: false, message: 'JSON 파일에 기록이 없어요.' };
+    var next = normalizeLoaded(raw);
+    state = next;
+    save();
+    return { ok: true };
+  }
+
+  function counts() {
+    return {
+      books: state.books.length,
+      listening: state.listening.length,
+      study: state.study.length,
+      shelf: state.shelf.length
+    };
+  }
+
+  function resetAll() {
+    state = defaultState();
+    save();
+  }
+
+  /* ── 데모 데이터 (가상의 제목, 실제 기록 아님) ── */
+  function fillDemo() {
+    var t = todayStr();
+    var d = function (n) { return shiftDays(t, -n); };
+    var demoBooks = [
+      { lang: 'ko', title: '구름을 먹은 고양이', series: '상상그림책', author: '글쓴이1', publisher: '햇살출판', pages: 32, level: 'J1', category: '창작', status: 'done', rating: 5, date: d(2), memo: '그림이 따뜻해서 두 번 읽음' },
+      { lang: 'ko', title: '우리 동네 지도 만들기', series: '', author: '글쓴이2', publisher: '파란숲', pages: 48, level: 'J3', category: '사회', status: 'done', rating: 4, date: d(5), memo: '' },
+      { lang: 'ko', title: '물방울의 여행', series: '과학이야기', author: '글쓴이3', publisher: '별빛책', pages: 40, level: 'J2', category: '과학', status: 'done', rating: 5, date: d(9), memo: '실험 해 보고 싶다고 함' },
+      { lang: 'ko', title: '숫자 도둑을 잡아라', series: '', author: '글쓴이4', publisher: '수수께끼책방', pages: 56, level: 'J4', category: '수학', status: 'reading', rating: 0, date: d(1), memo: '' },
+      { lang: 'ko', title: '옛날 사람들은 어떻게 살았을까', series: '역사 첫걸음', author: '글쓴이5', publisher: '햇살출판', pages: 72, level: 'J5', category: '인문/역사', status: 'done', rating: 4, date: d(12), memo: '' },
+      { lang: 'en', title: 'The Little Blue Bird', series: 'Ready Readers', author: 'A. Writer', publisher: 'Sunny Books', pages: 24, level: 'JK2', category: '리더스북', status: 'done', rating: 5, date: d(3), memo: '소리 내어 읽기 성공' },
+      { lang: 'en', title: 'A Trip to the Moon', series: '', author: 'B. Writer', publisher: 'Star Press', pages: 32, level: 'JK3', category: '과학', status: 'done', rating: 4, date: d(6), memo: '' },
+      { lang: 'en', title: 'The Secret Garden Door', series: 'Green Chapter', author: 'C. Writer', publisher: 'Leaf Books', pages: 64, level: 'JK5', category: '챕터북', status: 'done', rating: 5, date: d(8), memo: '다음 편도 있다고 함' },
+      { lang: 'en', title: 'Where Do Rainbows Go?', series: '', author: 'D. Writer', publisher: 'Sky Books', pages: 28, level: 'JK1', category: '창작', status: 'done', rating: 3, date: d(11), memo: '' },
+      { lang: 'en', title: 'My First Cook Book', series: '', author: 'E. Writer', publisher: 'Kitchen Kids', pages: 40, level: 'JK4', category: '기타', status: 'reading', rating: 0, date: d(4), memo: '' }
+    ].map(function (b) {
+      return normBook(Object.assign({}, b, { id: uid('bk') }));
+    });
+
+    var demoListen = [
+      { type: 'focus', minutes: 25, title: 'The Little Blue Bird (음원)', date: d(0), rating: 5, memo: '두 번 반복' },
+      { type: 'passive', minutes: 40, title: 'A Trip to the Moon (음원)', date: d(0), rating: 4, memo: '' },
+      { type: 'focus', minutes: 15, title: 'Where Do Rainbows Go? (음원)', date: d(1), rating: 4, memo: '' },
+      { type: 'passive', minutes: 60, title: '영어 동요 모음', date: d(2), rating: 3, memo: '자유 놀이하면서' }
+    ].map(function (l) { return normListening(Object.assign({}, l, { id: uid('ls') })); });
+
+    var demoStudy = [
+      { date: d(0), category: '영어', minutes: 25, memo: '리딩 교재 1단원' },
+      { date: d(0), category: '수학', minutes: 20, memo: '분수 문제 3장' },
+      { date: d(0), category: '한글책읽기', minutes: 30, memo: '잠자리 독서' },
+      { date: d(1), category: '연산', minutes: 10, memo: '' },
+      { date: d(1), category: '교과', minutes: 35, memo: '과학 숙제' },
+      { date: d(2), category: '영어', minutes: 15, memo: '' },
+      { date: d(3), category: '음미체', minutes: 40, memo: '줄넘기' },
+      { date: d(4), category: '엄마공부', minutes: 20, memo: '기록 정리' },
+      { date: d(5), category: '수학', minutes: 25, memo: '' },
+      { date: d(6), category: '메모', minutes: 0, memo: '도서관 책 반납일 확인하기' }
+    ].map(function (s) { return normStudy(Object.assign({}, s, { id: uid('st') })); });
+
+    var demoShelf = [
+      { lang: 'ko', level: 'J1', category: '창작', title: '구름을 먹은 고양이' },
+      { lang: 'ko', level: 'J2', category: '과학', title: '물방울의 여행' },
+      { lang: 'ko', level: 'J3', category: '사회', title: '우리 동네 지도 만들기' },
+      { lang: 'ko', level: 'J4', category: '수학', title: '숫자 도둑을 잡아라' },
+      { lang: 'en', level: 'JK1', category: '창작', title: 'Where Do Rainbows Go?' },
+      { lang: 'en', level: 'JK2', category: '리더스북', title: 'The Little Blue Bird' },
+      { lang: 'en', level: 'JK3', category: '과학', title: 'A Trip to the Moon' },
+      { lang: 'en', level: 'JK5', category: '챕터북', title: 'The Secret Garden Door' }
+    ].map(function (s) { return normShelf(Object.assign({}, s, { id: uid('sh') })); });
+
+    state.books = state.books.concat(demoBooks);
+    state.listening = state.listening.concat(demoListen);
+    state.study = state.study.concat(demoStudy);
+    state.shelf = state.shelf.concat(demoShelf);
+    save();
+    return { books: demoBooks.length, listening: demoListen.length, study: demoStudy.length, shelf: demoShelf.length };
+  }
+
+  global.RP = {
+    STORE_KEY: STORE_KEY,
+    LANGS: LANGS,
+    LEVELS: LEVELS,
+    CATEGORIES: CATEGORIES,
+    STUDY_CATS: STUDY_CATS,
+    CAT_COLORS: CAT_COLORS,
+    STUDY_COLORS: STUDY_COLORS,
+    LISTEN_TYPES: LISTEN_TYPES,
+    STATUS: STATUS,
+    RATES: RATES,
+    WD: WD,
+    get state() { return state; },
+    load: load, save: save, resetAll: resetAll,
+    uid: uid, esc: esc, num: num, clamp: clamp, sum: sum, groupBy: groupBy,
+    todayStr: todayStr, shiftDays: shiftDays, dateObj: dateObj, toDateStr: toDateStr,
+    isValidIso: isValidIso, weekdayName: weekdayName, monthKey: monthKey, monthLabel: monthLabel,
+    fmtDate: fmtDate, fmtDateShort: fmtDateShort, fmtMin: fmtMin, fmtMinShort: fmtMinShort,
+    bookStats: bookStats, daySummary: daySummary, monthSummary: monthSummary,
+    booksOn: booksOn, listeningOn: listeningOn, studyOn: studyOn,
+    normBook: normBook, normListening: normListening, normStudy: normStudy, normShelf: normShelf,
+    normLevel: normLevel,
+    buildCSV: buildCSV, buildJSON: buildJSON, importCSV: importCSV, importJSON: importJSON,
+    counts: counts, fillDemo: fillDemo, parseCSVText: parseCSVText
+  };
+})(window);
