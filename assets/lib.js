@@ -153,7 +153,7 @@
   function defaultState() {
     return {
       version: SCHEMA_VERSION,
-      settings: { goalKo: 300, goalEn: 1000, profile: '' },
+      settings: { goalKo: 300, goalEn: 1000, profile: '', bookSearchProxyUrl: '' },
       books: [],
       listening: [],
       study: [],
@@ -172,6 +172,7 @@
     s.settings.goalKo = Math.max(1, Math.round(num(st.goalKo) || 300));
     s.settings.goalEn = Math.max(1, Math.round(num(st.goalEn) || 1000));
     s.settings.profile = typeof st.profile === 'string' ? st.profile.slice(0, 40) : '';
+    s.settings.bookSearchProxyUrl = normProxyUrl(st.bookSearchProxyUrl);
     s.books = Array.isArray(raw.books) ? raw.books.filter(Boolean).map(normBook) : [];
     s.listening = Array.isArray(raw.listening) ? raw.listening.filter(Boolean).map(normListening) : [];
     s.study = Array.isArray(raw.study) ? raw.study.filter(Boolean).map(normStudy) : [];
@@ -372,6 +373,177 @@
       if (all[i].key === k) return all[i];
     }
     return null;
+  }
+
+  /* ── 인터넷 책 검색 (Google Books · Open Library · 네이버 책 연결) ─────
+     검색은 브라우저에서 직접 하고, 응답을 앱이 쓰는 모양으로 바꾸는 일만 여기서 한다. */
+
+  var SEARCH_SOURCES = { naver: '네이버 책', google: 'Google Books', openlibrary: 'Open Library' };
+
+  function hasHangul(s) { return /[\uAC00-\uD7A3]/.test(String(s == null ? '' : s)); }
+
+  // 제목·지은이에 한글이 있으면 한글책, 로마자만 있으면 영어책으로 본다
+  function guessLang(a, b) {
+    var text = String(a == null ? '' : a) + ' ' + String(b == null ? '' : b);
+    if (hasHangul(text)) return 'ko';
+    if (/[A-Za-z]/.test(text)) return 'en';
+    return '';
+  }
+
+  function stripTags(s) {
+    return String(s == null ? '' : s)
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+      .replace(/\s+/g, ' ').trim();
+  }
+
+  // 설정에 붙여 넣는 검색 주소 — 앞에 https:// 를 빠뜨려도 알아서 붙인다
+  function normProxyUrl(v) {
+    var s = String(v == null ? '' : v).trim();
+    if (!s) return '';
+    if (!/^https?:\/\//i.test(s)) {
+      if (/^[\w.-]+\.[a-z]{2,}(\/|$|\?)/i.test(s)) s = 'https://' + s;
+      else return '';
+    }
+    return s.slice(0, 600);
+  }
+
+  function searchQuery(q) {
+    return String(q == null ? '' : q).replace(/\s+/g, ' ').trim().slice(0, 80);
+  }
+
+  function googleBooksUrl(q) {
+    return 'https://www.googleapis.com/books/v1/volumes?q=' + encodeURIComponent(searchQuery(q)) +
+      '&maxResults=6&printType=books';
+  }
+
+  function openLibraryUrl(q) {
+    return 'https://openlibrary.org/search.json?q=' + encodeURIComponent(searchQuery(q)) +
+      '&limit=5&fields=title,author_name,publisher,number_of_pages_median,first_publish_year,language,isbn';
+  }
+
+  function proxySearchUrl(proxy, q) {
+    var base = normProxyUrl(proxy);
+    if (!base) return '';
+    var sep = base.indexOf('?') >= 0 ? '&' : '?';
+    return base + sep + 'q=' + encodeURIComponent(searchQuery(q));
+  }
+
+  // '9788936434121 8936434125' → 13자리부터
+  function isbnOf(v) {
+    var s = String(v == null ? '' : v).replace(/[^0-9Xx]+/g, ' ').trim();
+    var parts = s.split(/\s+/).filter(Boolean);
+    var i;
+    for (i = 0; i < parts.length; i++) { if (parts[i].length === 13) return parts[i]; }
+    for (i = 0; i < parts.length; i++) { if (parts[i].length === 10) return parts[i]; }
+    return '';
+  }
+
+  // '롤링 지음', '김영하 저' 처럼 이름 뒤에 붙은 역할 말을 뺀다
+  function cleanAuthor(s) {
+    var t = stripTags(s).replace(/\s*\|\s*/g, ', ').replace(/\s*,\s*/g, ', ');
+    t = t.replace(/\s*(?:지음|지은이|저자|저|글\s*[·,]?\s*그림|글|그림|옮김|역자|역|편저|편|감수|원작)\s*(?=,|$)/g, '');
+    return t.replace(/^[\s,]+|[\s,]+$/g, '');
+  }
+
+  // 어느 검색처에서 온 결과든 같은 모양으로 맞춘다
+  function normSearchItem(raw, source) {
+    var it = raw || {};
+    var title = stripTags(it.title || it.name || it.volumeInfo && it.volumeInfo.title || '');
+    var author = cleanAuthor(it.author || it.authors || it.author_name || '');
+    var publisher = stripTags(it.publisher || '');
+    var pages = Math.round(num(it.pages || it.pageCount || it.page_count ||
+      it.number_of_pages_median || it.number_of_pages || 0));
+    var lang = (it.lang === 'ko' || it.lang === 'en') ? it.lang : guessLang(title, author);
+    return {
+      title: title,
+      author: author,
+      publisher: publisher,
+      pages: (pages > 0 && pages < 10000) ? pages : 0,
+      year: String(it.year || it.publishedDate || it.pubdate || '').slice(0, 4),
+      isbn: isbnOf(it.isbn),
+      lang: lang,
+      source: SEARCH_SOURCES[source] || ''
+    };
+  }
+
+  function mapSearchItems(list, source) {
+    return (list || []).map(function (x) { return normSearchItem(x, source); })
+      .filter(function (x) { return !!x.title; });
+  }
+
+  // https://www.googleapis.com/books/v1/volumes 응답
+  function parseGoogleBooks(data) {
+    var items = (data && data.items) || [];
+    return mapSearchItems(items.map(function (vol) {
+      var info = (vol && vol.volumeInfo) || {};
+      var nums = (info.industryIdentifiers || []).map(function (x) {
+        return String((x && (x.identifier || x.value)) || '').replace(/[^0-9Xx]/g, '');
+      });
+      var isbn = nums.filter(function (n) { return n.length === 13; })[0] ||
+        nums.filter(function (n) { return n.length === 10; })[0] || '';
+      return {
+        title: info.title,
+        author: (info.authors || []).join(', '),
+        publisher: info.publisher,
+        pages: info.pageCount,
+        year: String(info.publishedDate || '').slice(0, 4),
+        isbn: isbn,
+        lang: (info.language === 'ko' || info.language === 'en') ? info.language : ''
+      };
+    }), 'google');
+  }
+
+  // https://openlibrary.org/search.json 응답
+  function parseOpenLibrary(data) {
+    var docs = (data && data.docs) || [];
+    return mapSearchItems(docs.map(function (d) {
+      var langs = d.language || [];
+      var lang = '';
+      if (langs.indexOf('kor') >= 0) lang = 'ko';
+      else if (langs.indexOf('eng') >= 0) lang = 'en';
+      return {
+        title: d.title,
+        author: (d.author_name || []).join(', '),
+        publisher: (d.publisher || [])[0] || '',
+        pages: d.number_of_pages_median,
+        year: d.first_publish_year,
+        isbn: d.isbn || '',
+        lang: lang
+      };
+    }), 'openlibrary');
+  }
+
+  // 네이버 책 검색을 감싼 주소(구글 앱스 스크립트 등)의 응답 — 네이버 원본 그대로여도 되고,
+  // {items:[…]}, {documents:[…]}, [{…}] 처럼 단순한 모양이어도 된다
+  function parseNaverProxy(data) {
+    var arr = [];
+    if (Array.isArray(data)) arr = data;
+    else if (data && Array.isArray(data.items)) arr = data.items;
+    else if (data && Array.isArray(data.documents)) arr = data.documents;
+    else if (data && Array.isArray(data.results)) arr = data.results;
+    else if (data && Array.isArray(data.books)) arr = data.books;
+    return mapSearchItems(arr, 'naver');
+  }
+
+  // 여러 검색처 결과를 겹치지 않게 합친다. 한글 제목으로 찾으면 네이버 책이 앞에 온다
+  function mergeSearchResults(groups, query, limit) {
+    var g = groups || {};
+    var order = hasHangul(query)
+      ? ['naver', 'google', 'openlibrary']
+      : ['google', 'naver', 'openlibrary'];
+    var seen = {};
+    var out = [];
+    var max = limit || 10;
+    order.forEach(function (key) {
+      mapSearchItems(g[key], key).forEach(function (it) {
+        var k = titleKey(it.title);
+        if (!k || seen[k]) return;
+        seen[k] = 1;
+        out.push(it);
+      });
+    });
+    return out.slice(0, max);
   }
 
   function bookStats() {
@@ -1204,6 +1376,12 @@
     academicYearOf: academicYearOf, academicYearRange: academicYearRange,
     academicYearSummary: academicYearSummary, levelBreakdown: levelBreakdown,
     catalog: catalog, searchCatalog: searchCatalog, findCatalog: findCatalog, titleKey: titleKey,
+    SEARCH_SOURCES: SEARCH_SOURCES,
+    normProxyUrl: normProxyUrl, googleBooksUrl: googleBooksUrl, openLibraryUrl: openLibraryUrl,
+    proxySearchUrl: proxySearchUrl, parseGoogleBooks: parseGoogleBooks,
+    parseOpenLibrary: parseOpenLibrary, parseNaverProxy: parseNaverProxy,
+    mergeSearchResults: mergeSearchResults, normSearchItem: normSearchItem,
+    guessLang: guessLang, cleanAuthor: cleanAuthor, isbnOf: isbnOf, stripTags: stripTags,
     addStudyBatch: addStudyBatch, addBooksForDay: addBooksForDay, saveDayBatch: saveDayBatch,
     importCatalogText: importCatalogText,
     booksOn: booksOn, listeningOn: listeningOn, studyOn: studyOn,

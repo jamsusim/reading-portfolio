@@ -22,6 +22,7 @@
   };
 
   var acState = { items: [], index: -1 };
+  var netState = { items: [], query: '', loading: false, seq: 0 };
 
   /* ── 작은 도우미 ─────────────────────── */
 
@@ -178,6 +179,7 @@
     document.body.style.overflow = '';
     hideBookSuggest();
     hideBatchSuggest();
+    netReset();
     if (lastFocus && lastFocus.focus) { try { lastFocus.focus(); } catch (e) {} }
   }
 
@@ -362,6 +364,11 @@
           '<input type="text" id="bkTitle" name="title" required maxlength="120" autocomplete="off" value="' + R.esc(b.title) + '" placeholder="예: 구름을 먹은 고양이">' +
           '<div class="ac-list" id="bkAc" role="listbox" aria-label="전에 읽은 책 제안" hidden></div>' +
         '</div>' +
+        '<div class="net-bar">' +
+          '<button type="button" class="btn small net-btn" data-act="net-search">🔍 인터넷에서 책 찾기</button>' +
+          '<span class="tiny muted">제목으로 지은이·출판사·쪽수까지 찾아 채워요</span>' +
+        '</div>' +
+        '<div class="net-results" id="netResults" hidden></div>' +
         '<p class="tiny muted ac-hint" id="bkAcHint">제목을 치면 전에 읽은 책·책장에서 단계·쪽수를 찾아 채워 드려요.</p></div>' +
       '<div class="two">' +
         '<div class="field"><label for="bkSeries">시리즈</label><input type="text" id="bkSeries" name="series" list="dlSeries" maxlength="80" value="' + R.esc(b.series) + '"></div>' +
@@ -472,6 +479,180 @@
         (e.level ? ' · ' + e.level : '') + (e.pages ? ' · ' + e.pages + '쪽' : '');
     }
     toast('책 정보를 채웠어요');
+  }
+
+  /* ── 인터넷에서 책 찾기 ─────────────── */
+
+  function netReset() {
+    netState = { items: [], query: '', loading: false, seq: 0 };
+    var box = $('#netResults');
+    if (box) { box.hidden = true; box.innerHTML = ''; }
+  }
+
+  function fetchJson(url, ms) {
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        if (ctrl) { try { ctrl.abort(); } catch (e) {} }
+        reject(new Error('timeout'));
+      }, ms || 9000);
+      fetch(url, ctrl ? { signal: ctrl.signal } : {}).then(function (res) {
+        if (!res.ok) throw new Error('http ' + res.status);
+        return res.json();
+      }).then(function (data) {
+        if (done) return;
+        done = true; clearTimeout(timer); resolve(data);
+      }).catch(function (err) {
+        if (done) return;
+        done = true; clearTimeout(timer); reject(err);
+      });
+    });
+  }
+
+  function netShowLoading(q) {
+    var box = $('#netResults');
+    if (!box) return;
+    box.hidden = false;
+    box.innerHTML = '<div class="net-note">🔎 <b>' + R.esc(q) + '</b> 찾는 중…</div>';
+  }
+
+  function netShowMessage(msg) {
+    var box = $('#netResults');
+    if (!box) return;
+    box.hidden = false;
+    box.innerHTML = '<div class="net-note warn">' + msg + '</div>' +
+      '<div class="row" style="margin-top:8px">' +
+        '<button type="button" class="btn small" data-act="net-search">다시 찾기</button>' +
+        '<button type="button" class="link-btn" data-act="net-close">닫기</button>' +
+      '</div>';
+  }
+
+  function netRender(items, proxy, failed, rateLimited) {
+    var box = $('#netResults');
+    if (!box) return;
+    var rows = items.map(function (it, i) {
+      var bits = [];
+      if (it.author) bits.push(it.author);
+      if (it.publisher) bits.push(it.publisher);
+      bits.push(it.pages ? it.pages + '쪽' : '쪽수 미확인');
+      if (it.year) bits.push(it.year);
+      return '<button type="button" class="net-item" data-act="net-pick" data-i="' + i + '">' +
+        '<span class="net-item-top">' +
+          '<span class="net-title">' + R.esc(it.title) + '</span>' +
+          (it.lang ? '<span class="net-lang">' + R.LANGS[it.lang] + '</span>' : '') +
+          '<span class="net-src">' + R.esc(it.source) + '</span>' +
+        '</span>' +
+        '<span class="net-meta">' + R.esc(bits.join(' · ')) + '</span>' +
+      '</button>';
+    }).join('');
+    box.hidden = false;
+    box.innerHTML = '<div class="net-head"><span class="tiny muted">' + items.length +
+        '권 찾았어요 · 누르면 빈 칸을 채워요</span>' +
+        '<button type="button" class="link-btn" data-act="net-close">닫기</button></div>' +
+      '<div class="net-list">' + rows + '</div>' +
+      (rateLimited ? '<p class="tiny muted net-foot">Google Books 사용량이 잠시 막혀 다른 곳에서만 찾았어요.</p>' : '') +
+      (failed && !rateLimited ? '<p class="tiny muted net-foot">일부 검색처에서 답이 없었어요. 결과가 부족하면 다시 찾아보세요.</p>' : '') +
+      (!proxy ? '<p class="tiny muted net-foot">한글책이 잘 안 나오면 <b>설정·백업 → 인터넷 책 검색 연결</b>에서 한글책 검색을 연결해 보세요.</p>' : '');
+  }
+
+  function netSearch() {
+    var titleEl = $('#bkTitle');
+    var q = titleEl ? String(titleEl.value || '').replace(/\s+/g, ' ').trim() : '';
+    if (!q) {
+      toast('찾을 책 제목을 먼저 적어 주세요');
+      if (titleEl) titleEl.focus();
+      return;
+    }
+    var box = $('#netResults');
+    if (!box) return;
+    var proxy = R.state.settings.bookSearchProxyUrl;
+    var seq = ++netState.seq;
+    netState.loading = true;
+    netState.items = [];
+    netState.query = q;
+    netShowLoading(q);
+    var failed = 0;
+    var rateLimited = false;
+
+    function grab(url, kind) {
+      return fetchJson(url).then(function (data) {
+        if (kind === 'google') return R.parseGoogleBooks(data);
+        if (kind === 'openlibrary') return R.parseOpenLibrary(data);
+        return R.parseNaverProxy(data);
+      }).catch(function (err) {
+        failed += 1;
+        if (err && /429/.test(String(err.message || ''))) rateLimited = true;
+        return [];
+      });
+    }
+
+    var jobs = [grab(R.googleBooksUrl(q), 'google'), grab(R.openLibraryUrl(q), 'openlibrary')];
+    if (proxy) jobs.push(grab(R.proxySearchUrl(proxy, q), 'naver'));
+
+    Promise.all(jobs).then(function (res) {
+      if (seq !== netState.seq) return;
+      netState.loading = false;
+      var items = R.mergeSearchResults({ google: res[0], openlibrary: res[1], naver: res[2] }, q, 10);
+      netState.items = items;
+      if (!items.length) {
+        netShowMessage('찾은 책이 없어요. 다른 제목으로 찾아보거나 직접 입력해 주세요.' +
+          (rateLimited
+            ? '<br><span class="tiny">Google Books 사용량이 잠시 막혔어요. 잠시 뒤 다시 찾아보세요.</span>'
+            : (failed ? '<br><span class="tiny">인터넷 연결을 확인하거나 직접 입력해 주세요.</span>' : '')));
+        return;
+      }
+      netRender(items, proxy, failed, rateLimited);
+    }).catch(function () {
+      if (seq !== netState.seq) return;
+      netState.loading = false;
+      netShowMessage('인터넷 연결을 확인하거나 직접 입력해 주세요.');
+    });
+  }
+
+  function setBookLang(lang) {
+    var radio = $('#sheetForm input[name="lang"][value="' + lang + '"]');
+    if (radio) radio.checked = true;
+    var lv = $('#bkLevel');
+    if (lv) {
+      var keep = R.normLevel(lv.value, lang);
+      lv.innerHTML = '<option value="">선택 안 함</option>' + levelOptions(lang, keep);
+    }
+  }
+
+  // 네이버 책은 쪽수를 주지 않아서, ISBN으로 Google Books를 한 번 더 물어본다
+  function fillPagesByIsbn(isbn) {
+    if (!isbn) return;
+    fetchJson('https://www.googleapis.com/books/v1/volumes?q=isbn:' + encodeURIComponent(isbn) + '&maxResults=1')
+      .then(function (data) {
+        var list = R.parseGoogleBooks(data);
+        var pg = list.length ? list[0].pages : 0;
+        var el = $('#bkPages');
+        if (pg && el && !String(el.value || '').trim()) {
+          el.value = pg;
+          var hint = $('#bkAcHint');
+          if (hint) hint.textContent = hint.textContent + ' · 쪽수 ' + pg + '쪽을 찾았어요';
+        }
+      }).catch(function () {});
+  }
+
+  function netPick(i) {
+    var it = netState.items[Number(i)];
+    if (!it) return;
+    setFieldValue('#bkTitle', it.title);
+    if (it.author) setFieldValue('#bkAuthor', it.author);
+    if (it.publisher) setFieldValue('#bkPublisher', it.publisher);
+    if (it.lang === 'ko' || it.lang === 'en') setBookLang(it.lang);
+    if (it.pages) setFieldValue('#bkPages', it.pages);
+    var hint = $('#bkAcHint');
+    if (hint) {
+      hint.textContent = '인터넷에서 채웠어요 · ' + it.source +
+        (it.pages ? ' · ' + it.pages + '쪽' : ' · 쪽수는 직접 확인해 주세요');
+    }
+    if (!it.pages && it.isbn) fillPagesByIsbn(it.isbn);
+    toast(it.pages ? '책 정보를 채웠어요' : '책 정보를 채웠어요 · 쪽수를 확인해 주세요');
   }
 
   /* ══ 듣기 기록 ═══════════════════════ */
@@ -1254,6 +1435,31 @@
               '<button type="submit" class="btn">저장</button>' +
             '</form>' +
           '</div>' +
+
+          '<div class="card">' +
+            '<div class="card-title"><h3>인터넷 책 검색 연결 <span class="tiny muted">(선택)</span></h3>' +
+              '<span class="hint">' + (s.bookSearchProxyUrl ? '연결됨' : '연결 안 됨') + '</span></div>' +
+            '<p class="desc tiny muted">책 추가 창의 <b>🔍 인터넷에서 책 찾기</b>는 영어책을 바로 찾아요. 한글책까지 찾으려면 네이버 책 검색을 감싼 주소를 붙여 넣어 주세요. 주소는 이 기기에만 저장됩니다.</p>' +
+            '<form data-form="net-settings" novalidate>' +
+              '<div class="field"><label for="netProxy">한글책 검색 주소</label>' +
+                '<input type="url" id="netProxy" name="proxyUrl" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec" value="' + R.esc(s.bookSearchProxyUrl) + '">' +
+              '</div>' +
+              '<div class="row" style="gap:8px;margin-top:8px">' +
+                '<button type="submit" class="btn small primary">저장</button>' +
+                '<button type="button" class="btn small" data-act="test-proxy">연결 시험</button>' +
+                (s.bookSearchProxyUrl ? '<button type="button" class="link-btn" data-act="clear-proxy">지우기</button>' : '') +
+              '</div>' +
+              '<div class="tiny muted" id="netProxyResult" style="margin-top:6px"></div>' +
+            '</form>' +
+            '<details class="net-help">' +
+              '<summary>한글책 검색 연결하는 법</summary>' +
+              '<ol>' +
+                '<li>네이버 <b>개발자센터</b>에서 ‘검색’ API를 신청해 Client ID·Secret을 받아요.</li>' +
+                '<li>구글 <b>앱스 스크립트</b>에 안내받은 코드를 붙이고 ‘웹 앱’으로 배포해요(실행: 나, 액세스: 모든 사용자).</li>' +
+                '<li>배포하며 나온 주소(<b>…/exec</b>)를 위 칸에 붙여 넣고 <b>연결 시험</b>을 눌러요.</li>' +
+              '</ol>' +
+            '</details>' +
+          '</div>' +
         '</div>' +
 
         '<div>' +
@@ -1296,7 +1502,7 @@
           '<li>홈 화면의 아이콘으로 앱처럼 열 수 있어요.</li>' +
         '</ol>' +
         '<div class="notice soft" style="margin-top:12px">기록은 이 브라우저(이 기기)에만 저장돼요. 다른 기기와 나누려면 JSON 파일로 내려받아 옮겨 주세요. 사파리에서 <b>방문 기록 지우기</b>를 하면 기록도 지워질 수 있으니 가끔 꼭 백업해 주세요.</div>' +
-        '<p class="tiny muted" style="margin-top:12px">버전 1.2 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 우리집책장 · 백업</p>' +
+        '<p class="tiny muted" style="margin-top:12px">버전 1.3 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 인터넷에서 책 찾기 · 우리집책장 · 백업</p>' +
       '</div>';
   }
 
@@ -1312,6 +1518,40 @@
     if (act === 'ac-pick') {
       fillFromCatalog(acState.items[Number(btn.getAttribute('data-i'))]);
       hideBookSuggest();
+      return;
+    }
+
+    if (act === 'net-search') { netSearch(); return; }
+    if (act === 'net-close') { netReset(); return; }
+    if (act === 'net-pick') { netPick(btn.getAttribute('data-i')); return; }
+
+    if (act === 'test-proxy') {
+      var out = $('#netProxyResult');
+      var purl = R.proxySearchUrl(R.state.settings.bookSearchProxyUrl, '해리 포터');
+      if (!purl) {
+        if (out) out.textContent = '먼저 주소를 저장해 주세요.';
+        toast('주소를 먼저 저장해 주세요');
+        return;
+      }
+      if (out) out.textContent = '연결 확인 중…';
+      fetchJson(purl).then(function (data) {
+        var items = R.parseNaverProxy(data);
+        if (items.length) {
+          if (out) out.innerHTML = '✅ 연결됐어요 · ' + items.length + '권 찾음 (예: ' + R.esc(items[0].title) + ')';
+          toast('한글책 검색이 연결됐어요');
+        } else if (data && data.error) {
+          if (out) out.textContent = '⚠️ 주소는 열리지만 책을 못 찾았어요: ' + String(data.error).slice(0, 100);
+        } else {
+          if (out) out.textContent = '⚠️ 주소는 열리지만 결과가 비어 있어요. 네이버 키와 배포 설정을 확인해 주세요.';
+        }
+      }).catch(function () {
+        if (out) out.textContent = '❌ 연결하지 못했어요. 주소와 공개 범위(모든 사용자)를 확인해 주세요.';
+      });
+      return;
+    }
+    if (act === 'clear-proxy') {
+      R.state.settings.bookSearchProxyUrl = '';
+      saveOrWarn(); render(); toast('한글책 검색 연결을 비웠어요');
       return;
     }
 
@@ -1602,6 +1842,17 @@
       return;
     }
 
+    if (kind === 'net-settings') {
+      var f8 = new FormData(form);
+      var rawUrl = String(f8.get('proxyUrl') || '').trim();
+      var fixed = R.normProxyUrl(rawUrl);
+      if (rawUrl && !fixed) { toast('주소가 올바르지 않아요. https:// 로 시작하는 주소를 넣어 주세요'); return; }
+      R.state.settings.bookSearchProxyUrl = fixed;
+      saveOrWarn(); render();
+      toast(fixed ? '한글책 검색 주소를 저장했어요' : '한글책 검색 연결을 비웠어요');
+      return;
+    }
+
     if (kind.indexOf('book-') === 0) {
       var f5 = new FormData(form);
       var t = String(f5.get('title') || '').trim();
@@ -1882,6 +2133,11 @@
   /* 시험용 (콘솔에서 확인할 때만 사용) */
   window.__rp = {
     ui: ui, render: render, setTab: setTab, toast: toast,
-    forms: { book: bookFormHtml, listen: listenFormHtml, study: studyFormHtml, batch: batchStudyHtml }
+    forms: { book: bookFormHtml, listen: listenFormHtml, study: studyFormHtml, batch: batchStudyHtml },
+    net: {
+      state: function () { return netState; },
+      setItems: function (list) { netState.items = list || []; },
+      render: netRender, pick: netPick, reset: netReset, search: netSearch
+    }
   };
 })();
