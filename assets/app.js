@@ -2663,9 +2663,7 @@
   }
 
   function compareMine() {
-    var el = $('#cmpName');
-    var name = el ? String(el.value || '').trim() : ui.compare.name;
-    if (name) ui.compare.name = name;
+    var name = String(ui.compare.name || '').trim();
     return R.buildComparePayload({ name: name || profileName() });
   }
 
