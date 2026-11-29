@@ -6,7 +6,7 @@
   var $ = function (sel, root) { return (root || document).querySelector(sel); };
   var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
 
-  var TABS = ['books', 'listening', 'study', 'shelf', 'settings'];
+  var TABS = ['books', 'listening', 'study', 'shelf', 'compare', 'settings'];
 
   var ui = {
     tab: 'books',
@@ -18,7 +18,8 @@
     weekStart: R.weekStart(R.todayStr()),
     monthCursor: R.monthKey(R.todayStr()),
     yearCursor: R.academicYearOf(R.todayStr()),
-    shelfLang: 'ko'
+    shelfLang: 'ko',
+    compare: { name: '', code: '', url: '', incoming: null, incomingCode: '' }
   };
 
   var acState = { items: [], index: -1 };
@@ -235,17 +236,21 @@
     else if (ui.tab === 'listening') html = viewListening();
     else if (ui.tab === 'study') html = viewStudy();
     else if (ui.tab === 'shelf') html = viewShelf();
+    else if (ui.tab === 'compare') html = viewCompare();
     else html = viewSettings();
     view.innerHTML = html;
     updateBrand();
   }
 
   function updateBrand() {
-    var name = R.state.settings.profile;
+    var prof = R.activeProfile();
+    var name = (prof && prof.name) || R.DEFAULT_PROFILE_NAME;
     var t = name ? name + '의 독서·학습 기록' : '독서·학습 포트폴리오';
     var el = $('#brandTitle');
     if (el) el.textContent = t;
     document.title = t;
+    var pill = $('#profilePillName');
+    if (pill) pill.textContent = name;
     updateSyncBadge();
   }
 
@@ -2423,6 +2428,335 @@
       }).join('') + '</div>' : '');
   }
 
+  /* ══ 👤 프로필 (한 기기에서 여러 사람) ═════════════════ */
+
+  function profileName() {
+    var p = R.activeProfile();
+    return (p && p.name) || R.DEFAULT_PROFILE_NAME;
+  }
+
+  function profileRowHtml(p, list) {
+    return '<div class="prof-row' + (p.active ? ' current' : '') + '">' +
+      '<div class="prof-line">' +
+        '<input type="text" class="prof-name-in" data-id="' + p.id + '" maxlength="20" value="' + R.esc(p.name) + '" aria-label="프로필 이름">' +
+        (p.active
+        ? '<span class="pill sky prof-now">지금 사용 중</span>'
+        : '<button type="button" class="btn small" data-act="profile-switch" data-id="' + p.id + '">이 프로필로 전환</button>') +
+        (list.length > 1
+        ? '<button type="button" class="icon-btn" data-act="profile-delete" data-id="' + p.id + '" aria-label="' + R.esc(p.name) + ' 프로필 지우기">🗑</button>'
+        : '') +
+      '</div>' +
+      '<div class="tiny muted prof-meta">책벌레 ' + p.books + '권 · 학습노트 ' + p.study + '건 · 책장 ' + p.shelf + '권</div>' +
+    '</div>';
+  }
+
+  function profilesSheetHtml() {
+    var list = R.profiles();
+    var presets = ['시온', '엄마(도연)'].filter(function (n) {
+      return !list.some(function (p) { return p.name === n; });
+    });
+    return '<div class="form-grid">' +
+      '<p class="tiny muted">프로필마다 <b>읽은 책·듣기·학습노트·책장·목표</b>가 따로 쌓이고, 구글 시트 연결도 따로예요. <b>공용 책 사전</b>만 함께 써요.</p>' +
+      '<div class="prof-list">' + list.map(function (p) { return profileRowHtml(p, list); }).join('') + '</div>' +
+      '<button type="submit" class="btn block">이름 저장</button>' +
+      '<div class="setting-block">' +
+        '<h4>＋ 새 프로필</h4>' +
+        '<p class="desc tiny muted">따로 기록할 사람을 더해요. 새 프로필은 빈 기록으로 시작해요.</p>' +
+        (presets.length ? '<div class="row" style="gap:6px;margin-bottom:8px">' + presets.map(function (n) {
+          return '<button type="button" class="btn small" data-act="profile-preset" data-name="' + R.esc(n) + '">' + R.esc(n) + '</button>';
+        }).join('') + '</div>' : '') +
+        '<div class="row" style="gap:8px">' +
+          '<input type="text" id="newProfileName" maxlength="20" placeholder="이름 (예: 엄마)" aria-label="새 프로필 이름">' +
+          '<button type="button" class="btn small primary" data-act="profile-add">추가</button>' +
+        '</div>' +
+        '<p class="tiny muted" style="margin-top:8px">프로필은 ' + R.MAX_PROFILES + '개까지 만들 수 있어요.</p>' +
+      '</div>' +
+      '<div class="sheet-actions"><button type="button" class="btn" data-act="close-sheet">닫기</button></div>' +
+    '</div>';
+  }
+
+  function openProfileSheet() {
+    openSheet('프로필 전환·관리', profilesSheetHtml(), 'profiles');
+  }
+
+  // 프로필을 바꾸면 필터·동기화 상태도 그 프로필 것으로 다시 잡는다
+  function resetSyncForProfile() {
+    if (syncState.timer) { clearTimeout(syncState.timer); syncState.timer = 0; }
+    syncState.status = 'off';
+    syncState.lastError = '';
+    var c = syncCfg();
+    syncState.lastSyncAt = c.lastSyncAt;
+    updateSyncBadge();
+    if (R.isSyncReady(c) && c.autoSync) setTimeout(function () { syncPull(true); }, 400);
+  }
+
+  function doSwitchProfile(id) {
+    var res = R.switchProfile(id);
+    if (!res.ok) { toast(res.message || '프로필을 바꾸지 못했어요'); return; }
+    ui.bookFilter = { q: '', lang: '', status: '', level: '', category: '' };
+    ui.shelfLang = 'ko';
+    ui.studyDate = R.todayStr();
+    ui.studyMode = 'day';
+    ui.weekStart = R.weekStart(R.todayStr());
+    ui.monthCursor = R.monthKey(R.todayStr());
+    ui.yearCursor = R.academicYearOf(R.todayStr());
+    ui.compare.code = '';
+    ui.compare.url = '';
+    ui.compare.name = '';
+    resetSyncForProfile();
+    closeSheet();
+    render();
+    toast('"' + res.name + '" 프로필로 바꿨어요');
+  }
+
+  /* ══ 🤝 친구 비교 ═════════════════════
+     코드·링크로만 주고받는다(서버 없음). 담는 것은 숫자와 최근 읽은 책의
+     종류·제목·지은이·단계·쪽수·ISBN 뿐이다. */
+
+  function fmtCompareWhen(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return R.fmtDateShort(R.toDateStr(d));
+  }
+
+  function cmpRow(label, mine, theirs, unit) {
+    var max = Math.max(Number(mine) || 0, Number(theirs) || 0, 1);
+    var wm = mine ? Math.max(6, Math.round(mine / max * 100)) : 0;
+    var wt = theirs ? Math.max(6, Math.round(theirs / max * 100)) : 0;
+    function txt(v) {
+      var n = Number(v) || 0;
+      return n ? n.toLocaleString() + (unit || '') : '0' + (unit || '');
+    }
+    return '<div class="cmp-row">' +
+      '<span class="k">' + label + '</span>' +
+      '<span class="cmp-track me"><i style="width:' + wm + '%"></i></span>' +
+      '<span class="v">' + txt(mine) + '</span>' +
+      '<span class="cmp-track you"><i style="width:' + wt + '%"></i></span>' +
+      '<span class="v">' + txt(theirs) + '</span>' +
+    '</div>';
+  }
+
+  function cmpPctRow(label, mine, theirs) {
+    var wm = R.clamp(Number(mine) || 0, 0, 100);
+    var wt = R.clamp(Number(theirs) || 0, 0, 100);
+    return '<div class="cmp-row">' +
+      '<span class="k">' + label + '</span>' +
+      '<span class="cmp-track me"><i style="width:' + wm + '%"></i></span>' +
+      '<span class="v">' + Math.round(wm) + '%</span>' +
+      '<span class="cmp-track you"><i style="width:' + wt + '%"></i></span>' +
+      '<span class="v">' + Math.round(wt) + '%</span>' +
+    '</div>';
+  }
+
+  function cmpLegendHtml(youName) {
+    return '<div class="cmp-legend">' +
+      '<span class="me" style="display:inline-flex;align-items:center;gap:4px"><i></i>나</span>' +
+      '<span class="you" style="display:inline-flex;align-items:center;gap:4px"><i></i>' + R.esc(youName || '친구') + '</span>' +
+    '</div>';
+  }
+
+  function cmpGroupsHtml(mine, pal, youName) {
+    return '<div class="cmp-group">' +
+        '<div class="cmp-group-title">이번 주</div>' +
+        cmpRow('권수', mine.week.books, pal.week.books, '권') +
+        cmpRow('쪽수', mine.week.pages, pal.week.pages, '쪽') +
+        cmpRow('영어 듣기', mine.week.enMin, pal.week.enMin, '분') +
+      '</div>' +
+      '<div class="cmp-group">' +
+        '<div class="cmp-group-title">이번 달</div>' +
+        cmpRow('권수', mine.month.books, pal.month.books, '권') +
+        cmpRow('쪽수', mine.month.pages, pal.month.pages, '쪽') +
+        cmpRow('영어 듣기', mine.month.enMin, pal.month.enMin, '분') +
+      '</div>' +
+      '<div class="cmp-group">' +
+        '<div class="cmp-group-title">독서 나무 진행률</div>' +
+        cmpPctRow('한글나무', mine.treePct.ko, pal.treePct.ko) +
+        cmpPctRow('영어나무', mine.treePct.en, pal.treePct.en) +
+      '</div>';
+  }
+
+  function cmpFriendBooksHtml(pal, fi) {
+    var list = pal.recentBooks || [];
+    return '<div class="cmp-group">' +
+      '<div class="cmp-group-title">' + R.esc(pal.name) + '님이 최근 읽은 책 <span class="tiny muted">' + list.length + '권</span></div>' +
+      (list.length
+        ? '<div class="cmp-books">' + list.map(function (b, bi) {
+          var meta = [R.LANGS[b.kind], b.level, b.pages ? b.pages + '쪽' : '', b.author].filter(Boolean).join(' · ');
+          return '<div class="cmp-book">' +
+            '<div style="min-width:0">' +
+              '<div class="t">' + R.esc(b.title) + '</div>' +
+              '<div class="m">' + R.esc(meta) + '</div>' +
+            '</div>' +
+            '<button type="button" class="btn small" data-act="cmp-add-shelf" data-fi="' + fi + '" data-bi="' + bi + '">＋ 내 책장</button>' +
+          '</div>';
+        }).join('') + '</div>'
+        : '<p class="tiny muted">아직 완료한 책이 없어요.</p>') +
+    '</div>';
+  }
+
+  function myCompareCardHtml(mine) {
+    var name = mine.name;
+    var share = '';
+    if (ui.compare.code) {
+      share = '<div class="cmp-share">' +
+        '<div class="field"><label for="cmpCode">비교 코드</label>' +
+          '<textarea id="cmpCode" readonly rows="3" class="cmp-code" aria-label="내 비교 코드">' + R.esc(ui.compare.code) + '</textarea>' +
+        '</div>' +
+        '<div class="field"><label for="cmpLink">링크</label>' +
+          '<input type="text" id="cmpLink" readonly value="' + R.esc(ui.compare.url) + '" aria-label="내 비교 링크">' +
+        '</div>' +
+        '<div class="row" style="gap:8px;margin-top:10px">' +
+          '<button type="button" class="btn small primary" data-act="cmp-copy-link">🔗 링크 복사</button>' +
+          '<button type="button" class="btn small" data-act="cmp-copy-code">📋 코드 복사</button>' +
+          (typeof navigator !== 'undefined' && navigator.share ? '<button type="button" class="btn small" data-act="cmp-share">📲 보내기</button>' : '') +
+        '</div>' +
+        '<p class="tiny muted" style="margin-top:8px">친구가 이 링크를 열면 <b>친구로 저장할까요?</b> 하고 물어봐요. 카카오톡·문자 아무 데나 보내면 돼요.</p>' +
+      '</div>';
+    }
+    return '<div class="card cmp-mine">' +
+      '<div class="card-title"><h3>내 기록 <span class="tiny muted">이 숫자와 책 목록이 친구에게 보여요</span></h3>' +
+        '<button type="button" class="btn primary small" data-act="cmp-make">📤 내 비교 코드·링크 만들기</button></div>' +
+      '<div class="field"><label for="cmpName">친구에게 보일 이름 <span class="help">(아이 이름 대신 애칭도 좋아요)</span></label>' +
+        '<input type="text" id="cmpName" maxlength="20" value="' + R.esc(name) + '" placeholder="예: 시온, 엄마">' +
+      '</div>' +
+      '<div class="cmp-own">' +
+        '<div class="cmp-box"><div class="k">이번 주</div><div class="v">' + mine.week.books + '권</div><div class="s">' + mine.week.pages.toLocaleString() + '쪽 · 영어 듣기 ' + R.fmtMinShort(mine.week.enMin) + '</div></div>' +
+        '<div class="cmp-box"><div class="k">이번 달</div><div class="v">' + mine.month.books + '권</div><div class="s">' + mine.month.pages.toLocaleString() + '쪽 · 영어 듣기 ' + R.fmtMinShort(mine.month.enMin) + '</div></div>' +
+        '<div class="cmp-box"><div class="k">전체</div><div class="v">' + (mine.total.koBooks + mine.total.enBooks) + '권</div><div class="s">한글 ' + mine.total.koBooks + ' · 영어 ' + mine.total.enBooks + ' · ' + mine.total.pages.toLocaleString() + '쪽</div></div>' +
+        '<div class="cmp-box"><div class="k">독서 나무</div><div class="v">' + mine.treePct.ko + '%</div><div class="s">영어나무 ' + mine.treePct.en + '%</div></div>' +
+      '</div>' +
+      share +
+      '<p class="tiny muted" style="margin-top:10px">비교 카드에는 <b>이번 주·이번 달 기록, 전체 권수·쪽수, 나무 진행률, 최근 읽은 책 20권의 제목·지은이·단계·쪽수</b>만 담겨요. 읽은 날짜·별점·메모는 담기지 않아요.</p>' +
+    '</div>';
+  }
+
+  function viewCompare() {
+    var mine = compareMine();
+    var list = R.friends();
+    var cards = list.map(function (f, fi) {
+      var pal = f.payload;
+      return '<article class="card cmp-card">' +
+        '<div class="cmp-head">' +
+          '<div><h3>🤝 ' + R.esc(pal.name) + '</h3>' +
+            '<span class="tiny muted">' + (fmtCompareWhen(pal.updatedAt) ? fmtCompareWhen(pal.updatedAt) + ' 기준 · ' : '') + '최근 읽은 책 ' + pal.recentBooks.length + '권</span></div>' +
+          '<button type="button" class="icon-btn" data-act="cmp-del" data-fi="' + fi + '" aria-label="' + R.esc(pal.name) + ' 카드 지우기">🗑</button>' +
+        '</div>' +
+        cmpLegendHtml(pal.name) +
+        '<div class="cmp-groups">' + cmpGroupsHtml(mine, pal, pal.name) + '</div>' +
+        cmpFriendBooksHtml(pal, fi) +
+        '<button type="button" class="link-btn cmp-refresh" data-act="cmp-add">친구가 보낸 새 코드로 바꾸기</button>' +
+      '</article>';
+    }).join('');
+
+    return '' +
+      '<div class="page-head"><div><h2>🤝 친구 비교</h2><p>같은 앱을 쓰는 친구와 이번 주·이번 달 기록·독서 나무·최근 읽은 책을 나란히 비교해요.</p></div>' +
+        '<div class="row" style="gap:8px">' +
+          '<button type="button" class="btn primary" data-act="cmp-make">📤 내 비교 코드·링크 만들기</button>' +
+          '<button type="button" class="btn" data-act="cmp-add">＋ 친구 추가</button>' +
+        '</div>' +
+      '</div>' +
+      myCompareCardHtml(mine) +
+      (cards || '<div class="card"><div class="card-title"><h3>친구 카드</h3><span class="hint">0명</span></div>' +
+        emptyBox('🤝', '아직 저장한 친구 카드가 없어요.<br><b>＋ 친구 추가</b>로 친구가 보낸 코드나 링크를 붙여 넣어 보세요.' +
+          '<br><span class="tiny muted">내 코드를 먼저 만들어 친구에게 보내도 돼요.</span>') + '</div>') +
+      '<div class="card"><p class="tiny muted">🔒 친구 카드에는 숫자와 책 정보만 담겨요. 내 기록은 <b>내가 코드를 만들어 보낸 사람</b>에게만 보이고, 이 앱 운영자나 서버로는 아무것도 가지 않아요. 받은 카드는 이 기기 브라우저에만 저장돼요.</p></div>';
+  }
+
+  function compareMine() {
+    var el = $('#cmpName');
+    var name = el ? String(el.value || '').trim() : ui.compare.name;
+    if (name) ui.compare.name = name;
+    return R.buildComparePayload({ name: name || profileName() });
+  }
+
+  function makeCompareCode() {
+    var name = ui.compare.name || profileName();
+    var payload = R.buildComparePayload({ name: name });
+    ui.compare.code = R.compareEncode(payload);
+    ui.compare.url = R.compareUrl(ui.compare.code);
+    render();
+    toast('비교 코드와 링크를 만들었어요');
+  }
+
+  function copyText(text, okMsg) {
+    function done() { toast(okMsg || '복사했어요'); }
+    function fallback() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-1000px';
+        document.body.appendChild(ta);
+        ta.select();
+        try { ta.setSelectionRange(0, text.length); } catch (e) { /* 무시 */ }
+        var ok = document.execCommand && document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) done();
+        else toast('복사하지 못했어요. 코드를 길게 눌러 복사해 주세요');
+      } catch (e) {
+        toast('복사하지 못했어요. 코드를 길게 눌러 복사해 주세요');
+      }
+    }
+    if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(fallback);
+    } else fallback();
+  }
+
+  function compareAddSheetHtml() {
+    return '<div class="form-grid">' +
+      '<div class="field"><label for="cmpIn">친구가 보낸 코드나 링크</label>' +
+        '<textarea id="cmpIn" name="compareInput" rows="4" placeholder="RP1:… 또는 https://jamsusim.github.io/reading-portfolio/?compare=…"></textarea>' +
+        '<p class="tiny muted">친구가 카카오톡·문자로 보낸 <b>링크</b>를 그대로 붙여 넣어도 돼요.</p>' +
+      '</div>' +
+      '<div class="sheet-actions"><button type="button" class="btn" data-act="close-sheet">취소</button></div>' +
+      '<button type="submit" class="btn primary block">친구 카드 저장</button>' +
+    '</div>';
+  }
+
+  function incomingCardHtml(p) {
+    var mine = compareMine();
+    return '<div class="form-grid">' +
+      '<input type="hidden" name="compareCode" value="' + R.esc(ui.compare.incomingCode) + '">' +
+      '<div class="cmp-head"><div><h3>🤝 ' + R.esc(p.name) + '</h3>' +
+        '<span class="tiny muted">' + (fmtCompareWhen(p.updatedAt) ? fmtCompareWhen(p.updatedAt) + ' 기준' : '친구가 보낸 카드') + '</span></div></div>' +
+      cmpLegendHtml(p.name) +
+      '<div class="cmp-groups">' + cmpGroupsHtml(mine, p, p.name) + '</div>' +
+      '<p class="tiny muted">저장하면 <b>친구 비교</b> 탭에 이 카드가 남아요. 친구가 새 코드를 보내면 그때 바꿀 수 있어요. 읽은 날짜·메모·별점은 담겨 있지 않아요.</p>' +
+      '<div class="sheet-actions"><button type="button" class="btn" data-act="close-sheet">닫기</button>' +
+        '<button type="submit" class="btn primary">친구로 저장</button></div>' +
+    '</div>';
+  }
+
+  function openIncomingCompare(raw) {
+    var dec = R.compareDecode(raw);
+    if (!dec.ok) return false;
+    ui.compare.incoming = dec.payload;
+    ui.compare.incomingCode = dec.code || raw;
+    setTab('compare');
+    openSheet('🤝 친구 비교 카드가 도착했어요', incomingCardHtml(dec.payload), 'compare-incoming');
+    return true;
+  }
+
+  // 앱을 열 때 주소에 compare=… 가 있으면 저장할지 물어본다
+  function initCompareFromUrl() {
+    if (typeof location === 'undefined') return false;
+    var raw = R.compareFromUrl(location.search) || R.compareFromUrl(location.hash);
+    if (!raw) return false;
+    try {
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, '', (location.pathname || '') + (location.hash || ''));
+      }
+    } catch (e) { /* 무시 */ }
+    if (!openIncomingCompare(raw)) {
+      setTab('compare');
+      toast(R.compareDecode(raw).message || '비교 카드를 읽지 못했어요');
+      return false;
+    }
+    return true;
+  }
+
   /* ══ 설정·백업 ════════════════════════ */
 
   // 설정 화면의 '구글 시트 실시간 동기화' 카드
@@ -2490,11 +2824,12 @@
           '</form>' +
 
           '<div class="card">' +
-            '<div class="card-title"><h3>이름 표시 (선택)</h3></div>' +
-            '<p class="desc tiny muted" style="margin-bottom:8px">비워 두셔도 됩니다. 입력한 이름은 이 기기 안에만 저장되고 어디에도 전송되지 않아요.</p>' +
+            '<div class="card-title"><h3>👤 프로필</h3>' +
+              '<button type="button" class="link-btn" data-act="open-profiles">전환·관리</button></div>' +
+            '<p class="desc tiny muted" style="margin-bottom:8px">지금은 <b>' + R.esc(profileName()) + '</b> 프로필로 기록하고 있어요(모두 ' + R.profiles().length + '개). 프로필마다 읽은 책·학습노트·책장·목표·시트 연결이 따로 쌓여요.</p>' +
             '<form data-form="profile" novalidate class="row" style="gap:8px">' +
-              '<input type="text" name="profile" maxlength="20" placeholder="예: 우리집" value="' + R.esc(s.profile) + '" style="flex:1;min-width:120px" aria-label="표시할 이름">' +
-              '<button type="submit" class="btn">저장</button>' +
+              '<input type="text" name="profile" maxlength="20" placeholder="예: 시온" value="' + R.esc(profileName()) + '" style="flex:1;min-width:120px" aria-label="프로필 이름">' +
+              '<button type="submit" class="btn">이름 저장</button>' +
             '</form>' +
           '</div>' +
 
@@ -2539,7 +2874,8 @@
               '<div class="dc"><div class="k">책 정보</div><div class="v">' + (c.catalog + R.catalog().length) + '권</div></div>' +
             '</div>' +
             '<div class="stack" style="gap:8px">' +
-              '<button class="btn block" data-act="export-json">JSON으로 내려받기 <span class="tiny muted">(전체 백업)</span></button>' +
+              '<button class="btn block" data-act="export-json">JSON으로 내려받기 <span class="tiny muted">(이 프로필만)</span></button>' +
+              '<button class="btn block" data-act="export-full-json">전체 프로필 백업 <span class="tiny muted">(모든 프로필 한 번에)</span></button>' +
               '<button class="btn block" data-act="export-csv">CSV로 내려받기 <span class="tiny muted">(엑셀에서 열기)</span></button>' +
               '<label class="btn block" style="cursor:pointer">파일에서 가져오기<input type="file" id="importFile" accept=".json,.csv,text/csv,application/json" hidden></label>' +
               '<label class="btn block" style="cursor:pointer">책 목록(카탈로그) 가져오기 <span class="tiny muted">제목만 채우기</span><input type="file" id="catalogFile" accept=".json,.csv,text/csv,application/json" hidden></label>' +
@@ -2569,7 +2905,7 @@
           '<li>홈 화면의 아이콘으로 앱처럼 열 수 있어요.</li>' +
         '</ol>' +
         '<div class="notice soft" style="margin-top:12px">기록은 이 브라우저(이 기기)에 저장돼요. 폰·PC를 함께 쓰려면 위의 <b>구글 시트 실시간 동기화</b>를 연결하거나 JSON 파일로 내려받아 옮겨 주세요. 사파리에서 <b>방문 기록 지우기</b>를 하면 기록도 지워질 수 있으니 가끔 꼭 백업해 주세요.</div>' +
-        '<p class="tiny muted" style="margin-top:12px">버전 1.7 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 📷 바코드 스캔·ISBN 찾기 · 인터넷에서 책 찾기 · 우리집책장(쪽수·인터넷 찾기) · 구글 시트 동기화 · 🌐 공용 책 사전 · 백업</p>' +
+        '<p class="tiny muted" style="margin-top:12px">버전 1.8 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 📷 바코드 스캔·ISBN 찾기 · 인터넷에서 책 찾기 · 우리집책장(쪽수·인터넷 찾기) · 구글 시트 동기화 · 🌐 공용 책 사전 · 👤 프로필 분리 · 🤝 친구 비교 · 백업</p>' +
       '</div>';
   }
 
@@ -2581,6 +2917,89 @@
     var act = btn.getAttribute('data-act');
 
     if (act === 'close-sheet') { closeSheet(); return; }
+
+    /* ── 프로필 ── */
+    if (act === 'open-profiles') { openProfileSheet(); return; }
+    if (act === 'profile-switch') { doSwitchProfile(btn.getAttribute('data-id')); return; }
+    if (act === 'profile-delete') {
+      var delProfId = btn.getAttribute('data-id');
+      var profName = '이 프로필';
+      R.profiles().forEach(function (p) { if (p.id === delProfId) profName = p.name; });
+      if (!confirm('"' + profName + '" 프로필과 그 안의 기록을 지울까요? 되돌릴 수 없어요.')) return;
+      var delRes = R.deleteProfile(delProfId);
+      if (!delRes.ok) { toast(delRes.message || '지우지 못했어요'); return; }
+      resetSyncForProfile();
+      render();
+      openSheet('프로필 전환·관리', profilesSheetHtml(), 'profiles');
+      toast('"' + profName + '" 프로필을 지웠어요');
+      return;
+    }
+    if (act === 'profile-preset') {
+      var presetEl = $('#newProfileName');
+      if (presetEl) { presetEl.value = btn.getAttribute('data-name') || ''; presetEl.focus(); }
+      return;
+    }
+    if (act === 'profile-add') {
+      var newNameEl = $('#newProfileName');
+      var newName = newNameEl ? String(newNameEl.value || '') : '';
+      var addRes = R.addProfile(newName);
+      if (!addRes.ok) { toast(addRes.message || '프로필을 만들지 못했어요'); if (newNameEl) newNameEl.focus(); return; }
+      ui.bookFilter = { q: '', lang: '', status: '', level: '', category: '' };
+      ui.compare.code = '';
+      ui.compare.url = '';
+      ui.compare.name = '';
+      resetSyncForProfile();
+      closeSheet();
+      render();
+      toast('"' + addRes.name + '" 프로필을 만들었어요. 이제 이 프로필로 기록해요');
+      return;
+    }
+
+    /* ── 친구 비교 ── */
+    if (act === 'cmp-make') { makeCompareCode(); return; }
+    if (act === 'cmp-copy-code') {
+      if (!ui.compare.code) { toast('먼저 비교 코드를 만들어 주세요'); return; }
+      copyText(ui.compare.code, '비교 코드를 복사했어요');
+      return;
+    }
+    if (act === 'cmp-copy-link') {
+      if (!ui.compare.url) { toast('먼저 비교 코드를 만들어 주세요'); return; }
+      copyText(ui.compare.url, '비교 링크를 복사했어요');
+      return;
+    }
+    if (act === 'cmp-share') {
+      if (!ui.compare.url) { toast('먼저 비교 코드를 만들어 주세요'); return; }
+      try {
+        navigator.share({ title: '독서 비교 카드', text: (ui.compare.name || profileName()) + '의 독서 기록 비교 카드예요', url: ui.compare.url });
+      } catch (e) { copyText(ui.compare.url, '비교 링크를 복사했어요'); }
+      return;
+    }
+    if (act === 'cmp-add') {
+      openSheet('친구 비교 카드 추가', compareAddSheetHtml(), 'compare-add');
+      return;
+    }
+    if (act === 'cmp-del') {
+      var delFi = Number(btn.getAttribute('data-fi'));
+      var fr = R.friends()[delFi];
+      if (!fr) return;
+      if (!confirm('"' + fr.name + '" 카드를 지울까요? 다시 받으면 언제든 저장할 수 있어요.')) return;
+      R.removeFriend(fr.name);
+      render();
+      toast('친구 카드를 지웠어요');
+      return;
+    }
+    if (act === 'cmp-add-shelf') {
+      var fi = Number(btn.getAttribute('data-fi'));
+      var bi = Number(btn.getAttribute('data-bi'));
+      var fList = R.friends();
+      var fBook = fList[fi] && fList[fi].payload.recentBooks[bi];
+      if (!fBook) return;
+      var sRes = R.addToShelf(fBook);
+      if (!sRes.ok) { toast(sRes.message || '책장에 담지 못했어요'); return; }
+      if (sRes.added) { render(); }
+      toast(sRes.message);
+      return;
+    }
 
     if (act === 'ac-pick') {
       fillFromCatalog(acState.items[Number(btn.getAttribute('data-i'))]);
@@ -2860,8 +3279,13 @@
     }
 
     if (act === 'export-json') {
-      download('독서기록_백업_' + stamp() + '.json', R.buildJSON(), 'application/json');
+      download('독서기록_' + profileName() + '_' + stamp() + '.json', R.buildJSON(), 'application/json');
       toast('JSON 백업 파일을 내려받았어요');
+      return;
+    }
+    if (act === 'export-full-json') {
+      download('독서기록_전체프로필_' + stamp() + '.json', R.buildFullJSON(), 'application/json');
+      toast('모든 프로필을 한 파일로 내려받았어요');
       return;
     }
     if (act === 'export-csv') {
@@ -2891,6 +3315,46 @@
     var kind = form.getAttribute('data-form');
     if (!kind) return;
     e.preventDefault();
+
+    if (kind === 'profiles') {
+      var changed = 0;
+      var all = R.profiles();
+      $$('.prof-name-in').forEach(function (inp) {
+        var pid = inp.getAttribute('data-id');
+        var want = String(inp.value || '');
+        var cur = all.filter(function (p) { return p.id === pid; })[0];
+        if (!cur || !R.normProfileName(want) || cur.name === R.normProfileName(want)) return;
+        if (R.renameProfile(pid, want).ok) changed += 1;
+      });
+      closeSheet();
+      render();
+      toast(changed ? '프로필 이름을 바꿨어요' : '바뀐 이름이 없어요');
+      return;
+    }
+
+    if (kind === 'compare-add') {
+      var fc = new FormData(form);
+      var added = R.saveFriend(fc.get('compareInput'));
+      if (!added.ok) { toast(added.message || '친구 카드를 저장하지 못했어요'); return; }
+      closeSheet();
+      render();
+      toast(added.updated ? added.name + ' 카드를 새 기록으로 바꿨어요' : added.name + ' 카드를 저장했어요');
+      return;
+    }
+
+    if (kind === 'compare-incoming') {
+      var fi = new FormData(form);
+      var incomingCode = fi.get('compareCode') || ui.compare.incomingCode;
+      var savedFriend = R.saveFriend(incomingCode);
+      ui.compare.incoming = null;
+      ui.compare.incomingCode = '';
+      closeSheet();
+      render();
+      toast(savedFriend.ok
+        ? savedFriend.name + ' 카드를 친구 비교에 저장했어요'
+        : (savedFriend.message || '카드를 저장하지 못했어요'));
+      return;
+    }
 
     if (kind === 'listen-quick') {
       var fd = new FormData(form);
@@ -2954,8 +3418,9 @@
 
     if (kind === 'profile') {
       var f4 = new FormData(form);
-      R.state.settings.profile = String(f4.get('profile') || '').trim().slice(0, 20);
-      saveOrWarn(); render(); toast('저장했어요');
+      var ren = R.renameProfile(R.activeProfile().id, f4.get('profile'));
+      if (!ren.ok) { toast(ren.message || '이름을 저장하지 못했어요'); return; }
+      saveOrWarn(); render(); toast('이름을 저장했어요');
       return;
     }
 
@@ -3168,6 +3633,9 @@
       ui.bookFilter.q = e.target.value;
       refreshBookList();
     }
+    if (e.target.id === 'cmpName') {
+      ui.compare.name = String(e.target.value || '');
+    }
     if (e.target.id === 'bkTitle' || e.target.id === 'shTitle') {
       showBookSuggest(e.target.value);
     }
@@ -3183,11 +3651,12 @@
       var text = String(reader.result || '');
       var isJson = /\.json$/i.test(file.name) || /^\s*[\{\[]/.test(text);
       if (isJson) {
-        if (!confirm('JSON 백업으로 지금 기록을 통째로 바꿀까요? (기존 기록은 사라집니다)')) return;
+        if (!confirm('JSON 백업으로 지금 기록을 통째로 바꿀까요? (지금 프로필의 기존 기록은 사라집니다)')) return;
         var res = R.importJSON(text);
         if (!res.ok) { toast(res.message || '가져오지 못했어요'); return; }
+        resetSyncForProfile();
         render();
-        toast('백업을 복원했어요');
+        toast(res.profiles ? '프로필 ' + res.profiles + '개를 통째로 되살렸어요' : '백업을 복원했어요');
       } else {
         var r2 = R.importCSV(text);
         if (!r2.ok) { toast(r2.message || '가져오지 못했어요'); return; }
@@ -3306,6 +3775,9 @@
     var initial = location.hash.replace('#', '');
     setTab(TABS.indexOf(initial) >= 0 ? initial : 'books');
 
+    // 친구가 보낸 비교 링크(?compare=…)로 열었으면 저장할지 물어본다
+    try { initCompareFromUrl(); } catch (e) { /* 주소를 읽지 못해도 앱은 그대로 */ }
+
     /* 구글 시트 동기화: 기록이 저장될 때마다 잠깐 모았다가 시트로 보내고,
        앱을 열면 시트에 더 새 기록이 있는지 조용히 확인한다 */
     R.setSaveHook(function () { scheduleSyncPush(); });
@@ -3340,6 +3812,29 @@
   /* 시험용 (콘솔에서 확인할 때만 사용) */
   window.__rp = {
     ui: ui, render: render, setTab: setTab, toast: toast,
+    trigger: function (act, attrs) {
+      var btn = {
+        value: attrs && attrs.value,
+        getAttribute: function (k) {
+          if (k === 'data-act') return act;
+          var key = String(k == null ? '' : k).replace(/^data-/, '');
+          return attrs && Object.prototype.hasOwnProperty.call(attrs, key) ? String(attrs[key]) : null;
+        },
+        closest: function () { return null; },
+        classList: { add: function () {}, remove: function () {}, toggle: function () {}, contains: function () { return false; } }
+      };
+      onClick({ target: { closest: function () { return btn; } }, preventDefault: function () {} });
+      return act;
+    },
+    profiles: {
+      sheet: profilesSheetHtml, open: openProfileSheet, switch: doSwitchProfile,
+      name: profileName, pill: function () { var el = $('#profilePillName'); return el ? el.textContent : ''; }
+    },
+    compare: {
+      view: viewCompare, mine: compareMine, make: makeCompareCode, copy: copyText,
+      addSheet: compareAddSheetHtml, incoming: incomingCardHtml, openIncoming: openIncomingCompare,
+      fromUrl: initCompareFromUrl
+    },
     forms: { book: bookFormHtml, shelf: shelfFormHtml, listen: listenFormHtml, study: studyFormHtml, batch: batchStudyHtml },
     ac: { fill: fillFromCatalog, hide: hideBookSuggest, suggest: bookSuggestHtml },
     net: {

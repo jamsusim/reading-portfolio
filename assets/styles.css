@@ -76,7 +76,7 @@ a { color: var(--primary-dark); }
 .brand-text strong { font-size: 16px; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .brand-text small { color: var(--muted); font-size: 12px; }
 
-.top-nav { display: none; gap: 4px; }
+.top-nav { display: none; gap: 4px; margin-left: auto; }
 .top-nav a {
   text-decoration: none; color: var(--ink-soft); font-size: 14.5px; font-weight: 600;
   padding: 8px 13px; border-radius: 999px; white-space: nowrap;
@@ -405,7 +405,7 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
   background: rgba(255, 253, 250, .96);
   backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   border-top: 1px solid var(--line);
-  display: grid; grid-template-columns: repeat(5, 1fr);
+  display: grid; grid-template-columns: repeat(6, 1fr);
   padding: 5px 2px calc(5px + var(--safe-bottom));
 }
 .bottom-nav a {
@@ -672,6 +672,61 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
 .en-bars .cat-bar .name { white-space: nowrap; }
 .en-bars .cat-bar .val { font-variant-numeric: tabular-nums; }
 
+/* ── 👤 프로필 전환 ─────────────────── */
+.profile-pill {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 44vw;
+  border: 1px solid var(--line-strong); background: #fff; color: var(--ink);
+  padding: 7px 12px; border-radius: 999px; font-size: 13.5px; font-weight: 700;
+  cursor: pointer; min-height: 38px; flex: 0 0 auto;
+}
+.profile-pill:hover { background: var(--bg-soft); }
+.profile-pill .pp-ico { font-size: 13px; }
+.profile-pill .pp-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 130px; }
+.profile-pill .pp-caret { color: var(--muted); font-size: 11px; }
+
+.prof-list { display: grid; gap: 8px; }
+.prof-row { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; display: grid; gap: 4px; }
+.prof-row.current { border-color: var(--primary); background: var(--primary-soft); }
+.prof-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.prof-name-in { flex: 1 1 120px; min-width: 90px; min-height: 40px; padding: 8px 10px; font-size: 15px; font-weight: 700; border-radius: 10px; }
+.prof-now { flex: 0 0 auto; }
+.prof-meta { padding-left: 2px; }
+
+/* ── 🤝 친구 비교 ────────────────────── */
+.cmp-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.cmp-head h3 { font-size: 16.5px; }
+.cmp-own { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.cmp-box { background: var(--bg); border-radius: var(--radius-sm); padding: 10px 12px; min-width: 0; }
+.cmp-box .k { font-size: 11.5px; color: var(--muted); }
+.cmp-box .v { font-size: 19px; font-weight: 800; letter-spacing: -.02em; }
+.cmp-box .s { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.cmp-legend { display: flex; align-items: center; gap: 12px; margin: 12px 0 8px; font-size: 12px; font-weight: 700; color: var(--ink-soft); }
+.cmp-legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.cmp-legend .me i { background: var(--primary); }
+.cmp-legend .you i { background: var(--en); }
+.cmp-groups { display: grid; gap: 12px; }
+.cmp-group { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
+.cmp-group-title { font-size: 13px; font-weight: 800; color: var(--ink-soft); margin-bottom: 8px; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.cmp-row {
+  display: grid; grid-template-columns: 52px 1fr 56px 1fr 56px; align-items: center;
+  gap: 6px; font-size: 12px; padding: 3px 0;
+}
+.cmp-row .k { font-weight: 700; color: var(--ink-soft); }
+.cmp-row .v { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--ink-soft); text-align: right; white-space: nowrap; }
+.cmp-track { height: 9px; background: var(--bg-soft); border-radius: 999px; overflow: hidden; }
+.cmp-track i { display: block; height: 100%; border-radius: 999px; }
+.cmp-track.me i { background: var(--primary); }
+.cmp-track.you i { background: var(--en); }
+.cmp-books { display: grid; gap: 6px; }
+.cmp-book { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--bg); border-radius: 11px; padding: 8px 10px; }
+.cmp-book .t { font-size: 13.5px; font-weight: 700; overflow-wrap: anywhere; }
+.cmp-book .m { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.cmp-book .btn { flex: 0 0 auto; }
+.cmp-refresh { justify-self: start; margin-top: 10px; }
+.cmp-share { margin-top: 12px; padding: 12px; background: var(--bg-soft); border: 1px solid var(--line); border-radius: var(--radius); display: grid; gap: 10px; }
+.cmp-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.4; word-break: break-all; }
+.cmp-card .card-title, .cmp-card .hint { flex-wrap: wrap; }
+
 /* ── 데스크톱 ─────────────────────────── */
 @media (min-width: 720px) {
   .stat-grid { grid-template-columns: 1fr 1fr; }
@@ -690,6 +745,9 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
   .day { min-height: 62px; }
   .data-split { display: grid; grid-template-columns: 1.05fr .95fr; gap: 14px; align-items: start; }
   .lv-grid { grid-template-columns: 1fr 1fr; }
+  .cmp-own { grid-template-columns: repeat(4, 1fr); }
+  .cmp-groups { grid-template-columns: repeat(3, 1fr); }
+  .cmp-card .cmp-groups { align-items: start; }
   .batch-list { grid-template-columns: 1fr 1fr; }
   .month-bars { gap: 6px; }
   .mb { height: 130px; }

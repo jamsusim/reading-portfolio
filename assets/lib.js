@@ -168,7 +168,23 @@
     };
   }
 
+  /* ── 프로필 (한 기기에서 여러 사람의 기록을 따로) ─────────────
+     프로필마다 읽은 책·듣기·학습노트·책장·목표·책 정보와 시트 동기화 설정을 따로 둔다.
+     공용 책 사전(SHARED_KEY)은 프로필과 상관없이 함께 쓴다.
+     예전(한 사람만 쓰던) 기록은 readingPortfolio.v1 에서 첫 프로필로 그대로 옮겨 온다. */
+
+  var PROFILES_KEY = 'readingPortfolio.profiles.v1';
+  var MAX_PROFILES = 6;
+  var DEFAULT_PROFILE_NAME = '기본';
+  var DEFAULT_PROFILE_ID = 'p_default';
+
   var state = defaultState();
+  var store = {
+    version: 2,
+    active: DEFAULT_PROFILE_ID,
+    updatedAt: null,
+    items: [{ id: DEFAULT_PROFILE_ID, name: DEFAULT_PROFILE_NAME, updatedAt: null, state: state }]
+  };
 
   function normalizeLoaded(raw) {
     var s = defaultState();
@@ -278,14 +294,257 @@
     return '';
   }
 
-  function load() {
+  /* ── 프로필 저장소 ─────────────────── */
+
+  function normProfileName(v) {
+    return String(v == null ? '' : v)
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .replace(/\s+/g, ' ').trim().slice(0, 20);
+  }
+
+  // 프로필 하나를 반듯한 모양으로 (기록이 없던 예전 파일도 열린다)
+  function normProfile(raw, fallbackName) {
+    var p = raw || {};
+    var st = normalizeLoaded(p.state || p);
+    var name = normProfileName(p.name) || normProfileName(st.settings.profile) || fallbackName || DEFAULT_PROFILE_NAME;
+    st.settings.profile = name;
+    return {
+      id: typeof p.id === 'string' && p.id ? p.id.slice(0, 40) : uid('pf'),
+      name: name,
+      updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : (st.updatedAt || null),
+      state: st
+    };
+  }
+
+  function normalizeStore(raw) {
+    var src = (raw && Array.isArray(raw.items)) ? raw.items : [];
+    var seen = {};
+    var list = src.slice(0, MAX_PROFILES).map(function (p) { return normProfile(p, DEFAULT_PROFILE_NAME); })
+      .filter(function (p) {
+        if (seen[p.id]) return false;
+        seen[p.id] = 1;
+        return true;
+      });
+    if (!list.length) list = [normProfile({ id: DEFAULT_PROFILE_ID, name: DEFAULT_PROFILE_NAME }, DEFAULT_PROFILE_NAME)];
+    var active = String((raw && raw.active) || '');
+    var found = false;
+    list.forEach(function (p) { if (p.id === active) found = true; });
+    if (!found) active = list[0].id;
+    return {
+      version: 2,
+      active: active,
+      updatedAt: (raw && typeof raw.updatedAt === 'string') ? raw.updatedAt : null,
+      items: list
+    };
+  }
+
+  function readProfilesStore() {
+    try {
+      var raw = localStorage.getItem(PROFILES_KEY);
+      if (!raw) return null;
+      var o = JSON.parse(raw);
+      if (!o || !Array.isArray(o.items) || !o.items.length) return null;
+      return o;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // 예전 저장 방식(한 프로필)의 기록 — 프로필로 옮길 때와, 마지막 저장을 되살릴 때 쓴다
+  function readStoredState() {
     try {
       var raw = localStorage.getItem(STORE_KEY);
-      state = raw ? normalizeLoaded(JSON.parse(raw)) : defaultState();
+      if (!raw) return null;
+      var o = JSON.parse(raw);
+      return (o && typeof o === 'object' && !Array.isArray(o)) ? o : null;
     } catch (e) {
-      console.warn('저장된 기록을 읽지 못했습니다.', e);
-      state = defaultState();
+      return null;
     }
+  }
+
+  function activeIndex() {
+    for (var i = 0; i < store.items.length; i++) {
+      if (store.items[i].id === store.active) return i;
+    }
+    return -1;
+  }
+
+  // 프로필 목록 + 이 기기의 마지막 기록(readingPortfolio.v1, 예전 방식과 호환)을 함께 저장
+  function writeProfiles(mirror) {
+    var ok = true;
+    store.updatedAt = new Date().toISOString();
+    try {
+      localStorage.setItem(PROFILES_KEY, JSON.stringify(store));
+    } catch (e) {
+      console.error('프로필 저장 실패', e);
+      ok = false;
+    }
+    if (mirror !== false) {
+      try {
+        // 이 기기의 마지막 기록(mirror)에는 어느 프로필 것인지 표시를 함께 남긴다
+        // (창을 두 개 띄워 다른 프로필을 쓰다가 새로 열어도 기록이 섞이지 않게)
+        var snap = {};
+        Object.keys(state).forEach(function (k) { snap[k] = state[k]; });
+        snap.profileId = store.active;
+        localStorage.setItem(STORE_KEY, JSON.stringify(snap));
+      } catch (e) {
+        ok = false;
+      }
+    }
+    return ok;
+  }
+
+  function load() {
+    var raw = readProfilesStore();
+    var legacy = readStoredState();
+
+    if (!raw) {
+      // 예전 기록(또는 처음 여는 앱)을 첫 프로필로 옮긴다 — 기록은 하나도 잃지 않는다
+      var first = normProfile({
+        id: DEFAULT_PROFILE_ID,
+        name: (legacy && legacy.settings && legacy.settings.profile) || DEFAULT_PROFILE_NAME,
+        state: legacy
+      }, DEFAULT_PROFILE_NAME);
+      store = { version: 2, active: first.id, updatedAt: null, items: [first] };
+      state = first.state;
+      migrateSyncConfig(first.id);
+      writeProfiles();
+      return state;
+    }
+
+    store = normalizeStore(raw);
+    var i = activeIndex();
+    if (i < 0) { i = 0; store.active = store.items[0].id; }
+
+    // 이 기기의 마지막 저장이 프로필 저장보다 새로우면 그 기록을 지금 프로필에 반영한다
+    // (다른 프로필의 기록이면 절대 섞지 않는다)
+    if (legacy) {
+      var cur = store.items[i].state;
+      var lTs = String(legacy.updatedAt || '');
+      var cTs = String(cur.updatedAt || '');
+      var sameOwner = !legacy.profileId || legacy.profileId === store.items[i].id;
+      if (sameOwner && (!lTs || !cTs || lTs >= cTs)) {
+        var adopted = normalizeLoaded(legacy);
+        adopted.settings.profile = store.items[i].name;
+        store.items[i].state = adopted;
+      }
+    }
+
+    state = store.items[i].state;
+    state.settings.profile = store.items[i].name;
+    migrateSyncConfig(store.items[i].id);
+    return state;
+  }
+
+  /* ── 프로필 다루기 ─────────────────── */
+
+  function profiles() {
+    return store.items.map(function (p) {
+      var st = p.state || {};
+      return {
+        id: p.id,
+        name: p.name,
+        active: p.id === store.active,
+        books: Array.isArray(st.books) ? st.books.length : 0,
+        study: Array.isArray(st.study) ? st.study.length : 0,
+        shelf: Array.isArray(st.shelf) ? st.shelf.length : 0,
+        updatedAt: p.updatedAt || (st.updatedAt || null)
+      };
+    });
+  }
+
+  function activeProfile() {
+    var i = activeIndex();
+    if (i < 0) i = 0;
+    var p = store.items[i];
+    return { id: p.id, name: p.name };
+  }
+
+  function profileIndex(id) {
+    var target = String(id == null ? '' : id);
+    for (var i = 0; i < store.items.length; i++) {
+      if (store.items[i].id === target) return i;
+    }
+    return -1;
+  }
+
+  function switchProfile(id) {
+    var idx = profileIndex(id);
+    if (idx < 0) return { ok: false, message: '그 프로필을 찾지 못했어요.' };
+    if (store.items[idx].id === store.active) {
+      return { ok: true, same: true, id: store.active, name: store.items[idx].name };
+    }
+    save({ keepUpdatedAt: true });   // 지금 프로필 기록을 먼저 담아 둔다
+    store.active = store.items[idx].id;
+    state = store.items[idx].state;
+    state.settings.profile = store.items[idx].name;
+    mirrorSyncConfig();
+    writeProfiles();
+    return { ok: true, id: store.active, name: store.items[idx].name };
+  }
+
+  function addProfile(name) {
+    if (store.items.length >= MAX_PROFILES) {
+      return { ok: false, message: '프로필은 ' + MAX_PROFILES + '개까지 만들 수 있어요.' };
+    }
+    var nm = normProfileName(name);
+    if (!nm) return { ok: false, message: '프로필 이름을 적어 주세요.' };
+    var taken = true;
+    var base = nm;
+    var n = 2;
+    while (taken && n <= 20) {
+      taken = store.items.some(function (p) { return p.name === nm; });
+      if (taken) nm = (base + ' ' + n).slice(0, 20);
+      n++;
+    }
+    save({ keepUpdatedAt: true });
+    var st = defaultState();
+    st.settings.profile = nm;
+    var prof = { id: uid('pf'), name: nm, updatedAt: null, state: st };
+    store.items.push(prof);
+    store.active = prof.id;
+    state = st;
+    mirrorSyncConfig();
+    save();
+    return { ok: true, id: prof.id, name: nm };
+  }
+
+  function renameProfile(id, name) {
+    var nm = normProfileName(name);
+    if (!nm) return { ok: false, message: '이름을 적어 주세요.' };
+    var idx = profileIndex(id);
+    if (idx < 0) return { ok: false, message: '프로필을 찾지 못했어요.' };
+    store.items[idx].name = nm;
+    store.items[idx].state.settings.profile = nm;
+    if (store.items[idx].id === store.active) state.settings.profile = nm;
+    writeProfiles();
+    return { ok: true, id: store.items[idx].id, name: nm };
+  }
+
+  function deleteProfile(id) {
+    var idx = profileIndex(id);
+    if (idx < 0) return { ok: false, message: '프로필을 찾지 못했어요.' };
+    if (store.items.length < 2) {
+      return { ok: false, message: '프로필이 하나뿐이라 지울 수 없어요. 기록은 설정의 <모든 기록 지우기>로 지울 수 있어요.' };
+    }
+    var target = store.items[idx].id;
+    var wasActive = target === store.active;
+    store.items.splice(idx, 1);
+    try { localStorage.removeItem(SYNC_KEY + '.' + target); } catch (e) { /* 무시 */ }
+    if (wasActive) {
+      store.active = store.items[0].id;
+      state = store.items[0].state;
+      mirrorSyncConfig();
+    }
+    writeProfiles();
+    return { ok: true, active: store.active, name: activeProfile().name };
+  }
+
+  // 지금 프로필의 기록을 통째로 바꾼다 (불러오기·시트 동기화가 쓴다)
+  function setState(next) {
+    state = next;
+    var i = activeIndex();
+    if (i >= 0) store.items[i].state = next;
     return state;
   }
 
@@ -297,13 +556,12 @@
   function save(opts) {
     // 다른 기기에서 불러온 기록을 그대로 두고 저장할 때는 시각을 바꾸지 않는다
     if (!(opts && opts.keepUpdatedAt)) state.updatedAt = new Date().toISOString();
-    var ok = true;
-    try {
-      localStorage.setItem(STORE_KEY, JSON.stringify(state));
-    } catch (e) {
-      console.error('저장 실패', e);
-      ok = false;
+    var i = activeIndex();
+    if (i >= 0) {
+      store.items[i].state = state;
+      store.items[i].updatedAt = state.updatedAt;
     }
+    var ok = writeProfiles();
     if (saveHook) { try { saveHook(state, ok); } catch (err) { console.warn('저장 뒤 할 일 실패', err); } }
     return ok;
   }
@@ -1152,17 +1410,34 @@
 
   function byDateDesc(a, b) { return String(b.date).localeCompare(String(a.date)); }
 
+  // 지금 프로필 하나만 내보내기 (예전 파일과 같은 모양 + 프로필 이름)
   function buildJSON() {
+    var p = activeProfile();
     return JSON.stringify({
       app: 'reading-portfolio',
       version: SCHEMA_VERSION,
       exportedAt: new Date().toISOString(),
+      profile: { id: p.id, name: p.name },
       settings: state.settings,
       books: state.books,
       listening: state.listening,
       study: state.study,
       shelf: state.shelf,
       catalog: state.catalog
+    }, null, 2);
+  }
+
+  // 이 기기의 모든 프로필을 한 번에 내보내기 (프로필을 통째로 옮길 때)
+  function buildFullJSON() {
+    return JSON.stringify({
+      app: 'reading-portfolio',
+      kind: 'full',
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      active: store.active,
+      profiles: store.items.map(function (p) {
+        return { id: p.id, name: p.name, updatedAt: p.updatedAt || null, state: p.state };
+      })
     }, null, 2);
   }
 
@@ -1547,8 +1822,26 @@
       return { ok: false, message: 'JSON 파일 형식이 올바르지 않아요.' };
     }
     if (!raw || typeof raw !== 'object') return { ok: false, message: 'JSON 파일에 기록이 없어요.' };
+
+    // 모든 프로필 백업이면 프로필을 통째로 되살린다
+    if (Array.isArray(raw.profiles) && raw.profiles.length) {
+      store = normalizeStore({ active: raw.active, items: raw.profiles });
+      var ai = activeIndex();
+      if (ai < 0) { ai = 0; store.active = store.items[0].id; }
+      state = store.items[ai].state;
+      mirrorSyncConfig();
+      writeProfiles();
+      return { ok: true, profiles: store.items.length };
+    }
+
+    // 한 프로필 백업(예전 파일 포함)이면 지금 프로필의 기록을 바꾼다
     var next = normalizeLoaded(raw);
-    state = next;
+    var idx = activeIndex();
+    var keepName = idx >= 0 ? store.items[idx].name : DEFAULT_PROFILE_NAME;
+    var nm = normProfileName(raw.profile && raw.profile.name);
+    if (nm && idx >= 0) store.items[idx].name = nm;
+    next.settings.profile = nm || keepName;
+    setState(next);
     save();
     return { ok: true };
   }
@@ -1591,17 +1884,24 @@
   }
 
   function loadSyncConfig() {
+    var id = activeProfile().id;
     try {
-      var raw = localStorage.getItem(SYNC_KEY);
-      return normalizeSyncConfig(raw ? JSON.parse(raw) : null);
+      var own = id ? localStorage.getItem(SYNC_KEY + '.' + id) : null;
+      if (own != null) return normalizeSyncConfig(JSON.parse(own));
+      // 예전(한 프로필 시절) 설정은 첫 프로필이 그대로 물려받는다
+      var base = localStorage.getItem(SYNC_KEY);
+      return normalizeSyncConfig(base ? JSON.parse(base) : null);
     } catch (e) {
       return defaultSyncConfig();
     }
   }
 
+  // 프로필마다 자기 시트 주소·암호를 따로 둔다. 예전 코드·백업과 맞추기 위해 기본 칸에도 같이 적는다
   function saveSyncConfig(cfg) {
     var c = normalizeSyncConfig(cfg);
+    var id = activeProfile().id;
     try {
+      if (id) localStorage.setItem(SYNC_KEY + '.' + id, JSON.stringify(c));
       localStorage.setItem(SYNC_KEY, JSON.stringify(c));
     } catch (e) {
       console.warn('동기화 설정을 저장하지 못했습니다.', e);
@@ -1610,8 +1910,32 @@
   }
 
   function clearSyncConfig() {
-    try { localStorage.removeItem(SYNC_KEY); } catch (e) { /* 무시 */ }
+    var id = activeProfile().id;
+    try {
+      if (id) localStorage.removeItem(SYNC_KEY + '.' + id);
+      localStorage.removeItem(SYNC_KEY);
+    } catch (e) { /* 무시 */ }
     return defaultSyncConfig();
+  }
+
+  // 프로필을 옮길 때는 그 프로필의 설정을 기본 칸에도 그대로 옮겨 둔다 (섞이지 않게)
+  function mirrorSyncConfig() {
+    var id = activeProfile().id;
+    try {
+      var own = id ? localStorage.getItem(SYNC_KEY + '.' + id) : null;
+      localStorage.setItem(SYNC_KEY, own != null ? own : JSON.stringify(defaultSyncConfig()));
+    } catch (e) { /* 무시 */ }
+  }
+
+  // 예전 기록을 첫 프로필로 옮길 때 동기화 설정도 함께 물려준다
+  function migrateSyncConfig(profileId) {
+    if (!profileId) return;
+    try {
+      var key = SYNC_KEY + '.' + profileId;
+      if (localStorage.getItem(key) != null) return;
+      var base = localStorage.getItem(SYNC_KEY);
+      if (base != null) localStorage.setItem(key, base);
+    } catch (e) { /* 무시 */ }
   }
 
   function isSyncReady(cfg) {
@@ -1725,7 +2049,7 @@
     });
     next.settings.bookSearchProxyUrl = keepProxy;
     if (!next.updatedAt) next.updatedAt = new Date().toISOString();
-    state = next;
+    setState(next);
     save({ keepUpdatedAt: true });
     return { ok: true, counts: counts() };
   }
@@ -1741,8 +2065,355 @@
   }
 
   function resetAll() {
-    state = defaultState();
+    var keepName = activeProfile().name;
+    var fresh = defaultState();
+    fresh.settings.profile = keepName;
+    setState(fresh);
     save();
+  }
+
+  /* ── 🤝 친구 비교 (서버 없이 코드·링크로만 주고받기) ─────────────
+     내 기록에서 친구에게 보여 줄 숫자만 골라 짧은 코드(RP1:…)와 링크로 만든다.
+     담는 것: 이번 주·이번 달(권수·쪽수·영어 듣기), 전체 권수·쪽수, 나무 진행률,
+              최근 읽은 책 20권의 종류·제목·지은이·단계·쪽수·ISBN.
+     담지 않는 것: 읽은 날짜·별점·메모·아이 이름(닉네임으로 정한 이름만).
+     받은 친구 카드는 이 기기(rp_compare_friends_v1)에만 저장한다. */
+
+  var FRIENDS_KEY = 'rp_compare_friends_v1';
+  var COMPARE_PREFIX = 'RP1:';
+  var COMPARE_SHARE_BASE = 'https://jamsusim.github.io/reading-portfolio/';
+  var COMPARE_MAX_BOOKS = 20;
+  var COMPARE_MAX_FRIENDS = 30;
+  var COMPARE_BOOK_FIELDS = ['kind', 'title', 'author', 'level', 'pages', 'isbn'];
+
+  var B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+  function utf8Bytes(str) {
+    var s = String(str == null ? '' : str);
+    var out = [];
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c < 0x80) {
+        out.push(c);
+      } else if (c < 0x800) {
+        out.push(0xC0 | (c >> 6), 0x80 | (c & 63));
+      } else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length && s.charCodeAt(i + 1) >= 0xDC00 && s.charCodeAt(i + 1) <= 0xDFFF) {
+        var cp = 0x10000 + ((c - 0xD800) << 10) + (s.charCodeAt(i + 1) - 0xDC00);
+        i++;
+        out.push(0xF0 | (cp >> 18), 0x80 | ((cp >> 12) & 63), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63));
+      } else if (c >= 0xD800 && c <= 0xDFFF) {
+        out.push(0xEF, 0xBF, 0xBD);   // 짝이 없는 반쪽 글자는 물음표로
+      } else {
+        out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      }
+    }
+    return out;
+  }
+
+  function bytesUtf8(bytes) {
+    var list = bytes || [];
+    var n = list.length;
+    var out = '';
+    var i = 0;
+    while (i < n) {
+      var c = list[i++] & 255;
+      if (c < 0x80) {
+        out += String.fromCharCode(c);
+      } else if (c >= 0xC2 && c < 0xE0) {
+        if (i >= n) break;
+        out += String.fromCharCode(((c & 31) << 6) | (list[i++] & 63));
+      } else if (c >= 0xE0 && c < 0xF0) {
+        if (i + 1 >= n) break;
+        out += String.fromCharCode(((c & 15) << 12) | ((list[i] & 63) << 6) | (list[i + 1] & 63));
+        i += 2;
+      } else if (c >= 0xF0) {
+        if (i + 2 >= n) break;
+        var cp = ((c & 7) << 18) | ((list[i] & 63) << 12) | ((list[i + 1] & 63) << 6) | (list[i + 2] & 63);
+        i += 3;
+        cp -= 0x10000;
+        out += String.fromCharCode(0xD800 + (cp >> 10), 0xDC00 + (cp & 1023));
+      }
+    }
+    return out;
+  }
+
+  // 주소에 넣어도 안전한 글자만 쓰는 base64 (+, /, = 대신 - 와 _)
+  function b64urlOf(bytes) {
+    var list = bytes || [];
+    var n = list.length;
+    var out = '';
+    var i = 0;
+    while (i < n) {
+      var b1 = list[i++] & 255;
+      var has2 = i < n;
+      var b2 = has2 ? (list[i++] & 255) : 0;
+      var has3 = i < n;
+      var b3 = has3 ? (list[i++] & 255) : 0;
+      out += B64URL.charAt(b1 >> 2);
+      out += B64URL.charAt(((b1 & 3) << 4) | (b2 >> 4));
+      if (has2) out += B64URL.charAt(((b2 & 15) << 2) | (b3 >> 6));
+      if (has3) out += B64URL.charAt(b3 & 63);
+    }
+    return out;
+  }
+
+  function bytesOfB64url(s) {
+    var str = String(s == null ? '' : s).replace(/[\s=]/g, '');
+    var out = [];
+    var buf = 0;
+    var bits = 0;
+    for (var i = 0; i < str.length; i++) {
+      var v = B64URL.indexOf(str.charAt(i));
+      if (v < 0) return null;
+      buf = (buf << 6) | v;
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        out.push((buf >> bits) & 255);
+        buf = buf & ((1 << bits) - 1);
+      }
+    }
+    return out;
+  }
+
+  function compareName(v) {
+    return String(v == null ? '' : v)
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .replace(/\s+/g, ' ').trim().slice(0, 20);
+  }
+
+  function compareCount(v, max) {
+    var n = Math.round(num(v));
+    if (!isFinite(n) || n < 0) return 0;
+    return Math.min(max == null ? 1000000 : max, n);
+  }
+
+  // 친구에게 보여 줄 책 한 권 — 여섯 칸만. 날짜·별점·메모는 아예 만들지 않는다
+  function compareBook(b) {
+    var it = b || {};
+    if (Object.prototype.toString.call(it) === '[object Array]') {
+      it = { kind: it[0], title: it[1], author: it[2], level: it[3], pages: it[4], isbn: it[5] };
+    }
+    var title = String(it.title == null ? '' : it.title).trim().slice(0, 120);
+    if (!title) return null;
+    var kind = (it.kind === 'en' || it.lang === 'en') ? 'en' : 'ko';
+    var pages = Math.round(num(it.pages));
+    if (!isFinite(pages) || pages < 0 || pages > 5000) pages = 0;
+    return {
+      kind: kind,
+      title: title,
+      author: String(it.author == null ? '' : it.author).trim().slice(0, 60),
+      level: normLevel(it.level, kind),
+      pages: pages,
+      isbn: normIsbn(it.isbn)
+    };
+  }
+
+  // 내 기록을 비교 카드로 (지금 프로필 기준)
+  function buildComparePayload(opts) {
+    var o = opts || {};
+    var today = isValidIso(o.today) ? o.today : todayStr();
+    var w = weekSummary(today);
+    var m = monthSummary(monthKey(today));
+    var st = bookStats();
+    var goalKo = Math.max(1, Math.round(num(state.settings.goalKo) || 300));
+    var goalEn = Math.max(1, Math.round(num(state.settings.goalEn) || 1000));
+    var recent = state.books.filter(function (b) { return b.status === 'done'; })
+      .sort(function (a, b) {
+        return String(b.date).localeCompare(String(a.date)) || String(a.title).localeCompare(String(b.title));
+      })
+      .slice(0, COMPARE_MAX_BOOKS)
+      .map(compareBook)
+      .filter(Boolean);
+
+    return {
+      v: 1,
+      name: compareName(o.name != null ? o.name : activeProfile().name) || DEFAULT_PROFILE_NAME,
+      updatedAt: typeof o.updatedAt === 'string' && o.updatedAt ? o.updatedAt : new Date().toISOString(),
+      week: { books: w.booksDone, pages: w.pagesDone, enMin: w.totalListen },
+      month: { books: m.booksDone, pages: m.pagesDone, enMin: m.totalListen },
+      total: { koBooks: st.koBooks, enBooks: st.enBooks, pages: st.koPages + st.enPages },
+      treePct: {
+        ko: Math.min(100, Math.round(st.koBooks / goalKo * 100)),
+        en: Math.min(100, Math.round(st.enBooks / goalEn * 100))
+      },
+      recentBooks: recent
+    };
+  }
+
+  function compareCompact(p) {
+    var c = p || {};
+    return {
+      v: 1,
+      n: c.name,
+      u: c.updatedAt,
+      w: [c.week.books, c.week.pages, c.week.enMin],
+      m: [c.month.books, c.month.pages, c.month.enMin],
+      t: [c.total.koBooks, c.total.enBooks, c.total.pages],
+      p: [c.treePct.ko, c.treePct.en],
+      b: (c.recentBooks || []).map(function (x) {
+        return [x.kind, x.title, x.author, x.level, x.pages, x.isbn];
+      })
+    };
+  }
+
+  // 어떤 모양(짧은 코드·예전 모양)으로 와도 반듯하게 풀어 낸다. 이상하면 null
+  function normalizeComparePayload(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var v = Math.round(num(raw.v));
+    if (v !== 1) return null;
+    var w = raw.week != null ? raw.week : raw.w;
+    var m = raw.month != null ? raw.month : raw.m;
+    var t = raw.total != null ? raw.total : raw.t;
+    var tp = raw.treePct != null ? raw.treePct : raw.p;
+    w = w || {}; m = m || {}; t = t || {}; tp = tp || {};
+    if (Object.prototype.toString.call(w) === '[object Array]') w = { books: w[0], pages: w[1], enMin: w[2] };
+    if (Object.prototype.toString.call(m) === '[object Array]') m = { books: m[0], pages: m[1], enMin: m[2] };
+    if (Object.prototype.toString.call(t) === '[object Array]') t = { koBooks: t[0], enBooks: t[1], pages: t[2] };
+    if (Object.prototype.toString.call(tp) === '[object Array]') tp = { ko: tp[0], en: tp[1] };
+    var books = Array.isArray(raw.recentBooks) ? raw.recentBooks : (Array.isArray(raw.b) ? raw.b : []);
+    var list = books.slice(0, COMPARE_MAX_BOOKS).map(compareBook).filter(Boolean);
+    return {
+      v: 1,
+      name: compareName(raw.name != null ? raw.name : raw.n) || '친구',
+      updatedAt: String(raw.updatedAt != null ? raw.updatedAt : (raw.u || '')).slice(0, 40),
+      week: { books: compareCount(w.books, 9999), pages: compareCount(w.pages, 999999), enMin: compareCount(w.enMin, 999999) },
+      month: { books: compareCount(m.books, 9999), pages: compareCount(m.pages, 9999999), enMin: compareCount(m.enMin, 9999999) },
+      total: {
+        koBooks: compareCount(t.koBooks, 99999), enBooks: compareCount(t.enBooks, 99999),
+        pages: compareCount(t.pages, 99999999)
+      },
+      treePct: {
+        ko: Math.min(100, compareCount(tp.ko, 100)),
+        en: Math.min(100, compareCount(tp.en, 100))
+      },
+      recentBooks: list
+    };
+  }
+
+  // 친구에게 보낼 짧은 코드 — RP1:… (주소에 넣어도 깨지지 않는 글자만)
+  function compareEncode(p) {
+    var payload = normalizeComparePayload(p);
+    if (!payload) return '';
+    return COMPARE_PREFIX + b64urlOf(utf8Bytes(JSON.stringify(compareCompact(payload))));
+  }
+
+  // 코드나 링크에서 카드 풀기 — { ok, payload, message }
+  function compareDecode(text) {
+    var raw = String(text == null ? '' : text).trim();
+    if (!raw) return { ok: false, message: '친구가 보낸 코드나 링크를 붙여 넣어 주세요.' };
+    var code = raw;
+    var m = raw.match(/compare=([^&#\s]+)/);
+    if (m) {
+      try { code = decodeURIComponent(m[1]); } catch (e) { code = m[1]; }
+    }
+    code = code.replace(/\s+/g, '');
+    var idx = code.toUpperCase().indexOf(COMPARE_PREFIX);
+    if (idx > 0) code = code.slice(idx);
+    if (code.toUpperCase().indexOf(COMPARE_PREFIX) !== 0) {
+      return { ok: false, message: '비교 코드는 RP1: 로 시작해요. 링크를 그대로 붙여 넣어도 돼요.' };
+    }
+    var bytes = bytesOfB64url(code.slice(COMPARE_PREFIX.length));
+    if (!bytes || !bytes.length) return { ok: false, message: '비교 코드를 읽지 못했어요. 코드가 잘리지 않았는지 확인해 주세요.' };
+    var obj;
+    try { obj = JSON.parse(bytesUtf8(bytes)); } catch (e) { return { ok: false, message: '비교 코드를 읽지 못했어요. 코드가 잘리지 않았는지 확인해 주세요.' }; }
+    var payload = normalizeComparePayload(obj);
+    if (!payload) return { ok: false, message: '이 코드는 이 앱의 비교 카드가 아니에요.' };
+    return { ok: true, payload: payload, code: compareEncode(payload) };
+  }
+
+  function compareUrl(code) {
+    var c = String(code == null ? '' : code);
+    if (c.indexOf(COMPARE_PREFIX) !== 0) c = compareEncode(c);
+    if (!c) return '';
+    return COMPARE_SHARE_BASE + '?compare=' + encodeURIComponent(c);
+  }
+
+  // 주소(window.location.search 등)에서 compare 값을 찾는다
+  function compareFromUrl(search) {
+    var s = String(search == null ? '' : search);
+    var m = s.match(/[?&]?compare=([^&#\s]+)/);
+    if (!m) return '';
+    try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; }
+  }
+
+  /* ── 친구 카드 보관 (이 기기에만) ────────── */
+
+  function friendStore() {
+    try {
+      var raw = localStorage.getItem(FRIENDS_KEY);
+      var o = raw ? JSON.parse(raw) : null;
+      if (!o || typeof o !== 'object' || !Array.isArray(o.friends)) return { friends: [] };
+      return o;
+    } catch (e) {
+      return { friends: [] };
+    }
+  }
+
+  function normFriend(raw) {
+    var f = raw || {};
+    var payload = normalizeComparePayload(f.payload || f);
+    if (!payload) return null;
+    return {
+      name: payload.name,
+      code: typeof f.code === 'string' ? f.code : compareEncode(payload),
+      payload: payload,
+      savedAt: typeof f.savedAt === 'string' ? f.savedAt : new Date().toISOString()
+    };
+  }
+
+  function friends() {
+    return friendStore().friends.map(normFriend).filter(Boolean);
+  }
+
+  function saveFriends(list) {
+    var out = (list || []).map(normFriend).filter(Boolean).slice(0, COMPARE_MAX_FRIENDS);
+    try {
+      localStorage.setItem(FRIENDS_KEY, JSON.stringify({ version: 1, friends: out }));
+    } catch (e) {
+      return false;
+    }
+    return true;
+  }
+
+  // 받은 코드·링크를 친구로 저장 (같은 이름이면 새 카드로 바꾼다)
+  function saveFriend(text) {
+    var dec = compareDecode(text);
+    if (!dec.ok) return dec;
+    var list = friends();
+    var payload = dec.payload;
+    var code = dec.code || compareEncode(payload);
+    var idx = -1;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].name === payload.name) { idx = i; break; }
+    }
+    var entry = { name: payload.name, code: code, payload: payload, savedAt: new Date().toISOString() };
+    if (idx >= 0) list[idx] = entry;
+    else list.push(entry);
+    if (!saveFriends(list)) return { ok: false, message: '이 기기에 비교 카드를 저장하지 못했어요.' };
+    return { ok: true, payload: payload, name: payload.name, updated: idx >= 0, friends: friends() };
+  }
+
+  function removeFriend(name) {
+    var target = compareName(name);
+    var list = friends().filter(function (f) { return f.name !== target; });
+    saveFriends(list);
+    return friends();
+  }
+
+  // 친구가 읽은 책을 내 책장에 담기 (같은 책은 한 번만)
+  function addToShelf(book) {
+    var it = compareBook(book);
+    if (!it) return { ok: false, message: '담을 책 정보가 없어요.' };
+    var key = titleKey(it.title);
+    var dup = state.shelf.some(function (s) { return titleKey(s.title) === key; });
+    if (dup) return { ok: true, added: false, message: '이미 내 책장에 있는 책이에요' };
+    state.shelf.push(normShelf({
+      lang: it.kind, level: it.level, category: '기타', title: it.title,
+      author: it.author, pages: it.pages, isbn: it.isbn
+    }));
+    save();
+    return { ok: true, added: true, message: '내 책장에 담았어요' };
   }
 
   /* ── 데모 데이터 (가상의 제목, 실제 기록 아님) ── */
@@ -1829,7 +2500,11 @@
     RATES: RATES,
     WD: WD,
     get state() { return state; },
-    load: load, save: save, resetAll: resetAll,
+    load: load, save: save, resetAll: resetAll, setState: setState,
+    PROFILES_KEY: PROFILES_KEY, MAX_PROFILES: MAX_PROFILES, DEFAULT_PROFILE_NAME: DEFAULT_PROFILE_NAME,
+    normProfileName: normProfileName, profiles: profiles, activeProfile: activeProfile,
+    switchProfile: switchProfile, addProfile: addProfile, renameProfile: renameProfile,
+    deleteProfile: deleteProfile,
     uid: uid, esc: esc, num: num, clamp: clamp, sum: sum, groupBy: groupBy, parseMinutes: parseMinutes,
     todayStr: todayStr, shiftDays: shiftDays, dateObj: dateObj, toDateStr: toDateStr,
     isValidIso: isValidIso, weekdayName: weekdayName, monthKey: monthKey, monthLabel: monthLabel,
@@ -1861,7 +2536,8 @@
     booksOn: booksOn, listeningOn: listeningOn, studyOn: studyOn,
     normBook: normBook, normListening: normListening, normStudy: normStudy, normShelf: normShelf,
     normCatalog: normCatalog, normLevel: normLevel,
-    buildCSV: buildCSV, buildJSON: buildJSON, importCSV: importCSV, importJSON: importJSON,
+    buildCSV: buildCSV, buildJSON: buildJSON, buildFullJSON: buildFullJSON,
+    importCSV: importCSV, importJSON: importJSON,
     counts: counts, fillDemo: fillDemo, parseCSVText: parseCSVText,
     setSaveHook: setSaveHook,
     SYNC_KEY: SYNC_KEY,
@@ -1872,6 +2548,14 @@
     isSyncReady: isSyncReady, buildPullUrl: buildPullUrl, buildPushBody: buildPushBody,
     buildSyncPayload: buildSyncPayload, parseSyncResponse: parseSyncResponse,
     syncDecision: syncDecision, applySyncPayload: applySyncPayload, syncSource: syncSource,
-    dataCounts: dataCounts, hasRecords: hasRecords
+    dataCounts: dataCounts, hasRecords: hasRecords,
+    FRIENDS_KEY: FRIENDS_KEY, COMPARE_PREFIX: COMPARE_PREFIX, COMPARE_SHARE_BASE: COMPARE_SHARE_BASE,
+    COMPARE_MAX_BOOKS: COMPARE_MAX_BOOKS, COMPARE_BOOK_FIELDS: COMPARE_BOOK_FIELDS,
+    buildComparePayload: buildComparePayload, normalizeComparePayload: normalizeComparePayload,
+    compareBook: compareBook, compareEncode: compareEncode, compareDecode: compareDecode,
+    compareUrl: compareUrl, compareFromUrl: compareFromUrl,
+    friends: friends, saveFriend: saveFriend, removeFriend: removeFriend, saveFriends: saveFriends,
+    addToShelf: addToShelf,
+    b64urlOf: b64urlOf, bytesOfB64url: bytesOfB64url, utf8Bytes: utf8Bytes, bytesUtf8: bytesUtf8
   };
 })(window);
