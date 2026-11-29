@@ -651,11 +651,14 @@
     if (dow === 6) cls.push('sat');
 
     var label = iso + (has ? ', 기록 ' + R.fmtMin(s.total) : ', 기록 없음');
+    var compact = s.total >= 60
+      ? Math.floor(s.total / 60) + ':' + (s.total % 60 < 10 ? '0' : '') + (s.total % 60)
+      : String(s.total);
 
-    return '<button type="button" class="' + cls.join(' ') + '" data-act="sel-day" data-date="' + iso + '" aria-label="' + label + '">' +
+    return '<button type="button" class="' + cls.join(' ') + '" data-act="sel-day" data-date="' + iso + '" aria-label="' + label + '" title="' + label + '">' +
       '<span class="dnum">' + dt.getDate() + '</span>' +
       '<span class="dots">' + colors.map(function (c) { return '<i class="dot" style="background:' + c + '"></i>'; }).join('') + '</span>' +
-      (s.total > 0 && !other ? '<span class="mins">' + R.fmtMinShort(s.total) + '</span>' : '') +
+      (s.total > 0 && !other ? '<span class="mins">' + compact + '</span>' : '') +
     '</button>';
   }
 

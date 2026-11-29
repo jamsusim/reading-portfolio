@@ -105,6 +105,17 @@
     return isFinite(n) ? n : 0;
   }
 
+  // '1시간 30분', '90분', '1.5시간' 같은 표기를 분으로
+  function parseMinutes(v) {
+    var s = String(v == null ? '' : v);
+    if (/시간/.test(s)) {
+      var h = Number((s.match(/(\d+(?:\.\d+)?)\s*시간/) || [0, 0])[1]) || 0;
+      var m = Number((s.match(/(\d+)\s*분/) || [0, 0])[1]) || 0;
+      return Math.round(h * 60 + m);
+    }
+    return Math.round(num(s));
+  }
+
   function esc(s) {
     return String(s == null ? '' : s)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -453,10 +464,25 @@
   function mapHeaders(headerRow) {
     var map = {};
     headerRow.forEach(function (h, idx) {
-      var key = HEADER_LOOKUP[normHeader(h)];
-      if (key && map[key] == null) map[key] = idx;
+      headerKeys(h).forEach(function (key) {
+        if (map[key] == null) map[key] = idx;
+      });
     });
     return map;
+  }
+
+  // '단계/레벨', '쪽수/시간(분)' 처럼 한 칸에 두 이름이 붙은 머리글도 알아본다
+  function headerKeys(h) {
+    var raw = String(h || '');
+    var keys = [];
+    if (/쪽수/.test(raw) && /시간/.test(raw)) keys.push('pagesOrMinutes');
+    var whole = HEADER_LOOKUP[normHeader(raw)];
+    if (whole) keys.push(whole);
+    raw.split(/[\/·,\|()\[\]]/).forEach(function (part) {
+      var k = HEADER_LOOKUP[normHeader(part)];
+      if (k && keys.indexOf(k) < 0) keys.push(k);
+    });
+    return keys;
   }
 
   function pick(row, map, key) {
@@ -562,8 +588,8 @@
       var kindRaw = haveKind ? pick(r, map, 'kind') : '';
       var langRaw = pick(r, map, 'lang');
       var title = pick(r, map, 'title');
-      var pages = Math.round(num(pick(r, map, 'pages')));
-      var minutes = Math.round(num(pick(r, map, 'minutes')));
+      var pages = Math.round(num(pick(r, map, 'pages') || pick(r, map, 'pagesOrMinutes')));
+      var minutes = parseMinutes(pick(r, map, 'minutes') || pick(r, map, 'pagesOrMinutes'));
       var memo = pick(r, map, 'memo');
       var levelRaw = pick(r, map, 'level');
       var catRaw = pick(r, map, 'category');
@@ -579,7 +605,8 @@
         else if (/책|독서|도서/.test(kindRaw)) kind = 'book';
       }
       if (!kind) {
-        if (title && (pages > 0 || /한글|영어|원서/.test(langRaw) || levelRaw)) kind = 'book';
+        if (/듣기/.test(langRaw + ' ' + typeRaw)) kind = 'listening';
+        else if (title && (pages > 0 || /한글|영어|원서/.test(langRaw) || levelRaw)) kind = 'book';
         else if (title && minutes > 0) kind = 'listening';
         else if (!title && (minutes > 0 || memo)) kind = 'study';
         else if (title) kind = 'book';
@@ -753,7 +780,7 @@
     WD: WD,
     get state() { return state; },
     load: load, save: save, resetAll: resetAll,
-    uid: uid, esc: esc, num: num, clamp: clamp, sum: sum, groupBy: groupBy,
+    uid: uid, esc: esc, num: num, clamp: clamp, sum: sum, groupBy: groupBy, parseMinutes: parseMinutes,
     todayStr: todayStr, shiftDays: shiftDays, dateObj: dateObj, toDateStr: toDateStr,
     isValidIso: isValidIso, weekdayName: weekdayName, monthKey: monthKey, monthLabel: monthLabel,
     fmtDate: fmtDate, fmtDateShort: fmtDateShort, fmtMin: fmtMin, fmtMinShort: fmtMinShort,
