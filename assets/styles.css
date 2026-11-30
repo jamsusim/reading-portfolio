@@ -741,10 +741,8 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
   padding: 16px 2px 0; font-size: 10px; font-weight: 700; color: var(--muted);
   text-align: right; font-variant-numeric: tabular-nums; flex: 0 0 auto;
 }
-.pv-scroll { flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
-.pv-scroll::-webkit-scrollbar { height: 5px; }
-.pv-scroll::-webkit-scrollbar-thumb { background: #D9CFC4; border-radius: 3px; }
-.pv-scroll::-webkit-scrollbar-track { background: transparent; }
+.pv-scroll { flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.pv-scroll::-webkit-scrollbar { display: none; }
 .pv-cols { display: flex; gap: 8px; align-items: flex-end; min-width: 100%; }
 .pv-col { flex: 1 1 54px; min-width: 54px; display: flex; flex-direction: column; align-items: center; }
 .pv-top {
