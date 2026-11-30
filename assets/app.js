@@ -6,7 +6,7 @@
   var $ = function (sel, root) { return (root || document).querySelector(sel); };
   var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
 
-  var TABS = ['books', 'listening', 'study', 'shelf', 'compare', 'settings'];
+  var TABS = ['books', 'listening', 'study', 'stats', 'shelf', 'compare', 'settings'];
 
   var ui = {
     tab: 'books',
@@ -18,6 +18,18 @@
     weekStart: R.weekStart(R.todayStr()),
     monthCursor: R.monthKey(R.todayStr()),
     yearCursor: R.academicYearOf(R.todayStr()),
+    statsPeriod: 'month',
+    statsMonth: R.monthKey(R.todayStr()),
+    statsWeek: R.weekStart(R.todayStr()),
+    statsYear: R.academicYearOf(R.todayStr()),
+    statsTotalMode: false,          // false: 일 평균, true: 월 누적
+    statsEnHidden: {},              // 꺼 둔 영어 세부 영역
+    statsAllHidden: { calc: 1, arts: 1, hanja: 1 },
+    statsBookLang: 'ko',
+    statsBookMetric: 'pages',
+    statsMonthPick: '',
+    levelView: 'quarter',           // 분기별 · 연도별
+    levelMetric: 'pages',           // 쪽수 · 권수
     shelfLang: 'ko',
     compare: { name: '', code: '', url: '', incoming: null, incomingCode: '' }
   };
@@ -235,6 +247,7 @@
     if (ui.tab === 'books') html = viewBooks();
     else if (ui.tab === 'listening') html = viewListening();
     else if (ui.tab === 'study') html = viewStudy();
+    else if (ui.tab === 'stats') html = viewStats();
     else if (ui.tab === 'shelf') html = viewShelf();
     else if (ui.tab === 'compare') html = viewCompare();
     else html = viewSettings();
@@ -1795,6 +1808,18 @@
             : studyDayView());
   }
 
+  function catLegendHtml() {
+    return '<div class="legend">' +
+      '<span><i style="background:#D9704F"></i>한글책</span>' +
+      '<span><i style="background:#4E8C6E"></i>영어·듣기</span>' +
+      '<span><i style="background:#5A7FA8"></i>수학</span>' +
+      '<span><i style="background:#B9863F"></i>교과</span>' +
+      '<span><i style="background:#8E6FA8"></i>연산</span>' +
+      '<span><i style="background:#8A6A4F"></i>한자</span>' +
+      '<span><i style="background:#A79B8F"></i>메모</span>' +
+    '</div>';
+  }
+
   function studyDayView() {
     var ym = R.monthKey(ui.studyDate);
     var day = R.daySummary(ui.studyDate);
@@ -1802,15 +1827,7 @@
     return '<div class="card">' +
         monthNavHtml(ym, 'cal') +
         calendarHtml(ym, ui.studyDate) +
-        '<div class="legend">' +
-          '<span><i style="background:#D9704F"></i>한글책</span>' +
-          '<span><i style="background:#4E8C6E"></i>영어·듣기</span>' +
-          '<span><i style="background:#5A7FA8"></i>수학</span>' +
-          '<span><i style="background:#B9863F"></i>교과</span>' +
-          '<span><i style="background:#8E6FA8"></i>연산</span>' +
-          '<span><i style="background:#8A6A4F"></i>한자</span>' +
-          '<span><i style="background:#A79B8F"></i>메모</span>' +
-        '</div>' +
+        catLegendHtml() +
       '</div>' +
 
       '<div class="card">' +
@@ -1827,8 +1844,8 @@
         englishBlockHtml(day.englishCats, { listen: day.listenTotal }) +
 
         (day.books.length ? '<div class="log-group"><h4>📚 읽은 책</h4><div class="log-list">' + day.books.map(function (b) {
-          return '<div class="log-row"><div style="min-width:0"><div class="t">' + R.esc(b.title) + '</div>' +
-            '<div class="m">' + R.LANGS[b.lang] + (b.level ? ' · ' + b.level : '') + (b.pages ? ' · ' + b.pages + '쪽' : '') + (b.category ? ' · ' + b.category : '') + '</div></div>' +
+          return '<div class="log-row"><div style="min-width:0"><div class="t"><button type="button" class="link-title" data-act="edit-book" data-id="' + b.id + '">' + R.esc(b.title) + '</button></div>' +
+            '<div class="m">' + R.LANGS[b.lang] + (b.level ? ' · ' + R.esc(b.level) : '') + (b.pages ? ' · ' + b.pages + '쪽' : '') + (b.category ? ' · ' + R.esc(b.category) : '') + '</div></div>' +
             '<span class="r">' + (b.status === 'done' ? '완료' : '읽는중') + '</span></div>';
         }).join('') + '</div></div>' : '') +
 
@@ -1862,7 +1879,10 @@
 
     return '<div class="card">' +
         monthNavHtml(ym, 'month') +
-        '<div class="sum-grid">' +
+        calendarHtml(ym, '') +
+        catLegendHtml() +
+        '<div class="tiny muted" style="margin-top:6px">날짜를 누르면 그날 기록으로 넘어가요. 숫자는 그날 기록한 시간이에요.</div>' +
+        '<div class="sum-grid" style="margin-top:12px">' +
           '<div class="sum-box"><div class="k">총 기록 시간</div><div class="v">' + R.fmtMinShort(m.totalAll) + '</div></div>' +
           '<div class="sum-box"><div class="k">기록한 날</div><div class="v">' + m.daysPracticed + '<small>일</small></div></div>' +
           '<div class="sum-box"><div class="k">하루 평균</div><div class="v">' + R.fmtMinShort(m.avgPerDay) + '</div></div>' +
@@ -2025,6 +2045,377 @@
       '</div>' +
 
       levelCardHtml(s.levels, '학년도 단계별 독서', '완료한 책 기준');
+  }
+
+  /* ══ 📊 통계 ═══════════════════════════ */
+
+  // 월별 누적 그래프에 쓰는 영역 목록 (체크박스로 켜고 끔)
+  var STATS_EN_SERIES = [
+    { key: 'passive', label: '흘듣', color: '#86B39A' },
+    { key: 'focus', label: '집듣', color: '#2F6A52' },
+    { key: 'enbook', label: '영어책', color: '#4E8C6E' },
+    { key: 'reading', label: '리딩', color: '#4F8A8B' },
+    { key: 'voca', label: '보카', color: '#6E6FA8' },
+    { key: 'legacy', label: '영어(예전)', color: '#A79B8F' }
+  ];
+  var STATS_ALL_SERIES = [
+    { key: 'english', label: '영어 합계', color: '#5E8C74', sum: true },
+    { key: 'kobook', label: '한글책', color: '#D9704F' },
+    { key: 'subject', label: '교과', color: '#B9863F' },
+    { key: 'math', label: '수학', color: '#5A7FA8' },
+    { key: 'calc', label: '연산', color: '#8E6FA8' },
+    { key: 'arts', label: '음미체', color: '#C97B9A' },
+    { key: 'hanja', label: '한자', color: '#8A6A4F' }
+  ];
+
+  function segRadios(name, act, options, value) {
+    return '<div class="seg">' + options.map(function (o) {
+      return '<label><input type="radio" name="' + name + '" value="' + o[0] + '" data-act="' + act + '"' +
+        (String(value) === String(o[0]) ? ' checked' : '') + '><span>' + o[1] + '</span></label>';
+    }).join('') + '</div>';
+  }
+
+  // 분 단위를 그래프 눈금(시간)으로
+  function hoursTick(min) {
+    var h = Math.max(0, Number(min) || 0) / 60;
+    if (h >= 10) return String(Math.round(h));
+    return h.toFixed(1);
+  }
+
+  function monthRange(ym) {
+    var y = Number(String(ym).slice(0, 4));
+    var m = Number(String(ym).slice(5, 7));
+    var last = new Date(y, m, 0).getDate();
+    return { from: ym + '-01', to: ym + '-' + (last < 10 ? '0' : '') + last };
+  }
+
+  function statsYearNavHtml() {
+    var y = ui.statsYear;
+    var nowY = R.academicYearOf(R.todayStr());
+    return '<div class="month-nav">' +
+      '<button class="icon-btn" data-act="stats-year-prev" aria-label="이전 학년도">‹</button>' +
+      '<div class="label">' + y + '학년도<small>' + y + '.03 ~ ' + (y + 1) + '.02' +
+        (y === nowY ? ' · 지금' : '') + '</small></div>' +
+      '<button class="icon-btn" data-act="stats-year-next" aria-label="다음 학년도">›</button>' +
+    '</div>';
+  }
+
+  function viewStats() {
+    return '<div class="page-head"><div><h2>📊 통계</h2>' +
+        '<p>그래프와 표로 독서·학습 흐름을 봐요. 모두 이 기기에 쌓인 기록으로만 계산해요.</p></div></div>' +
+      statsPracticeCard() +
+      statsMonthlyCard() +
+      statsBookRecordCard() +
+      statsLevelCard();
+  }
+
+  /* ── 1. 한 날 vs 안 한 날 ── */
+
+  function statsPracticeCard() {
+    var p = ui.statsPeriod;
+    var range, nav;
+    if (p === 'week') {
+      var ws = R.weekStart(ui.statsWeek || R.todayStr());
+      var we = R.shiftDays(ws, 6);
+      range = { from: ws, to: we };
+      nav = '<div class="month-nav">' +
+        '<button class="icon-btn" data-act="stats-prev" aria-label="이전 주">‹</button>' +
+        '<div class="label">' + R.fmtDateShort(ws) + ' ~ ' + R.fmtDateShort(we) +
+          '<small>' + (ws === R.weekStart(R.todayStr()) ? '이번 주' : '') + '</small></div>' +
+        '<button class="icon-btn" data-act="stats-next" aria-label="다음 주">›</button></div>';
+    } else if (p === 'year') {
+      var rg = R.academicYearRange(ui.statsYear);
+      range = { from: rg.from, to: rg.to };
+      nav = statsYearNavHtml();
+    } else {
+      range = monthRange(ui.statsMonth);
+      nav = monthNavHtml(ui.statsMonth, 'stats-month');
+    }
+
+    var ch = R.practiceChart(range.from, range.to);
+    var best = ch.rows.slice().sort(function (a, b) { return b.pct - a.pct || b.days - a.days; })[0];
+
+    return '<div class="card">' +
+        '<div class="card-title"><h3>한 날 vs 안 한 날</h3><span class="hint">기간 중 그 영역을 한 날</span></div>' +
+        '<div class="seg-wrap" style="margin-bottom:10px">' +
+          segRadios('statsPeriod', 'stats-period', [['week', '주'], ['month', '월'], ['year', '학년도']], p) +
+        '</div>' +
+        nav +
+        '<div class="mini-stats" style="margin-top:0">' +
+          '<div class="mini-stat"><div class="k">기간</div><div class="v">' + ch.totalDays + '<small>일</small></div></div>' +
+          '<div class="mini-stat"><div class="k">기록한 영역</div><div class="v">' + ch.rows.length + '<small>개</small></div></div>' +
+          '<div class="mini-stat"><div class="k">가장 꾸준한 영역</div><div class="v" style="font-size:14px">' +
+            (best ? R.esc(best.label) + ' ' + best.pct + '%' : '–') + '</div></div>' +
+        '</div>' +
+        pvChartHtml(ch) +
+        '<p class="tiny muted" style="margin-top:8px">분홍 막대는 그 영역을 한 날, 회색 막대는 안 한 날이에요. 막대 안의 숫자가 기간 중 진행한 날의 비율입니다. 책만 담아 둔 날도 읽은 날로 세요.</p>' +
+      '</div>';
+  }
+
+  function pvChartHtml(ch) {
+    if (!ch.rows.length) return emptyBox('🌱', '이 기간에는 아직 기록이 없어요.');
+    var axisTop = Math.max(ch.totalDays, 1);
+    var cols = ch.rows.map(function (r) {
+      var h = Math.round(r.days / axisTop * 100);
+      var rh = Math.round(r.rest / axisTop * 100);
+      var tip = r.label + ' · ' + r.days + '일 / ' + ch.totalDays + '일 · ' + r.pct + '%';
+      return '<div class="pv-col" title="' + R.esc(tip) + '">' +
+        '<div class="pv-top"><span class="v">' + r.days + '</span><span class="v g">' + r.rest + '</span></div>' +
+        '<div class="pv-bars">' +
+          '<span class="pv-bar done" style="height:' + Math.max(r.days ? 2 : 0, h) + '%">' +
+            '<b class="' + (h >= 18 ? 'in' : 'out') + '">' + r.pct + '%</b></span>' +
+          '<span class="pv-bar rest" style="height:' + Math.max(r.rest ? 2 : 0, rh) + '%"></span>' +
+        '</div>' +
+        '<div class="pv-k"><i style="background:' + r.color + '"></i>' + r.label + '</div>' +
+      '</div>';
+    }).join('');
+    return '<div class="pv-wrap">' +
+      '<div class="pv-axis"><span>' + axisTop + '</span><span>' + Math.round(axisTop / 2) + '</span><span>0</span></div>' +
+      '<div class="pv-scroll"><div class="pv-cols">' + cols + '</div></div>' +
+      '</div>' +
+      '<div class="pv-legend"><span><i class="done"></i>진행일수</span><span><i class="rest"></i>안 한 날</span></div>';
+  }
+
+  /* ── 2. 월별 학습시간 (체크박스 누적 막대) ── */
+
+  function seriesVal(m, s) {
+    return s.sum ? m.english : (m.values[s.key] || 0);
+  }
+
+  function seriesToggles(series, hidden, group) {
+    return '<div class="srs-wrap">' + series.map(function (s) {
+      return '<label class="srs"><input type="checkbox" data-act="stats-series" data-group="' + group +
+        '" data-key="' + s.key + '"' + (hidden[s.key] ? '' : ' checked') +
+        '><i style="background:' + s.color + '"></i>' + s.label + '</label>';
+    }).join('') + '</div>';
+  }
+
+  function stackChartHtml(data, series, hidden) {
+    var shown = series.filter(function (s) { return !hidden[s.key]; });
+    var totalMode = !!ui.statsTotalMode;
+    var vals = data.months.map(function (m) {
+      var each = {};
+      var total = 0;
+      shown.forEach(function (s) {
+        var v = seriesVal(m, s);
+        if (!totalMode) v = m.elapsedDays ? v / m.elapsedDays : 0;
+        each[s.key] = v;
+        total += v;
+      });
+      return { m: m, each: each, sum: total };
+    });
+    var max = Math.max.apply(null, vals.map(function (x) { return x.sum; }).concat([0]));
+    var axisTop = max > 0 ? max : 0.1;
+    var cols = vals.map(function (x) {
+      var segs = shown.map(function (s) {
+        var v = x.each[s.key];
+        if (!(v > 0)) return '';
+        return '<i style="height:' + (v / axisTop * 100) + '%;background:' + s.color + '"></i>';
+      }).join('');
+      var tip = x.m.label + ' · ' + R.fmtMin(x.m.total) +
+        (totalMode ? '' : ' · 하루 ' + R.fmtMin(Math.round(x.sum)));
+      return '<div class="sc" title="' + R.esc(tip) + '">' +
+        '<div class="sc-val">' + (x.sum > 0 ? hoursTick(x.sum * 60) : '') + '</div>' +
+        '<div class="sc-bar">' + segs + '</div>' +
+        '<div class="sc-k">' + x.m.label + '</div>' +
+      '</div>';
+    }).join('');
+    return '<div class="pv-wrap">' +
+      '<div class="pv-axis sc-axis"><span>' + hoursTick(axisTop * 60) + '</span><span>' + hoursTick(axisTop * 30) + '</span><span>0</span></div>' +
+      '<div class="pv-scroll"><div class="sc-grid">' + cols + '</div></div>' +
+      '</div>';
+  }
+
+  function statsMonthlyCard() {
+    var data = R.studyMonthly(ui.statsYear);
+    return '<div class="card">' +
+        '<div class="card-title"><h3>월별 학습시간</h3><span class="hint">3월 ~ 다음 해 2월</span></div>' +
+        statsYearNavHtml() +
+        '<div class="seg-wrap" style="margin-bottom:10px">' +
+          segRadios('statsTimeMode', 'stats-time-mode', [['avg', '일 평균'], ['total', '월 누적']], ui.statsTotalMode ? 'total' : 'avg') +
+        '</div>' +
+        '<div class="mini-stats" style="margin-top:0">' +
+          '<div class="mini-stat"><div class="k">학년도 합계</div><div class="v">' + R.fmtMinShort(data.totalMinutes) + '</div></div>' +
+          '<div class="mini-stat"><div class="k">지난 날 하루 평균</div><div class="v">' + R.fmtMinShort(data.avgPerDay) + '</div></div>' +
+          '<div class="mini-stat"><div class="k">지난 날</div><div class="v">' + data.elapsedDays + '<small>일</small></div></div>' +
+        '</div>' +
+        '<h4 class="sc-title">영어 세부 영역 <span class="tiny muted">(시간)</span></h4>' +
+        seriesToggles(STATS_EN_SERIES, ui.statsEnHidden, 'en') +
+        stackChartHtml(data, STATS_EN_SERIES, ui.statsEnHidden) +
+        '<h4 class="sc-title">전체 영역 <span class="tiny muted">(시간)</span></h4>' +
+        seriesToggles(STATS_ALL_SERIES, ui.statsAllHidden, 'all') +
+        stackChartHtml(data, STATS_ALL_SERIES, ui.statsAllHidden) +
+        '<p class="tiny muted" style="margin-top:10px">일 평균은 그 달 이미 지난 날 수로 나눈 값이에요. 동그라미를 눌러 보고 싶은 영역만 켜 두세요.</p>' +
+      '</div>';
+  }
+
+  /* ── 3. 책벌레 My 기록 ── */
+
+  function miniBookRow(b) {
+    return '<div class="log-row"><div style="min-width:0">' +
+      '<div class="t"><button type="button" class="link-title" data-act="edit-book" data-id="' + b.id + '">' + R.esc(b.title) + '</button></div>' +
+      '<div class="m">' + R.fmtDate(b.date) + (b.level ? ' · ' + R.esc(b.level) : '') +
+        (b.pages ? ' · ' + b.pages + '쪽' : '') + '</div>' +
+      '</div><span class="r">' + (b.rating ? starsHtml(b.rating) : '') + '</span></div>';
+  }
+
+  function statsBookRecordCard() {
+    var bs = R.monthlyBookStats(ui.statsYear);
+    var lang = ui.statsBookLang === 'en' ? 'en' : 'ko';
+    var langName = lang === 'en' ? '영어책' : '한글책';
+    var metric = ui.statsBookMetric === 'books' ? 'books' : 'pages';
+    var unit = metric === 'books' ? '권' : '쪽';
+    var vals = bs.months.map(function (m) { return m[lang][metric]; });
+    var max = Math.max.apply(null, vals.concat([1]));
+
+    var bars = bs.months.map(function (m, i) {
+      var v = vals[i];
+      var h = v ? Math.max(4, Math.round(v / max * 100)) : 0;
+      var on = ui.statsMonthPick === m.ym;
+      return '<button type="button" class="bk-col' + (on ? ' on' : '') + (v ? '' : ' zero') + '"' +
+        ' data-act="stats-book-month" data-ym="' + m.ym + '" aria-pressed="' + (on ? 'true' : 'false') + '"' +
+        ' title="' + m.label + ' · ' + (v ? v.toLocaleString() + unit : '기록 없음') + '">' +
+        '<span class="bk-val">' + (v ? v.toLocaleString() : '') + '</span>' +
+        '<span class="bk-bar"><i style="height:' + h + '%"></i></span>' +
+        '<span class="bk-k">' + m.label + '</span>' +
+      '</button>';
+    }).join('');
+
+    var todayYm = R.monthKey(R.todayStr());
+    var curIdx = -1;
+    for (var i = bs.months.length - 1; i >= 0; i--) {
+      if (bs.months[i].ym <= todayYm) { curIdx = i; break; }
+    }
+    var trendVal = '–';
+    if (curIdx > 0) {
+      var cur = vals[curIdx], prev = vals[curIdx - 1];
+      trendVal = prev ? ((cur - prev >= 0 ? '+' : '') + Math.round((cur - prev) / prev * 100) + '%') : '새 기록';
+    }
+    var trendKey = curIdx > 0 ? bs.months[curIdx - 1].label + ' → ' + bs.months[curIdx].label : '지난달 대비';
+
+    var pickHtml = '';
+    if (ui.statsMonthPick) {
+      var list = R.booksInMonth(ui.statsMonthPick, lang);
+      pickHtml = '<div class="log-group">' +
+        '<h4>' + R.monthLabel(ui.statsMonthPick) + ' · ' + langName + ' ' + list.length + '권</h4>' +
+        (list.length ? '<div class="log-list">' + list.map(miniBookRow).join('') + '</div>' +
+          '<div class="tiny muted" style="margin-top:6px">제목을 누르면 그 책 기록을 고칠 수 있어요.</div>'
+          : emptyBox('📭', '이 달에는 담긴 책이 없어요.')) +
+        '<button class="link-btn" data-act="stats-book-close">목록 닫기</button>' +
+      '</div>';
+    }
+
+    return '<div class="card">' +
+        '<div class="card-title"><h3>📚 책벌레 My 기록</h3><span class="hint">완료한 책 · 학년도</span></div>' +
+        statsYearNavHtml() +
+        '<div class="seg-wrap" style="margin-bottom:10px">' +
+          segRadios('statsBookLang', 'stats-book-lang', [['ko', '한글책'], ['en', '영어책']], lang) +
+          segRadios('statsBookMetric', 'stats-book-metric', [['pages', '쪽수 보기'], ['books', '권수 보기']], metric) +
+        '</div>' +
+        '<div class="mini-stats" style="margin-top:0">' +
+          '<div class="mini-stat"><div class="k">학년도 ' + langName + ' 합계</div><div class="v">' +
+            (metric === 'books' ? bs.total[lang].books + '권' : bs.total[lang].pages.toLocaleString() + '쪽') + '</div></div>' +
+          '<div class="mini-stat"><div class="k">' + trendKey + '</div><div class="v">' + trendVal + '</div></div>' +
+          '<div class="mini-stat"><div class="k">한글+영어 책</div><div class="v">' +
+            (bs.total.ko.books + bs.total.en.books) + '<small>권</small></div></div>' +
+        '</div>' +
+        '<div class="bk-chart">' + bars + '</div>' +
+        '<p class="tiny muted" style="margin-top:6px">달 막대를 누르면 그 달에 읽은 책 목록이 열려요. 숫자는 ' + unit + ' 기준.</p>' +
+        pickHtml +
+      '</div>';
+  }
+
+  /* ── 4. 읽은 책 단계별 분석표 ── */
+
+  function levelTableHtml(t, metric) {
+    var isBooks = metric === 'books';
+    var valOf = function (c) { return isBooks ? c.books : c.pages; };
+    var colTot = t.cols.map(function (c, i) { return valOf(t.totals.cells[i]); });
+    var grand = isBooks ? t.totals.books : t.totals.pages;
+    var head = '<thead><tr><th scope="col" class="lv-l">단계</th>' +
+      t.cols.map(function (c) { return '<th scope="col">' + R.esc(c.label) + '</th>'; }).join('') +
+      '<th scope="col" class="lv-total">합계</th></tr></thead>';
+    var cell = function (c, i) {
+      var v = valOf(c);
+      if (!v) return '<td class="z">·</td>';
+      var pct = colTot[i] ? Math.round(v / colTot[i] * 100) : 0;
+      return '<td class="n">' + v.toLocaleString() + '<small class="pcell">' + pct + '%</small></td>';
+    };
+    var rows = t.rows.map(function (r) {
+      var tot = valOf({ books: r.books, pages: r.pages });
+      return '<tr><th scope="row">' + R.esc(r.level) + '</th>' +
+        r.cells.map(cell).join('') +
+        '<td class="lv-total' + (tot ? ' n' : ' z') + '">' + (tot ? tot.toLocaleString() : '·') + '</td></tr>';
+    }).join('');
+    if (t.hasExtra) {
+      var et = valOf({ books: t.extra.books, pages: t.extra.pages });
+      rows += '<tr><th scope="row" class="lv-etc">미지정</th>' +
+        t.extra.cells.map(cell).join('') +
+        '<td class="lv-total' + (et ? ' n' : ' z') + '">' + (et ? et.toLocaleString() : '·') + '</td></tr>';
+    }
+    var totalRow = '<tr class="total"><th scope="row">총 ' + (isBooks ? '권수' : '쪽수') + '</th>' +
+      colTot.map(function (v) {
+        return '<td>' + (v ? v.toLocaleString() + '<small class="pcell">100%</small>' : '·') + '</td>';
+      }).join('') +
+      '<td class="lv-total">' + (grand ? grand.toLocaleString() : '·') + '</td></tr>';
+    return '<div class="table-scroll"><table class="matrix lv-table">' + head +
+      '<tbody>' + rows + totalRow + '</tbody></table></div>';
+  }
+
+  function ratioLineHtml(ko, en, metric) {
+    var isBooks = metric === 'books';
+    var kv = function (i) { return isBooks ? ko.totals.cells[i].books : ko.totals.cells[i].pages; };
+    var ev = function (i) { return isBooks ? en.totals.cells[i].books : en.totals.cells[i].pages; };
+    var items = ko.cols.map(function (c, i) {
+      return '<span>' + R.esc(c.label) + ' <b>' + R.bookRatio(kv(i), ev(i)) + '</b></span>';
+    }).join('');
+    var kt = isBooks ? ko.totals.books : ko.totals.pages;
+    var et = isBooks ? en.totals.books : en.totals.pages;
+    return '<div class="ratio-line"><span class="rh">한글책 : 영어책</span>' + items +
+      '<span class="rh-total">학년도 합계 <b>' + R.bookRatio(kt, et) + '</b></span></div>';
+  }
+
+  function statsLevelCard() {
+    var y = ui.statsYear;
+    var metric = ui.levelMetric === 'books' ? 'books' : 'pages';
+    var isYear = ui.levelView === 'year';
+    var ranges = [];
+    if (isYear) {
+      for (var i = y - 2; i <= y; i++) {
+        var rg = R.academicYearRange(i);
+        ranges.push({ key: 'y' + i, label: String(i), from: rg.from, to: rg.to });
+      }
+    } else {
+      ranges = R.academicQuarters(y);
+    }
+    var ko = R.levelTable('ko', ranges);
+    var en = R.levelTable('en', ranges);
+    var empty = !ko.totals.books && !en.totals.books;
+
+    return '<div class="card">' +
+        '<div class="card-title"><h3>읽은 책 단계별 분석</h3><span class="hint">완료한 책 · ' + (isYear ? '학년도별' : '분기별') + '</span></div>' +
+        (isYear ? statsYearNavHtml() : (function () {
+          var nowY = R.academicYearOf(R.todayStr());
+          return '<div class="month-nav">' +
+            '<button class="icon-btn" data-act="stats-year-prev" aria-label="이전 학년도">‹</button>' +
+            '<div class="label">' + y + '학년도<small>' + y + '.03 ~ ' + (y + 1) + '.02' +
+              (y === nowY ? ' · 지금' : '') + '</small></div>' +
+            '<button class="icon-btn" data-act="stats-year-next" aria-label="다음 학년도">›</button></div>';
+        })()) +
+        '<div class="seg-wrap" style="margin-bottom:10px">' +
+          segRadios('levelView', 'level-view', [['quarter', '분기별'], ['year', '연도별']], isYear ? 'year' : 'quarter') +
+          segRadios('levelMetric', 'level-metric', [['pages', '쪽수'], ['books', '권수']], metric) +
+        '</div>' +
+        (empty ? emptyBox('📊', '이 학년도에는 완료한 책이 아직 없어요.') :
+          '<div class="lv-caption"><span class="pill ko">한글책</span><span class="pill en">영어책</span>' +
+            '<span class="tiny muted">' + (metric === 'books' ? '권수' : '쪽수') + ' · 비중은 그 기간 합계 대비</span></div>' +
+          '<div class="lv-tables">' +
+            '<div>' + levelTableHtml(ko, metric) + '</div>' +
+            '<div>' + levelTableHtml(en, metric) + '</div>' +
+          '</div>' +
+          ratioLineHtml(ko, en, metric)) +
+        '<p class="tiny muted" style="margin-top:8px">단계는 책벌레에 담긴 표기 그대로예요(한글책 J0~J10, 영어책 JK1~JK10). 단계를 비워 두고 담은 책은 <b>미지정</b>으로 모아요.</p>' +
+      '</div>';
   }
 
   function compactMin(min) {
@@ -3147,6 +3538,57 @@
       ui.yearCursor = R.academicYearOf(R.todayStr());
       render(); return;
     }
+
+    /* ── 📊 통계 ── */
+    if (act === 'stats-period') {
+      var sp = btn.value;
+      ui.statsPeriod = (sp === 'week' || sp === 'year') ? sp : 'month';
+      render(); return;
+    }
+    if (act === 'stats-prev' || act === 'stats-next') {
+      var sdir = act === 'stats-prev' ? -1 : 1;
+      if (ui.statsPeriod === 'week') ui.statsWeek = R.shiftDays(R.weekStart(ui.statsWeek), sdir * 7);
+      else if (ui.statsPeriod === 'year') ui.statsYear = (ui.statsYear || R.academicYearOf(R.todayStr())) + sdir;
+      else ui.statsMonth = shiftMonth(ui.statsMonth, sdir);
+      render(); return;
+    }
+    if (act === 'stats-month-prev' || act === 'stats-month-next') {
+      ui.statsMonth = shiftMonth(ui.statsMonth, act === 'stats-month-prev' ? -1 : 1);
+      render(); return;
+    }
+    if (act === 'stats-year-prev' || act === 'stats-year-next') {
+      ui.statsYear = (ui.statsYear || R.academicYearOf(R.todayStr())) + (act === 'stats-year-prev' ? -1 : 1);
+      render(); return;
+    }
+    if (act === 'stats-time-mode') {
+      ui.statsTotalMode = btn.value === 'total';
+      render(); return;
+    }
+    if (act === 'stats-book-lang') {
+      ui.statsBookLang = btn.value === 'en' ? 'en' : 'ko';
+      render(); return;
+    }
+    if (act === 'stats-book-metric') {
+      ui.statsBookMetric = btn.value === 'books' ? 'books' : 'pages';
+      render(); return;
+    }
+    if (act === 'stats-book-month') {
+      var ymPick = btn.getAttribute('data-ym');
+      ui.statsMonthPick = ui.statsMonthPick === ymPick ? '' : ymPick;
+      render(); return;
+    }
+    if (act === 'stats-book-close') {
+      ui.statsMonthPick = '';
+      render(); return;
+    }
+    if (act === 'level-view') {
+      ui.levelView = btn.value === 'year' ? 'year' : 'quarter';
+      render(); return;
+    }
+    if (act === 'level-metric') {
+      ui.levelMetric = btn.value === 'books' ? 'books' : 'pages';
+      render(); return;
+    }
     if (act === 'batch-study') {
       openSheet('한 번에 학습 기록 입력', batchStudyHtml(ui.studyDate), 'study-batch', { bodyClass: 'batch-body' });
       return;
@@ -3569,6 +4011,15 @@
 
   function onChange(e) {
     var t = e.target;
+    if (t && t.getAttribute && t.getAttribute('data-act') === 'stats-series') {
+      var sgrp = t.getAttribute('data-group');
+      var skey = t.getAttribute('data-key');
+      var tgt = sgrp === 'all' ? ui.statsAllHidden : ui.statsEnHidden;
+      if (t.checked) delete tgt[skey];
+      else tgt[skey] = 1;
+      render();
+      return;
+    }
     if (t.id === 'bookSearch') {
       ui.bookFilter.q = t.value;
       refreshBookList();
@@ -3833,6 +4284,10 @@
       fromUrl: initCompareFromUrl
     },
     forms: { book: bookFormHtml, shelf: shelfFormHtml, listen: listenFormHtml, study: studyFormHtml, batch: batchStudyHtml },
+    stats: {
+      view: viewStats, practice: statsPracticeCard, monthly: statsMonthlyCard,
+      books: statsBookRecordCard, levels: statsLevelCard, table: levelTableHtml
+    },
     ac: { fill: fillFromCatalog, hide: hideBookSuggest, suggest: bookSuggestHtml },
     net: {
       state: function () { return netState; },

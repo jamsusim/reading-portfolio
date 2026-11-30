@@ -1323,6 +1323,254 @@
     return r;
   }
 
+  /* ── 통계 그래프 (한 날 vs 안 한 날 · 월별 누적 · 독서 기록 · 단계별 표) ── */
+
+  // 기간 안의 날 수 (양 끝 포함)
+  function daysBetween(from, to) {
+    if (!isValidIso(from) || !isValidIso(to) || String(to) < String(from)) return 0;
+    return Math.round((dateObj(to) - dateObj(from)) / 86400000) + 1;
+  }
+
+  // 아직 오지 않은 날은 기간에서 뺀다 (이번 달·이번 학년도 그래프가 앞날에 끌려가지 않게)
+  function periodUpToToday(from, to) {
+    var t = todayStr();
+    var f = isValidIso(from) ? from : t;
+    var e = isValidIso(to) ? String(to) : t;
+    if (e > t) e = t;
+    return { from: f, to: e, totalDays: daysBetween(f, e) };
+  }
+
+  // 영역별 '한 날 / 안 한 날' 그래프 줄 — 순서와 색은 앱 전체에서 같게 쓴다
+  var PRACTICE_ROWS = [
+    { key: 'passive', label: '흘려듣기', color: '#86B39A', cats: ['흘듣'], listen: 'passive' },
+    { key: 'focus', label: '집중듣기', color: '#2F6A52', cats: ['집듣'], listen: 'focus' },
+    { key: 'enbook', label: '영어책읽기', color: '#4E8C6E', cats: ['영어책'], bookLang: 'en' },
+    { key: 'kobook', label: '한글책읽기', color: '#D9704F', cats: ['한글책읽기'], bookLang: 'ko' },
+    { key: 'reading', label: '리딩', color: '#4F8A8B', cats: ['리딩'] },
+    { key: 'voca', label: '보카', color: '#6E6FA8', cats: ['보카'] },
+    { key: 'subject', label: '교과', color: '#B9863F', cats: ['교과'] },
+    { key: 'math', label: '수학', color: '#5A7FA8', cats: ['수학'] },
+    { key: 'calc', label: '연산', color: '#8E6FA8', cats: ['연산'] },
+    { key: 'arts', label: '음미체', color: '#C97B9A', cats: ['음미체'] },
+    { key: 'hanja', label: '한자', color: '#8A6A4F', cats: ['한자'] },
+    { key: 'legacy', label: '영어(예전)', color: '#A79B8F', cats: [LEGACY_ENGLISH] }
+  ];
+
+  // 기간 중 영역마다 며칠 했고 며칠 안 했는지 (책을 담아 둔 날도 읽은 날로 센다)
+  function practiceChart(from, to) {
+    var rg = periodUpToToday(from, to);
+    var total = rg.totalDays;
+    var days = {};
+    var mins = {};
+    PRACTICE_ROWS.forEach(function (r) { days[r.key] = {}; mins[r.key] = 0; });
+
+    function mark(key, iso, minutes) {
+      if (!days[key]) return;
+      if (minutes > 0) {
+        days[key][iso] = 1;
+        mins[key] += minutes;
+      }
+    }
+
+    var rowByCat = {};
+    PRACTICE_ROWS.forEach(function (r) {
+      (r.cats || []).forEach(function (c) { rowByCat[c] = r.key; });
+    });
+
+    state.study.forEach(function (s) {
+      if (!inRange(s.date, rg.from, rg.to)) return;
+      var key = rowByCat[s.category];
+      if (key) mark(key, s.date, Number(s.minutes) || 0);
+    });
+    state.listening.forEach(function (l) {
+      if (!inRange(l.date, rg.from, rg.to)) return;
+      var key = l.type === 'passive' ? 'passive' : 'focus';
+      mark(key, l.date, Number(l.minutes) || 0);
+    });
+    state.books.forEach(function (b) {
+      if (!isValidIso(b.date) || !inRange(b.date, rg.from, rg.to)) return;
+      PRACTICE_ROWS.forEach(function (r) {
+        if (r.bookLang && r.bookLang === b.lang && days[r.key]) days[r.key][b.date] = 1;
+      });
+    });
+
+    var rows = PRACTICE_ROWS.map(function (r) {
+      var done = Object.keys(days[r.key]).length;
+      return {
+        key: r.key, label: r.label, color: r.color,
+        days: done, rest: Math.max(0, total - done),
+        pct: total ? Math.round(done / total * 100) : 0,
+        minutes: mins[r.key]
+      };
+    }).filter(function (r) { return r.days > 0; });
+
+    return { from: rg.from, to: rg.to, totalDays: total, rows: rows };
+  }
+
+  // 학습 영역을 월별 그래프 키로
+  var CAT_KEY = {
+    '흘듣': 'passive', '집듣': 'focus', '영어책': 'enbook', '리딩': 'reading', '보카': 'voca',
+    '영어': 'legacy', '한글책읽기': 'kobook', '교과': 'subject', '수학': 'math',
+    '연산': 'calc', '음미체': 'arts', '한자': 'hanja'
+  };
+  var MONTH_KEYS = ['passive', 'focus', 'enbook', 'reading', 'voca', 'legacy', 'kobook', 'subject', 'math', 'calc', 'arts', 'hanja'];
+  var ENGLISH_KEYS = ['passive', 'focus', 'enbook', 'reading', 'voca', 'legacy'];
+  var OTHER_KEYS = ['kobook', 'subject', 'math', 'calc', 'arts', 'hanja'];
+
+  // 학년도 3월~2월, 달마다 영역별 분(minutes)
+  function studyMonthly(year) {
+    var rg = academicYearRange(year);
+    var months = [];
+    var byYm = {};
+    var t = todayStr();
+    var curYm = monthKey(t);
+    for (var i = 0; i < 12; i++) {
+      var d = new Date(rg.year, 2 + i, 1);
+      var ym = d.getFullYear() + '-' + pad(d.getMonth() + 1);
+      var values = {};
+      MONTH_KEYS.forEach(function (k) { values[k] = 0; });
+      var row = {
+        ym: ym, month: d.getMonth() + 1, label: (d.getMonth() + 1) + '월',
+        days: new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate(),
+        values: values
+      };
+      months.push(row);
+      byYm[ym] = row;
+    }
+    state.study.forEach(function (s) {
+      var row = byYm[monthKey(s.date)];
+      var key = CAT_KEY[s.category];
+      if (!row || !key) return;
+      row.values[key] += Number(s.minutes) || 0;
+    });
+    state.listening.forEach(function (l) {
+      var row = byYm[monthKey(l.date)];
+      if (!row) return;
+      row.values[l.type === 'passive' ? 'passive' : 'focus'] += Number(l.minutes) || 0;
+    });
+    months.forEach(function (m) {
+      m.english = sum(ENGLISH_KEYS, function (k) { return m.values[k]; });
+      m.other = sum(OTHER_KEYS, function (k) { return m.values[k]; });
+      m.total = m.english + m.other;
+      // 그 달에서 이미 지난 날 수 (앞날로 평균을 나누지 않는다)
+      m.elapsedDays = m.ym < curYm ? m.days : (m.ym === curYm ? Number(t.slice(8, 10)) : 0);
+    });
+    var totalMinutes = sum(months, function (m) { return m.total; });
+    var elapsed = sum(months, function (m) { return m.elapsedDays; });
+    return {
+      year: rg.year, from: rg.from, to: rg.to, months: months,
+      totalMinutes: totalMinutes,
+      elapsedDays: elapsed,
+      avgPerDay: elapsed ? Math.round(totalMinutes / elapsed) : 0
+    };
+  }
+
+  // 학년도 3월~2월, 달마다 완료한 책 권수·쪽수 (한글책·영어책)
+  function monthlyBookStats(year) {
+    var rg = academicYearRange(year);
+    var months = [];
+    var byYm = {};
+    for (var i = 0; i < 12; i++) {
+      var d = new Date(rg.year, 2 + i, 1);
+      var ym = d.getFullYear() + '-' + pad(d.getMonth() + 1);
+      var row = {
+        ym: ym, month: d.getMonth() + 1, label: (d.getMonth() + 1) + '월',
+        ko: { books: 0, pages: 0 }, en: { books: 0, pages: 0 }
+      };
+      months.push(row);
+      byYm[ym] = row;
+    }
+    state.books.forEach(function (b) {
+      if (b.status !== 'done') return;
+      var row = byYm[monthKey(b.date)];
+      if (!row) return;
+      var g = b.lang === 'en' ? row.en : row.ko;
+      g.books += 1;
+      g.pages += Math.max(0, Number(b.pages) || 0);
+    });
+    var total = { ko: { books: 0, pages: 0 }, en: { books: 0, pages: 0 } };
+    months.forEach(function (m) {
+      ['ko', 'en'].forEach(function (k) {
+        total[k].books += m[k].books;
+        total[k].pages += m[k].pages;
+      });
+    });
+    return { year: rg.year, from: rg.from, to: rg.to, months: months, total: total };
+  }
+
+  // 그 달에 완료한 책 목록
+  function booksInMonth(ym, lang) {
+    return state.books.filter(function (b) {
+      return b.status === 'done' && monthKey(b.date) === String(ym) && (!lang || b.lang === lang);
+    }).sort(byDateDesc);
+  }
+
+  // 학년도 분기 (3~5월 · 6~8월 · 9~11월 · 12~2월)
+  function academicQuarters(year) {
+    var y = Number(year) || academicYearOf(todayStr());
+    var lastFeb = new Date(y + 1, 2, 0).getDate();
+    return [
+      { key: 'q1', label: '3~5월', short: '3~5', from: y + '-03-01', to: y + '-05-31' },
+      { key: 'q2', label: '6~8월', short: '6~8', from: y + '-06-01', to: y + '-08-31' },
+      { key: 'q3', label: '9~11월', short: '9~11', from: y + '-09-01', to: y + '-11-30' },
+      { key: 'q4', label: '12~2월', short: '12~2', from: y + '-12-01', to: (y + 1) + '-02-' + pad(lastFeb) }
+    ];
+  }
+
+  // 단계별 분석표: 기간(열)마다 단계별 책 권수·쪽수, 빈 단계는 그대로 두어 흐름이 보이게
+  function levelTable(lang, ranges) {
+    var lg = lang === 'en' ? 'en' : 'ko';
+    var cols = (ranges || []).map(function (r) {
+      return { key: String((r && r.key) || ''), label: String((r && r.label) || ''), from: r && r.from, to: r && r.to };
+    });
+    function zero() { return { books: 0, pages: 0 }; }
+    var map = {};
+    var order = [];
+    LEVELS[lg].slice().reverse().forEach(function (lv) {
+      map[lv] = { level: lv, cells: cols.map(zero), books: 0, pages: 0 };
+      order.push(lv);
+    });
+    var extra = { level: '', cells: cols.map(zero), books: 0, pages: 0 };
+    state.books.forEach(function (b) {
+      if (b.status !== 'done' || b.lang !== lg) return;
+      var idx = -1;
+      for (var i = 0; i < cols.length; i++) {
+        if (inRange(b.date, cols[i].from, cols[i].to)) { idx = i; break; }
+      }
+      if (idx < 0) return;
+      var row = (b.level && map[b.level]) ? map[b.level] : extra;
+      var pg = Math.max(0, Number(b.pages) || 0);
+      row.cells[idx].books += 1;
+      row.cells[idx].pages += pg;
+      row.books += 1;
+      row.pages += pg;
+    });
+    var totals = { level: '', cells: cols.map(zero), books: 0, pages: 0 };
+    order.map(function (lv) { return map[lv]; }).concat([extra]).forEach(function (r) {
+      r.cells.forEach(function (c, i) {
+        totals.cells[i].books += c.books;
+        totals.cells[i].pages += c.pages;
+      });
+      totals.books += r.books;
+      totals.pages += r.pages;
+    });
+    return {
+      lang: lg, cols: cols,
+      rows: order.map(function (lv) { return map[lv]; }),
+      extra: extra, hasExtra: extra.books > 0, totals: totals
+    };
+  }
+
+  // '한글책 : 영어책' 비율을 1 : X.X 꼴로
+  function bookRatio(ko, en) {
+    var a = Number(ko) || 0;
+    var b = Number(en) || 0;
+    if (!a && !b) return '–';
+    if (!a) return '0 : 1';
+    if (!b) return '1 : 0';
+    return '1 : ' + (Math.round(b / a * 10) / 10).toFixed(1);
+  }
+
   // 학습 기록을 여러 줄 한 번에 저장 (비어 있는 줄은 건너뜀)
   function addStudyBatch(date, rows) {
     var d = isValidIso(date) ? date : todayStr();
@@ -2510,6 +2758,11 @@
     isValidIso: isValidIso, weekdayName: weekdayName, monthKey: monthKey, monthLabel: monthLabel,
     fmtDate: fmtDate, fmtDateShort: fmtDateShort, fmtMin: fmtMin, fmtMinShort: fmtMinShort,
     bookStats: bookStats, daySummary: daySummary, monthSummary: monthSummary,
+    daysBetween: daysBetween, periodUpToToday: periodUpToToday,
+    PRACTICE_ROWS: PRACTICE_ROWS, practiceChart: practiceChart,
+    CAT_KEY: CAT_KEY, ENGLISH_KEYS: ENGLISH_KEYS, OTHER_KEYS: OTHER_KEYS,
+    studyMonthly: studyMonthly, monthlyBookStats: monthlyBookStats, booksInMonth: booksInMonth,
+    academicQuarters: academicQuarters, levelTable: levelTable, bookRatio: bookRatio,
     rangeSummary: rangeSummary, weekSummary: weekSummary, weekStart: weekStart,
     academicYearOf: academicYearOf, academicYearRange: academicYearRange,
     academicYearSummary: academicYearSummary, levelBreakdown: levelBreakdown,
