@@ -761,8 +761,9 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
 .pv-bar b.out { bottom: auto; top: -13px; color: #B8465F; }
 .pv-k {
   margin-top: 5px; font-size: 8.5px; font-weight: 700; color: var(--ink-soft); text-align: center;
-  white-space: nowrap; line-height: 1.25; width: 100%; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; line-height: 1.25; width: 100%;
 }
+.pv-k i { display: none; }
 .pv-k i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 3px; vertical-align: middle; }
 .pv-legend { display: flex; gap: 14px; margin-top: 8px; font-size: 11.5px; color: var(--muted); font-weight: 700; }
 .pv-legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; margin-right: 4px; vertical-align: middle; }
