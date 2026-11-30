@@ -2315,7 +2315,7 @@
           segRadios('statsBookMetric', 'stats-book-metric', [['pages', '쪽수 보기'], ['books', '권수 보기']], metric) +
         '</div>' +
         '<div class="mini-stats" style="margin-top:0">' +
-          '<div class="mini-stat"><div class="k">학년도 ' + langName + ' 합계</div><div class="v">' +
+          '<div class="mini-stat"><div class="k">학년도 합계</div><div class="v">' +
             (metric === 'books' ? bs.total[lang].books + '권' : bs.total[lang].pages.toLocaleString() + '쪽') + '</div></div>' +
           '<div class="mini-stat"><div class="k">' + trendKey + '</div><div class="v">' + trendVal + '</div></div>' +
           '<div class="mini-stat"><div class="k">한글+영어 책</div><div class="v">' +
