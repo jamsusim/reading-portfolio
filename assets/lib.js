@@ -12,9 +12,10 @@
 
   var LANGS = { ko: '한글책', en: '영어책' };
 
+  // 단계 표기는 잠수네식 — 한글책은 JK0~JK10, 영어책은 J1~J10
   var LEVELS = {
-    ko: ['J0', 'J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9', 'J10'],
-    en: ['JK1', 'JK2', 'JK3', 'JK4', 'JK5', 'JK6', 'JK7', 'JK8', 'JK9', 'JK10']
+    ko: ['JK0', 'JK1', 'JK2', 'JK3', 'JK4', 'JK5', 'JK6', 'JK7', 'JK8', 'JK9', 'JK10'],
+    en: ['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9', 'J10']
   };
 
   var CATEGORIES = ['창작', '사회', '과학', '수학', '인문/역사', '리더스북', '챕터북', '기타'];
@@ -278,18 +279,19 @@
     };
   }
 
+  // 예전 앱은 한글책을 J0~J10, 영어책을 JK1~JK10으로 저장했다. 잠수네식(JK=한글책, J=영어책)과
+  // 접두사가 반대라, 책 종류(lang)에 맞지 않는 접두사는 여기서 한 번만 바꾼다.
+  // 이미 제 접두사로 저장된 값은 그대로라 여러 번 불러도 같은 값이 나온다(멱등).
   function normLevel(v, lang) {
-    var list = LEVELS[lang === 'en' ? 'en' : 'ko'];
+    var lg = lang === 'en' ? 'en' : 'ko';
+    var list = LEVELS[lg];
     if (!v) return '';
     var s = String(v).toUpperCase().replace(/\s+/g, '');
     if (list.indexOf(s) >= 0) return s;
-    var m = s.match(/^(JK|J)?(\d{1,2})/);
+    var m = s.match(/^(JK|J)?0*(\d{1,2})/);
     if (m) {
-      var n = String(Number(m[2]));
-      var want = m[1] === 'JK' ? 'JK' + n : (m[1] === 'J' ? 'J' + n : null);
-      if (want && list.indexOf(want) >= 0) return want;
-      var fallback = (lang === 'en' ? 'JK' : 'J') + n;
-      if (list.indexOf(fallback) >= 0) return fallback;
+      var want = (lg === 'en' ? 'J' : 'JK') + Number(m[2]);
+      if (list.indexOf(want) >= 0) return want;
     }
     return '';
   }
@@ -1797,7 +1799,12 @@
     var s = String(v || '');
     if (/영어|원서|english|en\b/i.test(s)) return 'en';
     if (/한글|국어|korean/i.test(s)) return 'ko';
-    if (/^JK/i.test(String(level || ''))) return 'en';
+    if (/^ko$/i.test(s)) return 'ko';
+    if (/^en$/i.test(s)) return 'en';
+    // 잠수네식 단계 — JK는 한글책, J는 영어책
+    var lv = String(level || '').toUpperCase().replace(/\s+/g, '');
+    if (/^JK\d/.test(lv)) return 'ko';
+    if (/^J\d/.test(lv)) return 'en';
     return 'ko';
   }
 
@@ -1906,7 +1913,7 @@
       if (kind === 'book' && !title) { skipped++; continue; }
 
       if (kind === 'book') {
-        // 잠수네처럼 제목 앞에 [JK8] 단계가 붙어 있으면 단계 칸으로 옮긴다
+        // 잠수네처럼 제목 앞에 [JK8]·[J3] 단계가 붙어 있으면 단계 칸으로 옮긴다
         var titleLevel = String(title).match(/^\s*[\[\(（]\s*(JK?\s?\d{1,2})\s*[\]\)）]\s*(.+)$/i);
         if (titleLevel) {
           title = titleLevel[2].trim();
@@ -2044,7 +2051,7 @@
         merged++;
       } else {
         var c = normCatalog({
-          lang: e.lang === 'en' ? 'en' : parseLang(e.lang, e.level),
+          lang: (e.lang === 'en' || e.lang === 'ko') ? e.lang : parseLang(e.lang, e.level),
           title: title,
           series: e.series,
           author: e.author,
@@ -2669,16 +2676,16 @@
     var t = todayStr();
     var d = function (n) { return shiftDays(t, -n); };
     var demoBooks = [
-      { lang: 'ko', title: '구름을 먹은 고양이', series: '상상그림책', author: '글쓴이1', publisher: '햇살출판', pages: 32, level: 'J1', category: '창작', status: 'done', rating: 5, date: d(2), memo: '그림이 따뜻해서 두 번 읽음' },
-      { lang: 'ko', title: '우리 동네 지도 만들기', series: '', author: '글쓴이2', publisher: '파란숲', pages: 48, level: 'J3', category: '사회', status: 'done', rating: 4, date: d(5), memo: '' },
-      { lang: 'ko', title: '물방울의 여행', series: '과학이야기', author: '글쓴이3', publisher: '별빛책', pages: 40, level: 'J2', category: '과학', status: 'done', rating: 5, date: d(9), memo: '실험 해 보고 싶다고 함' },
-      { lang: 'ko', title: '숫자 도둑을 잡아라', series: '', author: '글쓴이4', publisher: '수수께끼책방', pages: 56, level: 'J4', category: '수학', status: 'reading', rating: 0, date: d(1), memo: '' },
-      { lang: 'ko', title: '옛날 사람들은 어떻게 살았을까', series: '역사 첫걸음', author: '글쓴이5', publisher: '햇살출판', pages: 72, level: 'J5', category: '인문/역사', status: 'done', rating: 4, date: d(12), memo: '' },
-      { lang: 'en', title: 'The Little Blue Bird', series: 'Ready Readers', author: 'A. Writer', publisher: 'Sunny Books', pages: 24, level: 'JK2', category: '리더스북', status: 'done', rating: 5, date: d(3), memo: '소리 내어 읽기 성공' },
-      { lang: 'en', title: 'A Trip to the Moon', series: '', author: 'B. Writer', publisher: 'Star Press', pages: 32, level: 'JK3', category: '과학', status: 'done', rating: 4, date: d(6), memo: '' },
-      { lang: 'en', title: 'The Secret Garden Door', series: 'Green Chapter', author: 'C. Writer', publisher: 'Leaf Books', pages: 64, level: 'JK5', category: '챕터북', status: 'done', rating: 5, date: d(8), memo: '다음 편도 있다고 함' },
-      { lang: 'en', title: 'Where Do Rainbows Go?', series: '', author: 'D. Writer', publisher: 'Sky Books', pages: 28, level: 'JK1', category: '창작', status: 'done', rating: 3, date: d(11), memo: '' },
-      { lang: 'en', title: 'My First Cook Book', series: '', author: 'E. Writer', publisher: 'Kitchen Kids', pages: 40, level: 'JK4', category: '기타', status: 'reading', rating: 0, date: d(4), memo: '' }
+      { lang: 'ko', title: '구름을 먹은 고양이', series: '상상그림책', author: '글쓴이1', publisher: '햇살출판', pages: 32, level: 'JK1', category: '창작', status: 'done', rating: 5, date: d(2), memo: '그림이 따뜻해서 두 번 읽음' },
+      { lang: 'ko', title: '우리 동네 지도 만들기', series: '', author: '글쓴이2', publisher: '파란숲', pages: 48, level: 'JK3', category: '사회', status: 'done', rating: 4, date: d(5), memo: '' },
+      { lang: 'ko', title: '물방울의 여행', series: '과학이야기', author: '글쓴이3', publisher: '별빛책', pages: 40, level: 'JK2', category: '과학', status: 'done', rating: 5, date: d(9), memo: '실험 해 보고 싶다고 함' },
+      { lang: 'ko', title: '숫자 도둑을 잡아라', series: '', author: '글쓴이4', publisher: '수수께끼책방', pages: 56, level: 'JK4', category: '수학', status: 'reading', rating: 0, date: d(1), memo: '' },
+      { lang: 'ko', title: '옛날 사람들은 어떻게 살았을까', series: '역사 첫걸음', author: '글쓴이5', publisher: '햇살출판', pages: 72, level: 'JK5', category: '인문/역사', status: 'done', rating: 4, date: d(12), memo: '' },
+      { lang: 'en', title: 'The Little Blue Bird', series: 'Ready Readers', author: 'A. Writer', publisher: 'Sunny Books', pages: 24, level: 'J2', category: '리더스북', status: 'done', rating: 5, date: d(3), memo: '소리 내어 읽기 성공' },
+      { lang: 'en', title: 'A Trip to the Moon', series: '', author: 'B. Writer', publisher: 'Star Press', pages: 32, level: 'J3', category: '과학', status: 'done', rating: 4, date: d(6), memo: '' },
+      { lang: 'en', title: 'The Secret Garden Door', series: 'Green Chapter', author: 'C. Writer', publisher: 'Leaf Books', pages: 64, level: 'J5', category: '챕터북', status: 'done', rating: 5, date: d(8), memo: '다음 편도 있다고 함' },
+      { lang: 'en', title: 'Where Do Rainbows Go?', series: '', author: 'D. Writer', publisher: 'Sky Books', pages: 28, level: 'J1', category: '창작', status: 'done', rating: 3, date: d(11), memo: '' },
+      { lang: 'en', title: 'My First Cook Book', series: '', author: 'E. Writer', publisher: 'Kitchen Kids', pages: 40, level: 'J4', category: '기타', status: 'reading', rating: 0, date: d(4), memo: '' }
     ].map(function (b) {
       return normBook(Object.assign({}, b, { id: uid('bk') }));
     });
@@ -2709,14 +2716,14 @@
     ].map(function (s) { return normStudy(Object.assign({}, s, { id: uid('st') })); });
 
     var demoShelf = [
-      { lang: 'ko', level: 'J1', category: '창작', title: '구름을 먹은 고양이', author: '글쓴이1', pages: 32 },
-      { lang: 'ko', level: 'J2', category: '과학', title: '물방울의 여행', author: '글쓴이3', pages: 40 },
-      { lang: 'ko', level: 'J3', category: '사회', title: '우리 동네 지도 만들기', author: '글쓴이2', pages: 48 },
-      { lang: 'ko', level: 'J4', category: '수학', title: '숫자 도둑을 잡아라', author: '글쓴이4', pages: 56 },
-      { lang: 'en', level: 'JK1', category: '창작', title: 'Where Do Rainbows Go?', author: 'D. Writer', pages: 28 },
-      { lang: 'en', level: 'JK2', category: '리더스북', title: 'The Little Blue Bird', author: 'A. Writer', pages: 24 },
-      { lang: 'en', level: 'JK3', category: '과학', title: 'A Trip to the Moon', author: 'B. Writer', pages: 32 },
-      { lang: 'en', level: 'JK5', category: '챕터북', title: 'The Secret Garden Door', author: 'C. Writer', pages: 64 }
+      { lang: 'ko', level: 'JK1', category: '창작', title: '구름을 먹은 고양이', author: '글쓴이1', pages: 32 },
+      { lang: 'ko', level: 'JK2', category: '과학', title: '물방울의 여행', author: '글쓴이3', pages: 40 },
+      { lang: 'ko', level: 'JK3', category: '사회', title: '우리 동네 지도 만들기', author: '글쓴이2', pages: 48 },
+      { lang: 'ko', level: 'JK4', category: '수학', title: '숫자 도둑을 잡아라', author: '글쓴이4', pages: 56 },
+      { lang: 'en', level: 'J1', category: '창작', title: 'Where Do Rainbows Go?', author: 'D. Writer', pages: 28 },
+      { lang: 'en', level: 'J2', category: '리더스북', title: 'The Little Blue Bird', author: 'A. Writer', pages: 24 },
+      { lang: 'en', level: 'J3', category: '과학', title: 'A Trip to the Moon', author: 'B. Writer', pages: 32 },
+      { lang: 'en', level: 'J5', category: '챕터북', title: 'The Secret Garden Door', author: 'C. Writer', pages: 64 }
     ].map(function (s) { return normShelf(Object.assign({}, s, { id: uid('sh') })); });
 
     state.books = state.books.concat(demoBooks);

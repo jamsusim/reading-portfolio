@@ -460,6 +460,7 @@ function cleanIsbn_(v) {
   return (s.indexOf('X') >= 0 && s.indexOf('X') !== 9) ? '' : s;
 }
 
+// 단계는 잠수네식 — 한글책 JK0~JK10, 영어책 J1~J10. 종류에 맞지 않는 접두사는 종류 쪽으로 맞춘다
 function cleanLevel_(v, kind) {
   var s = String(v == null ? '' : v).toUpperCase().replace(/\s+/g, '');
   if (!s) return '';
@@ -467,12 +468,9 @@ function cleanLevel_(v, kind) {
   if (!m) return '';
   var n = Number(m[2]);
   if (!isFinite(n) || n > 10) return '';
-  var prefix = m[1] || (kind === 'en' ? 'JK' : 'J');
-  if (prefix === 'JK' && n === 0) return '';
-  if (kind === 'en' && prefix === 'J') prefix = 'JK';
-  if (kind === 'ko' && prefix === 'JK') prefix = 'J';
-  if (kind === 'en' && n === 0) return '';
-  return prefix + n;
+  var k = (kind === 'en' || kind === 'ko') ? kind : (m[1] === 'J' ? 'en' : 'ko');
+  if (k === 'en') return n >= 1 ? 'J' + n : '';
+  return 'JK' + n;
 }
 
 function cleanCategory_(v) {

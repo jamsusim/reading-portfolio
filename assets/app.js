@@ -2416,7 +2416,7 @@
             '<div>' + levelTableHtml(en, metric) + '</div>' +
           '</div>' +
           ratioLineHtml(ko, en, metric)) +
-        '<p class="tiny muted" style="margin-top:8px">단계는 책벌레에 담긴 표기 그대로예요(한글책 J0~J10, 영어책 JK1~JK10). 단계를 비워 두고 담은 책은 <b>미지정</b>으로 모아요.</p>' +
+        '<p class="tiny muted" style="margin-top:8px">단계는 잠수네 표기를 그대로 써요(한글책 JK0~JK10, 영어책 J1~J10). 단계를 비워 두고 담은 책은 <b>미지정</b>으로 모아요.</p>' +
       '</div>';
   }
 
