@@ -741,9 +741,12 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
   padding: 16px 2px 0; font-size: 10px; font-weight: 700; color: var(--muted);
   text-align: right; font-variant-numeric: tabular-nums; flex: 0 0 auto;
 }
-.pv-scroll { flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; }
+.pv-scroll { flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+.pv-scroll::-webkit-scrollbar { height: 5px; }
+.pv-scroll::-webkit-scrollbar-thumb { background: #D9CFC4; border-radius: 3px; }
+.pv-scroll::-webkit-scrollbar-track { background: transparent; }
 .pv-cols { display: flex; gap: 8px; align-items: flex-end; min-width: 100%; }
-.pv-col { flex: 1 1 44px; min-width: 44px; display: flex; flex-direction: column; align-items: center; }
+.pv-col { flex: 1 1 54px; min-width: 54px; display: flex; flex-direction: column; align-items: center; }
 .pv-top {
   display: flex; justify-content: center; align-items: flex-end; gap: 4px; height: 16px;
   font-size: 10px; font-weight: 800; color: #B8465F; font-variant-numeric: tabular-nums;
@@ -757,8 +760,8 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
 .pv-bar b.in { top: 50%; bottom: auto; transform: translate(-50%, -50%); color: #fff; background: rgba(0, 0, 0, .14); border-radius: 4px; padding: 0 3px; line-height: 1.5; }
 .pv-bar b.out { bottom: auto; top: -13px; color: #B8465F; }
 .pv-k {
-  margin-top: 5px; font-size: 9px; font-weight: 700; color: var(--ink-soft); text-align: center;
-  white-space: normal; word-break: keep-all; line-height: 1.25; width: 100%;
+  margin-top: 5px; font-size: 8.5px; font-weight: 700; color: var(--ink-soft); text-align: center;
+  white-space: nowrap; line-height: 1.25; width: 100%; overflow: hidden; text-overflow: ellipsis;
 }
 .pv-k i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 3px; vertical-align: middle; }
 .pv-legend { display: flex; gap: 14px; margin-top: 8px; font-size: 11.5px; color: var(--muted); font-weight: 700; }
@@ -786,7 +789,7 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
 }
 .bk-col:hover { background: var(--bg-soft); }
 .bk-col.on { background: var(--primary-soft); }
-.bk-val { height: 14px; font-size: 8.5px; font-weight: 800; color: var(--primary-dark); font-variant-numeric: tabular-nums; }
+.bk-val { height: 14px; font-size: 7.5px; font-weight: 800; color: var(--primary-dark); font-variant-numeric: tabular-nums; letter-spacing: -.04em; white-space: nowrap; }
 .bk-bar { flex: 1 1 auto; width: 100%; max-width: 24px; display: flex; align-items: flex-end; background: #F3EDE5; border-radius: 4px; overflow: hidden; }
 .bk-bar i { display: block; width: 100%; background: linear-gradient(180deg, #E08462, #D9704F); border-radius: 4px 4px 0 0; }
 .bk-col.zero .bk-bar i { background: transparent; }
@@ -794,11 +797,13 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
 
 .lv-caption { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
 .lv-tables { display: grid; gap: 10px; }
-table.lv-table { min-width: 430px; }
-table.lv-table th.lv-l { text-align: left; padding-left: 8px; }
-table.lv-table th.lv-total, table.lv-table td.lv-total { background: #FCF8F2; font-weight: 800; }
-table.lv-table td .pcell { display: block; font-size: 9px; font-weight: 600; color: var(--muted); line-height: 1.2; }
-table.lv-table tbody th { font-size: 11.5px; }
+table.lv-table { min-width: 0; table-layout: fixed; font-size: 10.5px; }
+table.lv-table th, table.lv-table td { padding: 6px 2px; }
+table.lv-table th.lv-l { width: 44px; padding-left: 6px; }
+table.lv-table th.lv-total, table.lv-table td.lv-total { width: 58px; background: #FCF8F2; font-weight: 800; }
+table.lv-table thead th { font-size: 10px; }
+table.lv-table td .pcell { display: block; font-size: 8px; font-weight: 600; color: var(--muted); line-height: 1.2; }
+table.lv-table tbody th { font-size: 10.5px; }
 table.lv-table th.lv-etc { color: var(--muted); }
 table.lv-table tr.total th, table.lv-table tr.total td {
   border-top: 1px solid var(--line-strong); background: #FCF8F2; font-weight: 800;
@@ -842,8 +847,14 @@ table.lv-table tr.total th, table.lv-table tr.total td {
   .pv-axis.sc-axis { height: 155px; }
   .bk-chart { height: 160px; }
   .bk-k { font-size: 10px; }
+  .bk-val { font-size: 8.5px; }
   .lv-tables { grid-template-columns: 1fr 1fr; }
-  table.lv-table { min-width: 0; }
+  table.lv-table { font-size: 12.5px; }
+  table.lv-table th.lv-l { width: 56px; padding-left: 8px; }
+  table.lv-table th.lv-total, table.lv-table td.lv-total { width: 72px; }
+  table.lv-table thead th { font-size: 11.5px; }
+  table.lv-table tbody th { font-size: 11.5px; }
+  table.lv-table td .pcell { font-size: 9px; }
 }
 @media (min-width: 900px) {
   .top-nav { display: flex; }

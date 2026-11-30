@@ -2144,7 +2144,7 @@
         '<div class="mini-stats" style="margin-top:0">' +
           '<div class="mini-stat"><div class="k">기간</div><div class="v">' + ch.totalDays + '<small>일</small></div></div>' +
           '<div class="mini-stat"><div class="k">기록한 영역</div><div class="v">' + ch.rows.length + '<small>개</small></div></div>' +
-          '<div class="mini-stat"><div class="k">가장 꾸준한 영역</div><div class="v" style="font-size:14px">' +
+          '<div class="mini-stat"><div class="k">가장 꾸준한</div><div class="v" style="font-size:14px">' +
             (best ? R.esc(best.label) + ' ' + best.pct + '%' : '–') + '</div></div>' +
         '</div>' +
         pvChartHtml(ch) +
