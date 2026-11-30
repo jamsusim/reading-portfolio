@@ -2215,19 +2215,21 @@
       var tip = x.m.label + ' · ' + R.fmtMin(x.m.total) +
         (totalMode ? '' : ' · 하루 ' + R.fmtMin(Math.round(x.sum)));
       return '<div class="sc" title="' + R.esc(tip) + '">' +
-        '<div class="sc-val">' + (x.sum > 0 ? hoursTick(x.sum * 60) : '') + '</div>' +
+        '<div class="sc-val">' + (x.sum > 0 ? hoursTick(x.sum) : '') + '</div>' +
         '<div class="sc-bar">' + segs + '</div>' +
         '<div class="sc-k">' + x.m.label + '</div>' +
       '</div>';
     }).join('');
     return '<div class="pv-wrap">' +
-      '<div class="pv-axis sc-axis"><span>' + hoursTick(axisTop * 60) + '</span><span>' + hoursTick(axisTop * 30) + '</span><span>0</span></div>' +
+      '<div class="pv-axis sc-axis"><span>' + hoursTick(axisTop) + '</span><span>' + hoursTick(axisTop / 2) + '</span><span>0</span></div>' +
       '<div class="pv-scroll"><div class="sc-grid">' + cols + '</div></div>' +
       '</div>';
   }
 
   function statsMonthlyCard() {
     var data = R.studyMonthly(ui.statsYear);
+    var hasLegacy = data.months.some(function (m) { return m.values.legacy > 0; });
+    var enSeries = STATS_EN_SERIES.filter(function (s) { return s.key !== 'legacy' || hasLegacy; });
     return '<div class="card">' +
         '<div class="card-title"><h3>월별 학습시간</h3><span class="hint">3월 ~ 다음 해 2월</span></div>' +
         statsYearNavHtml() +
@@ -2240,8 +2242,8 @@
           '<div class="mini-stat"><div class="k">지난 날</div><div class="v">' + data.elapsedDays + '<small>일</small></div></div>' +
         '</div>' +
         '<h4 class="sc-title">영어 세부 영역 <span class="tiny muted">(시간)</span></h4>' +
-        seriesToggles(STATS_EN_SERIES, ui.statsEnHidden, 'en') +
-        stackChartHtml(data, STATS_EN_SERIES, ui.statsEnHidden) +
+        seriesToggles(enSeries, ui.statsEnHidden, 'en') +
+        stackChartHtml(data, enSeries, ui.statsEnHidden) +
         '<h4 class="sc-title">전체 영역 <span class="tiny muted">(시간)</span></h4>' +
         seriesToggles(STATS_ALL_SERIES, ui.statsAllHidden, 'all') +
         stackChartHtml(data, STATS_ALL_SERIES, ui.statsAllHidden) +
@@ -3293,7 +3295,7 @@
           '<li>홈 화면의 아이콘으로 앱처럼 열 수 있어요.</li>' +
         '</ol>' +
         '<div class="notice soft" style="margin-top:12px">기록은 이 브라우저(이 기기)에 저장돼요. 폰·PC를 함께 쓰려면 위의 <b>구글 시트 실시간 동기화</b>를 연결하거나 JSON 파일로 내려받아 옮겨 주세요. 사파리에서 <b>방문 기록 지우기</b>를 하면 기록도 지워질 수 있으니 가끔 꼭 백업해 주세요.</div>' +
-        '<p class="tiny muted" style="margin-top:12px">버전 1.8 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 📷 바코드 스캔·ISBN 찾기 · 인터넷에서 책 찾기 · 우리집책장(쪽수·인터넷 찾기) · 구글 시트 동기화 · 🌐 공용 책 사전 · 👤 프로필 분리 · 🤝 친구 비교 · 백업</p>' +
+        '<p class="tiny muted" style="margin-top:12px">버전 1.9 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 📊 통계(한 날 vs 안 한 날·월별 누적·내 독서 기록·단계별 분석표) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 📷 바코드 스캔·ISBN 찾기 · 인터넷에서 책 찾기 · 우리집책장(쪽수·인터넷 찾기) · 구글 시트 동기화 · 🌐 공용 책 사전 · 👤 프로필 분리 · 🤝 친구 비교 · 백업</p>' +
       '</div>';
   }
 
