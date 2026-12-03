@@ -2049,6 +2049,11 @@
     state.books.forEach(function (b) { inRecords[titleKey(b.title)] = 1; });
     state.shelf.forEach(function (sh) { inRecords[titleKey(sh.title)] = 1; });
     var added = 0, merged = 0;
+    var audioByTitle = {};
+    entries.forEach(function (e) {
+      var t = titleKey(e && e.title);
+      if (t && parseAudio(e.audio)) audioByTitle[t] = 1;
+    });
 
     entries.forEach(function (e) {
       var title = String((e && e.title) || '').trim();
@@ -2085,9 +2090,16 @@
       }
     });
 
-    if (added || merged) save();
-    return { ok: true, added: added, merged: merged };
+    // 파일에 🎧 오디오 표시가 있으면 제목이 같은 책장 책에도 켜 준다 (기록은 그대로)
+    var audioFilled = 0;
+    state.shelf.forEach(function (s) {
+      if (!s.audio && audioByTitle[titleKey(s.title)]) { s.audio = true; audioFilled++; }
+    });
+
+    if (added || merged || audioFilled) save();
+    return { ok: true, added: added, merged: merged, audio: audioFilled };
   }
+
 
   function importJSON(text) {
     var raw;

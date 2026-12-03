@@ -4166,7 +4166,8 @@
       var res = R.importCatalogText(String(reader.result || ''));
       if (!res.ok) { toast(res.message || '가져오지 못했어요'); return; }
       render();
-      toast('책 정보 ' + res.added + '권을 담았어요' + (res.merged ? ' (이미 있던 ' + res.merged + '권은 그대로)' : ''));
+      toast('책 정보 ' + res.added + '권을 담았어요' + (res.merged ? ' (이미 있던 ' + res.merged + '권은 그대로)' : '') +
+        (res.audio ? ' · 🎧 오디오 ' + res.audio + '권 표시' : ''));
     };
     reader.readAsText(file, 'utf-8');
   }
