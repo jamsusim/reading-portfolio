@@ -2763,6 +2763,8 @@
     var lang = ui.shelfLang;
     var all = R.state.shelf.filter(function (s) { return s.lang === lang; });
     var audioCount = all.filter(function (s) { return s.audio === true; }).length;
+    var otherLang = lang === 'ko' ? 'en' : 'ko';
+    var otherAudioCount = R.state.shelf.filter(function (s) { return s.audio === true && s.lang === otherLang; }).length;
     var audioOnly = !!ui.shelfAudioOnly;
     var list = audioOnly ? all.filter(function (s) { return s.audio === true; }) : all;
     var levels = R.LEVELS[lang];
@@ -2814,6 +2816,10 @@
         '<div class="shelf-filters">' +
           '<button type="button" class="filter-chip' + (audioOnly ? ' on' : '') + '" data-act="shelf-audio" aria-pressed="' + (audioOnly ? 'true' : 'false') + '">🎧 오디오 있는 책 <b>' + audioCount + '권</b></button>' +
         '</div>' +
+        (audioCount === 0 && otherAudioCount
+          ? '<p class="tiny muted shelf-audio-hint">🎧 오디오 있는 책 <b>' + otherAudioCount + '권</b>은 ' + (otherLang === 'en' ? '영어' : '한글') + ' 책장에 있어요. ' +
+            '<button type="button" class="link-btn" data-act="shelf-audio-other">' + (otherLang === 'en' ? '영어' : '한글') + ' 책장에서 보기</button></p>'
+          : '') +
         (list.length ? '<div class="table-scroll"><table class="matrix"><thead>' + headRow + '</thead><tbody>' + body + '</tbody></table></div>'
           : emptyBox(audioOnly ? '🎧' : '🏠', audioOnly
             ? '이 단계 책 중에는 <b>오디오 있는 책</b>이 아직 없어요. 책장에 담을 때 <b>🎧 우리집에 오디오 있음</b>을 켜 두면 여기에 모여요.'
@@ -3725,6 +3731,13 @@
 
     if (act === 'shelf-audio') {
       ui.shelfAudioOnly = !ui.shelfAudioOnly;
+      render();
+      return;
+    }
+
+    if (act === 'shelf-audio-other') {
+      ui.shelfLang = ui.shelfLang === 'ko' ? 'en' : 'ko';
+      ui.shelfAudioOnly = true;
       render();
       return;
     }
