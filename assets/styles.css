@@ -351,9 +351,11 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
 .shelf-group h4 { font-size: 13.5px; color: var(--ink-soft); display: flex; align-items: center; gap: 7px; margin-bottom: 6px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip {
-  display: inline-flex; align-items: center; gap: 5px; background: var(--bg); border: 1px solid var(--line);
-  border-radius: 999px; padding: 5px 6px 5px 11px; font-size: 13px;
+  display: inline-flex; align-items: center; gap: 6px; background: var(--bg); border: 1px solid var(--line);
+  border-radius: 18px; padding: 5px 6px 5px 11px; font-size: 13px;
 }
+.chip-body { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; min-width: 0; }
+.chip-acts { display: flex; align-items: center; flex: 0 0 auto; }
 .chip button { border: none; background: transparent; color: var(--muted); cursor: pointer; width: 22px; height: 22px; border-radius: 50%; font-size: 12px; }
 .chip button:hover { background: #F2E4DB; color: #A8402C; }
 .badge.audio {

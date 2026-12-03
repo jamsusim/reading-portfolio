@@ -2827,11 +2827,15 @@
         return '<div class="shelf-group"><h4>' + R.esc(lv) + ' <span class="tiny muted">' + groups[lv].length + '권</span></h4><div class="chips">' +
           groups[lv].map(function (s) {
             var meta = [s.category, s.pages ? s.pages + '쪽' : ''].filter(Boolean).join(' · ');
-            return '<span class="chip">' + R.esc(s.title) +
+            return '<span class="chip">' +
+              '<span class="chip-body">' + R.esc(s.title) +
               (s.audio ? ' <span class="badge audio">🎧 오디오</span>' : '') +
               (meta ? ' <span class="tiny muted">' + R.esc(meta) + '</span>' : '') +
+              '</span>' +
+              '<span class="chip-acts">' +
               '<button data-act="edit-shelf" data-id="' + s.id + '" aria-label="책장 책 수정">✎</button>' +
-              '<button data-act="shelf-del" data-id="' + s.id + '" aria-label="책장에서 빼기">✕</button></span>';
+              '<button data-act="shelf-del" data-id="' + s.id + '" aria-label="책장에서 빼기">✕</button>' +
+              '</span></span>';
           }).join('') + '</div></div>';
       }).join('') + '</div>' : '');
   }
