@@ -356,6 +356,21 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
 }
 .chip button { border: none; background: transparent; color: var(--muted); cursor: pointer; width: 22px; height: 22px; border-radius: 50%; font-size: 12px; }
 .chip button:hover { background: #F2E4DB; color: #A8402C; }
+.badge.audio {
+  background: #E7EFF5; color: #3F6B85; font-size: 10.5px; font-weight: 700;
+  padding: 2px 6px; border-radius: 6px; white-space: nowrap; letter-spacing: -.2px;
+}
+.shelf-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px; }
+.filter-chip {
+  display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+  border: 1px solid var(--line-strong); background: #fff; color: var(--ink-soft);
+  font-size: 12.5px; font-weight: 700; padding: 5px 11px; border-radius: 999px; min-height: 32px;
+}
+.filter-chip b { font-weight: 800; color: var(--ink); }
+.filter-chip.on { background: #E7EFF5; border-color: #9DBACE; color: #2F5A74; }
+.filter-chip.on b { color: #2F5A74; }
+.filter-chip:active { transform: scale(.98); }
+.audio-row { margin: 12px 0 2px; padding: 10px 12px; background: var(--bg-soft); border: 1px solid var(--line); border-radius: 12px; }
 
 /* ── 시트(모달) ───────────────────────── */
 .sheet-backdrop[hidden] { display: none; }

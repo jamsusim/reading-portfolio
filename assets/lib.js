@@ -251,6 +251,16 @@
   function bookLangOfCat(c) { return BOOK_LANG_CATS[c] || ''; }
 
   // 책장 책 — 단계·영역은 직접 고르고, 인터넷 검색으로 지은이·쪽수를 채울 수 있다
+  // 우리집에 오디오(CD·음원)가 있는 책인지 — 파일·시트·CSV 에서 O·true·1·있음 등으로 들어와도 읽는다
+  function parseAudio(v) {
+    if (v === true) return true;
+    if (v === false || v == null) return false;
+    if (typeof v === 'number') return v > 0;
+    var s = String(v).trim().toLowerCase();
+    if (!s || /^(x|n|no|false|0|없음|없)$/.test(s)) return false;
+    return /^(o|on|y|yes|v|1|true|있음|오디오|유|🎧)$/.test(s) || /오디오|audio/.test(s);
+  }
+
   function normShelf(s) {
     return {
       id: s.id || uid('sh'),
@@ -260,7 +270,8 @@
       title: String(s.title || '').trim(),
       isbn: normIsbn(s.isbn),
       author: String(s.author || '').trim().slice(0, 60),
-      pages: Math.max(0, Math.round(num(s.pages)))
+      pages: Math.max(0, Math.round(num(s.pages))),
+      audio: parseAudio(s.audio)
     };
   }
 
@@ -275,7 +286,8 @@
       publisher: String(c.publisher || '').trim(),
       pages: Math.max(0, Math.round(num(c.pages))),
       level: normLevel(c.level, c.lang === 'en' ? 'en' : 'ko'),
-      category: CATEGORIES.indexOf(c.category) >= 0 ? c.category : ''
+      category: CATEGORIES.indexOf(c.category) >= 0 ? c.category : '',
+      audio: parseAudio(c.audio)
     };
   }
 
@@ -1627,7 +1639,7 @@
 
   /* ── CSV ─────────────────────────────── */
 
-  var CSV_HEADERS = ['기록', '언어', '날짜', '제목', '시리즈', '지은이', '출판사', '쪽수', '단계', '영역', '유형', '상태', '별점', '시간(분)', '메모', 'ISBN'];
+  var CSV_HEADERS = ['기록', '언어', '날짜', '제목', '시리즈', '지은이', '출판사', '쪽수', '단계', '영역', '유형', '상태', '별점', '시간(분)', '메모', 'ISBN', '오디오'];
 
   function csvCell(v) {
     var s = v == null ? '' : String(v);
@@ -1639,21 +1651,21 @@
     var rows = [CSV_HEADERS];
     state.books.slice().sort(byDateDesc).forEach(function (b) {
       rows.push(['책벌레', LANGS[b.lang], b.date, b.title, b.series, b.author, b.publisher,
-        b.pages || '', b.level, b.category, '', STATUS[b.status], b.rating || '', '', b.memo, b.isbn || '']);
+        b.pages || '', b.level, b.category, '', STATUS[b.status], b.rating || '', '', b.memo, b.isbn || '', '']);
     });
     state.listening.slice().sort(byDateDesc).forEach(function (l) {
       rows.push(['듣기', '', l.date, l.title, '', '', '', '', '', '', LISTEN_TYPES[l.type],
-        '', l.rating || '', l.minutes || '', l.memo, '']);
+        '', l.rating || '', l.minutes || '', l.memo, '', '']);
     });
     state.study.slice().sort(byDateDesc).forEach(function (s) {
       rows.push(['학습노트', '', s.date, '', '', '', '', '', '', s.category, '', '', '',
-        s.minutes || '', s.memo, '']);
+        s.minutes || '', s.memo, '', '']);
     });
     state.shelf.slice().sort(function (a, b) {
       return a.lang === b.lang ? (a.level || '').localeCompare(b.level || '') || a.title.localeCompare(b.title)
         : a.lang.localeCompare(b.lang);
     }).forEach(function (s) {
-      rows.push(['책장', LANGS[s.lang], '', s.title, '', s.author, '', s.pages || '', s.level, s.category, '', '', '', '', '', s.isbn || '']);
+      rows.push(['책장', LANGS[s.lang], '', s.title, '', s.author, '', s.pages || '', s.level, s.category, '', '', '', '', '', s.isbn || '', s.audio ? 'O' : '']);
     });
     return '\ufeff' + rows.map(function (r) { return r.map(csvCell).join(','); }).join('\r\n');
   }
@@ -1739,7 +1751,8 @@
     rating: ['별점', '평점', 'rating'],
     minutes: ['시간분', '시간', '분', 'minutes', 'min', '쪽수/시간분', '쪽수/시간', '시간(분)'],
     memo: ['메모', '한줄메모', '노트', '비고', 'memo', 'note'],
-    isbn: ['isbn', '국제표준도서번호', 'isbn13', 'isbn10', '도서번호']
+    isbn: ['isbn', '국제표준도서번호', 'isbn13', 'isbn10', '도서번호'],
+    audio: ['오디오', 'audio', '오디오있음', '오디오유무', '음원', 'cd']
   };
 
   var HEADER_LOOKUP = {};
@@ -1894,6 +1907,7 @@
       var statusRaw = pick(r, map, 'status');
       var rating = parseRating(pick(r, map, 'rating'));
       var isbnRaw = pick(r, map, 'isbn');
+      var audioRaw = pick(r, map, 'audio');
 
       var kind = '';
       if (kindRaw) {
@@ -1975,7 +1989,8 @@
           title: title,
           author: pick(r, map, 'author'),
           pages: pages,
-          isbn: isbnRaw
+          isbn: isbnRaw,
+          audio: audioRaw
         });
         if (!sh.title) { skipped++; continue; }
         var k4 = dedupeKeys.shelf(sh);
@@ -2022,7 +2037,8 @@
           pages: num(pick(r, map, 'pages') || pick(r, map, 'pagesOrMinutes')),
           isbn: pick(r, map, 'isbn'),
           level: levelRaw,
-          category: parseCategory(pick(r, map, 'category'), '')
+          category: parseCategory(pick(r, map, 'category'), ''),
+          audio: pick(r, map, 'audio')
         });
       }
     }
@@ -2048,6 +2064,7 @@
         if (!cur.isbn && normIsbn(e.isbn)) cur.isbn = normIsbn(e.isbn);
         if (!cur.level && e.level) cur.level = normLevel(e.level, cur.lang);
         if (!cur.category && e.category) cur.category = parseCategory(e.category, '');
+        if (!cur.audio && parseAudio(e.audio)) cur.audio = true;
         merged++;
       } else {
         var c = normCatalog({
@@ -2059,7 +2076,8 @@
           pages: e.pages,
           isbn: e.isbn,
           level: e.level,
-          category: e.category
+          category: e.category,
+          audio: e.audio
         });
         state.catalog.push(c);
         known[k] = c;

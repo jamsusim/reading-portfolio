@@ -31,6 +31,7 @@
     levelView: 'quarter',           // 분기별 · 연도별
     levelMetric: 'pages',           // 쪽수 · 권수
     shelfLang: 'ko',
+    shelfAudioOnly: false,          // 우리집 책장: 🎧 오디오 있는 책만 보기
     compare: { name: '', code: '', url: '', incoming: null, incomingCode: '' }
   };
 
@@ -2713,7 +2714,7 @@
   // 책장 책 추가·수정 창 — 책벌레 창과 같은 인터넷 검색·자동완성을 쓰고,
   // 단계(레벨)는 사용자가 직접 고를 수 있도록 검색이 건드리지 않는다.
   function shelfFormHtml(item) {
-    var s = item || { lang: 'ko', level: '', category: '', title: '', author: '', pages: '', isbn: '' };
+    var s = item || { lang: 'ko', level: '', category: '', title: '', author: '', pages: '', isbn: '', audio: false };
     var lang = s.lang === 'en' ? 'en' : 'ko';
     return '<div class="form-grid">' +
       '<div class="field">' +
@@ -2746,6 +2747,10 @@
         '<div class="field"><label for="shAuthor">지은이</label><input type="text" id="shAuthor" name="author" maxlength="60" value="' + R.esc(s.author) + '"></div>' +
         '<div class="field"><label for="shPages">쪽수</label><input type="number" id="shPages" name="pages" inputmode="numeric" min="0" max="9999" value="' + (s.pages || '') + '" placeholder="0"></div>' +
       '</div>' +
+      '<label class="switch-row audio-row">' +
+        '<input type="checkbox" id="shAudio" name="audio"' + (s.audio === true ? ' checked' : '') + '>' +
+        '<span>🎧 우리집에 오디오 있음 <span class="tiny muted">(CD·음원으로도 들을 수 있는 책)</span></span>' +
+      '</label>' +
       shareFieldHtml() +
       '<div class="sheet-actions">' +
         '<button type="button" class="btn" data-act="close-sheet">취소</button>' +
@@ -2756,7 +2761,10 @@
 
   function viewShelf() {
     var lang = ui.shelfLang;
-    var list = R.state.shelf.filter(function (s) { return s.lang === lang; });
+    var all = R.state.shelf.filter(function (s) { return s.lang === lang; });
+    var audioCount = all.filter(function (s) { return s.audio === true; }).length;
+    var audioOnly = !!ui.shelfAudioOnly;
+    var list = audioOnly ? all.filter(function (s) { return s.audio === true; }) : all;
     var levels = R.LEVELS[lang];
     var counts = {};
     list.forEach(function (s) {
@@ -2803,9 +2811,15 @@
             '<label><input type="radio" name="shelfLang" value="en"' + (lang === 'en' ? ' checked' : '') + ' data-act="shelf-lang"><span>영어</span></label>' +
           '</div>' +
         '</div>' +
+        '<div class="shelf-filters">' +
+          '<button type="button" class="filter-chip' + (audioOnly ? ' on' : '') + '" data-act="shelf-audio" aria-pressed="' + (audioOnly ? 'true' : 'false') + '">🎧 오디오 있는 책 <b>' + audioCount + '권</b></button>' +
+        '</div>' +
         (list.length ? '<div class="table-scroll"><table class="matrix"><thead>' + headRow + '</thead><tbody>' + body + '</tbody></table></div>'
-          : emptyBox('🏠', '아직 책장이 비어 있어요. 오른쪽 위 <b>＋ 책장에 추가</b>로 책을 담아 보세요.')) +
+          : emptyBox(audioOnly ? '🎧' : '🏠', audioOnly
+            ? '이 단계 책 중에는 <b>오디오 있는 책</b>이 아직 없어요. 책장에 담을 때 <b>🎧 우리집에 오디오 있음</b>을 켜 두면 여기에 모여요.'
+            : '아직 책장이 비어 있어요. 오른쪽 위 <b>＋ 책장에 추가</b>로 책을 담아 보세요.')) +
         '<p class="tiny muted" style="margin-top:10px">모두 <b>' + R.state.shelf.length + '권</b> · 한글 ' + R.state.shelf.filter(function (s) { return s.lang === 'ko'; }).length + '권 · 영어 ' + R.state.shelf.filter(function (s) { return s.lang === 'en'; }).length + '권' +
+          ' · 🎧 오디오 ' + R.state.shelf.filter(function (s) { return s.audio === true; }).length + '권' +
           (pagesKnown.length ? ' · 쪽수 아는 책 ' + pagesKnown.length + '권 ' + pagesTotal.toLocaleString() + '쪽' : '') + '</p>' +
       '</div>' +
 
@@ -2814,6 +2828,7 @@
           groups[lv].map(function (s) {
             var meta = [s.category, s.pages ? s.pages + '쪽' : ''].filter(Boolean).join(' · ');
             return '<span class="chip">' + R.esc(s.title) +
+              (s.audio ? ' <span class="badge audio">🎧 오디오</span>' : '') +
               (meta ? ' <span class="tiny muted">' + R.esc(meta) + '</span>' : '') +
               '<button data-act="edit-shelf" data-id="' + s.id + '" aria-label="책장 책 수정">✎</button>' +
               '<button data-act="shelf-del" data-id="' + s.id + '" aria-label="책장에서 빼기">✕</button></span>';
@@ -3295,7 +3310,7 @@
           '<li>홈 화면의 아이콘으로 앱처럼 열 수 있어요.</li>' +
         '</ol>' +
         '<div class="notice soft" style="margin-top:12px">기록은 이 브라우저(이 기기)에 저장돼요. 폰·PC를 함께 쓰려면 위의 <b>구글 시트 실시간 동기화</b>를 연결하거나 JSON 파일로 내려받아 옮겨 주세요. 사파리에서 <b>방문 기록 지우기</b>를 하면 기록도 지워질 수 있으니 가끔 꼭 백업해 주세요.</div>' +
-        '<p class="tiny muted" style="margin-top:12px">버전 1.9 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 📊 통계(한 날 vs 안 한 날·월별 누적·내 독서 기록·단계별 분석표) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 📷 바코드 스캔·ISBN 찾기 · 인터넷에서 책 찾기 · 우리집책장(쪽수·인터넷 찾기) · 구글 시트 동기화 · 🌐 공용 책 사전 · 👤 프로필 분리 · 🤝 친구 비교 · 백업</p>' +
+        '<p class="tiny muted" style="margin-top:12px">버전 2.0 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 📊 통계(한 날 vs 안 한 날·월별 누적·내 독서 기록·단계별 분석표) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 📷 바코드 스캔·ISBN 찾기 · 인터넷에서 책 찾기 · 우리집책장(쪽수·인터넷 찾기·🎧 오디오) · 구글 시트 동기화 · 🌐 공용 책 사전 · 👤 프로필 분리 · 🤝 친구 비교 · 백업</p>' +
       '</div>';
   }
 
@@ -3699,7 +3714,15 @@
 
     if (act === 'shelf-lang') {
       ui.shelfLang = btn.value === 'en' ? 'en' : 'ko';
-      render(); return;
+      ui.shelfAudioOnly = false;
+      render();
+      return;
+    }
+
+    if (act === 'shelf-audio') {
+      ui.shelfAudioOnly = !ui.shelfAudioOnly;
+      render();
+      return;
     }
     if (act === 'new-shelf') {
       openSheet('책장에 책 추가', shelfFormHtml(null), 'shelf-new');
@@ -3834,7 +3857,8 @@
         title: shelfTitle,
         isbn: fs.get('isbn'),
         author: fs.get('author') || '',
-        pages: fs.get('pages') || ''
+        pages: fs.get('pages') || '',
+        audio: fs.get('audio') ? true : false
       });
       if (kind === 'shelf-new') {
         R.state.shelf.push(shelfData);

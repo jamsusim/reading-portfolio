@@ -60,11 +60,12 @@ var STUDY_FIELDS = [
 ];
 var SHELF_FIELDS = [
   ['id', '아이디'], ['lang', '언어'], ['level', '단계'], ['category', '영역'], ['title', '제목'],
-  ['author', '지은이'], ['pages', '쪽수'], ['isbn', 'ISBN']
+  ['author', '지은이'], ['pages', '쪽수'], ['isbn', 'ISBN'], ['audio', '오디오']
 ];
 var CATALOG_FIELDS = [
   ['id', '아이디'], ['lang', '언어'], ['title', '제목'], ['series', '시리즈'], ['author', '지은이'],
-  ['publisher', '출판사'], ['pages', '쪽수'], ['level', '단계'], ['category', '영역'], ['isbn', 'ISBN']
+  ['publisher', '출판사'], ['pages', '쪽수'], ['level', '단계'], ['category', '영역'], ['isbn', 'ISBN'],
+  ['audio', '오디오']
 ];
 
 /* ── 앱이 부르는 곳 (읽기) ─────────────────────────────
@@ -304,6 +305,7 @@ function readTab_(ss, name, fields) {
       if (key === 'lang') v = langOf_(v);
       else if (key === 'status') v = statusOf_(v);
       else if (key === 'type') v = typeOf_(v);
+      else if (key === 'audio') v = /^(o|on|y|yes|v|1|true|있음|오디오|유|🎧)$/i.test(String(v == null ? '' : v).trim()) ? true : '';
       else if (key === 'pages' || key === 'minutes' || key === 'rating') v = Math.round(num_(v));
       else if (key === 'date') v = String(v == null ? '' : v).slice(0, 10);
       else v = String(v == null ? '' : v);
@@ -351,6 +353,7 @@ function cellText_(key, v) {
   if (key === 'lang') return v === 'en' ? '영어책' : (v === 'ko' ? '한글책' : '');
   if (key === 'status') return v === 'reading' ? '읽는중' : (v === 'done' ? '완료' : '');
   if (key === 'type') return v === 'passive' ? '흘려듣기' : (v === 'focus' ? '집중듣기' : '');
+  if (key === 'audio') return v ? 'O' : '';
   if (v === null || v === undefined) return '';
   return v;
 }
