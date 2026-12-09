@@ -4,6 +4,8 @@
 
   var STORE_KEY = 'readingPortfolio.v1';
   var SYNC_KEY = 'readingPortfolio.sync.v1';
+  // 국립중앙도서관 Open API 인증키 — 이 기기 저장소에만 두고 기록·백업·시트와 섞지 않는다
+  var NL_CERT_KEY = 'readingPortfolio.nlCert.v1';
   var SYNC_APP = 'reading-portfolio';
   var SCHEMA_VERSION = 1;
 
@@ -871,7 +873,14 @@
   /* ── 인터넷 책 검색 (Google Books · Open Library · 네이버 책 연결) ─────
      검색은 브라우저에서 직접 하고, 응답을 앱이 쓰는 모양으로 바꾸는 일만 여기서 한다. */
 
-  var SEARCH_SOURCES = { naver: '네이버 책', google: 'Google Books', openlibrary: 'Open Library' };
+  var SEARCH_SOURCES = {
+    naver: '네이버 책', google: 'Google Books', openlibrary: 'Open Library',
+    nl: '국립중앙도서관', nls: '국립중앙도서관 소장검색'
+  };
+
+  // 국립중앙도서관 Open API — 두 주소 모두 브라우저에서 바로 부를 수 있다(Access-Control-Allow-Origin: *)
+  var NL_SEOJI_URL = 'https://www.nl.go.kr/seoji/SearchApi.do';
+  var NL_SEARCH_URL = 'https://www.nl.go.kr/NL/search/openApi/search.do';
 
   function hasHangul(s) { return /[\uAC00-\uD7A3]/.test(String(s == null ? '' : s)); }
 
@@ -925,7 +934,9 @@
     var g = groups || {};
     var n = normIsbn(isbn);
     var lang = isbnLang(n);
-    var order = lang === 'en' ? ['google', 'openlibrary', 'naver'] : ['naver', 'google', 'openlibrary'];
+    var order = lang === 'en'
+      ? ['google', 'openlibrary', 'naver', 'nl']
+      : ['nl', 'naver', 'google', 'openlibrary'];
     var seen = {};
     var all = [];
     order.forEach(function (key) {
@@ -951,6 +962,169 @@
     if (!base) return '';
     var sep = base.indexOf('?') >= 0 ? '&' : '?';
     return base + sep + 'q=' + encodeURIComponent(searchQuery(q));
+  }
+
+  /* ── 국립중앙도서관(서지정보·소장검색) ───────────────
+     한글책 제목·지은이·출판사·쪽수·ISBN을 주는 곳. 인증키는 이 기기 저장소에만 둔다. */
+
+  // 설정에 붙여 넣은 인증키 다듬기 — 공백·줄바꿈을 지우고 영문·숫자만 남긴다
+  function normNlCert(v) {
+    var s = String(v == null ? '' : v).replace(/\s+/g, '');
+    if (!/^[0-9A-Za-z]{16,128}$/.test(s)) return '';
+    return s;
+  }
+
+  function loadNlCert() {
+    try { return normNlCert(localStorage.getItem(NL_CERT_KEY)); } catch (e) { return ''; }
+  }
+
+  function saveNlCert(v) {
+    var s = normNlCert(v);
+    try {
+      if (s) localStorage.setItem(NL_CERT_KEY, s);
+      else localStorage.removeItem(NL_CERT_KEY);
+    } catch (e) { /* 무시 */ }
+    return s;
+  }
+
+  // ISBN 한 권 또는 제목으로 서지정보를 묻는 주소 (인증키가 없으면 빈 값)
+  function nlSeojiUrl(cert, query) {
+    var key = normNlCert(cert);
+    if (!key) return '';
+    var q = query || {};
+    var param = '';
+    if (q.isbn != null && String(q.isbn).trim()) {
+      var isbn = normIsbn(q.isbn);
+      if (!isbn) return '';
+      param = '&isbn=' + encodeURIComponent(isbn);
+    } else if (q.title != null) {
+      var title = searchQuery(q.title);
+      if (!title) return '';
+      param = '&title=' + encodeURIComponent(title);
+    } else {
+      return '';
+    }
+    return NL_SEOJI_URL + '?cert_key=' + encodeURIComponent(key) +
+      '&result_style=json&page_no=1&page_size=' + (q.size || 10) + param;
+  }
+
+  // 도서관 소장검색(통합검색) 주소 — 서지정보에서 못 찾았을 때 한 번 더 묻는다
+  function nlSearchUrl(cert, keyword) {
+    var key = normNlCert(cert);
+    var kwd = searchQuery(keyword);
+    if (!key || !kwd) return '';
+    return NL_SEARCH_URL + '?key=' + encodeURIComponent(key) + '&apiType=json' +
+      '&pageNum=1&pageSize=10&kwd=' + encodeURIComponent(kwd);
+  }
+
+  // '지은이: 한강', '저자 : 김성화;저자 : 권수진;', '글: 데이비드 맥컬레이,닐 아들리 ;옮김: 박영재' → 이름만
+  var NL_AUTHOR_ROLES = /^(지은이|지은|지음|저자|저|글쓴이|글|옮긴이|옮김|역자|역|원작|감수|편저|편집|기획|그림|삽화가|삽화|사진|글그림|글·그림)$/;
+
+  function nlAuthor(v) {
+    var raw = stripTags(v);
+    if (!raw) return '';
+    var names = [];
+    raw.split(';').forEach(function (part) {
+      var p = String(part == null ? '' : part).trim();
+      if (!p) return;
+      var cut = p.indexOf(':');
+      if (cut < 0) { names.push(p); return; }
+      var role = p.slice(0, cut).replace(/\s+/g, '').replace(/\(.*?\)/g, '').replace(/\[.*?\]/g, '');
+      if (!NL_AUTHOR_ROLES.test(role)) return;   // 낭독자·해설처럼 지은이가 아닌 역할은 뺀다
+      var name = p.slice(cut + 1).trim();
+      if (name) names.push(name);
+    });
+    // 같은 사람이 지은이·그림으로 두 번 오는 경우가 있어 한 번만 남긴다
+    var seen = {}, uniq = [];
+    names.forEach(function (n) {
+      var k = n.replace(/\s+/g, '').toLowerCase();
+      if (!k || seen[k]) return;
+      seen[k] = 1;
+      uniq.push(n);
+    });
+    return cleanAuthor(uniq.join(', ')).slice(0, 120);
+  }
+
+  // '(주식회사)다산북스', '(도서출판)북뱅크' → '다산북스', '북뱅크'
+  function nlPublisher(v) {
+    return stripTags(v)
+      .replace(/^\s*(?:\(\s*(?:주|유|사|재|도서출판|주식회사)\s*\)|주식회사|유한회사)\s*/g, '')
+      .trim().slice(0, 60);
+  }
+
+  // PAGE는 '32' 또는 '408 p.'처럼 온다. 비어 있는 책도 많아서 못 읽으면 0(쪽수 미확인)
+  function nlPageCount(v) {
+    var m = String(v == null ? '' : v).match(/(\d{1,4})/);
+    var n = m ? parseInt(m[1], 10) : 0;
+    return (n > 0 && n < 10000) ? n : 0;
+  }
+
+  function parseNlSeoji(data, query) {
+    var docs = (data && Array.isArray(data.docs)) ? data.docs : [];
+    var rows = docs.map(function (d) {
+      if (!d || typeof d !== 'object') return null;
+      var title = stripTags(d.TITLE || '');
+      if (!title) return null;
+      var form = String(d.FORM || '').trim();
+      return {
+        title: title,
+        author: nlAuthor(d.AUTHOR),
+        publisher: nlPublisher(d.PUBLISHER),
+        pages: nlPageCount(d.PAGE),
+        year: String(d.PUBLISH_PREDATE || d.REAL_PUBLISH_DATE || d.INPUT_DATE || '').slice(0, 4),
+        isbn: isbnOf(String(d.EA_ISBN || '') + ' ' + String(d.SET_ISBN || '')),
+        lang: hasHangul(title) ? 'ko' : '',
+        ebook: String(d.EBOOK_YN || '') === 'Y' || form.indexOf('전자') >= 0,
+        audio: form.indexOf('오디오') >= 0
+      };
+    }).filter(Boolean);
+    return mapSearchItems(sortNlRows(rows, query), 'nl');
+  }
+
+  // 제목이 딱 맞는 책 → 앞부분이 같은 책 → 제목 안에 들어 있는 책 순으로,
+  // 같은 제목이면 쪽수·종이책을 먼저 둔다
+  function sortNlRows(rows, query) {
+    var q = titleKey(query);
+    function score(r) {
+      var t = titleKey(r.title), s = 0;
+      if (q) {
+        if (t === q) s = 40;
+        else if (t.indexOf(q) === 0) s = 30;
+        else if (t.indexOf(q) >= 0) s = 20;
+        else if (q.indexOf(t) >= 0 && t.length >= 2) s = 10;
+      }
+      if (r.pages) s += 4;
+      if (!r.ebook) s += 2;
+      if (!r.audio) s += 1;
+      return s;
+    }
+    return rows.slice().sort(function (a, b) { return score(b) - score(a); });
+  }
+
+  // 소장검색의 저자 칸은 '데니스 리글리 글.그림;김시환 옮김'처럼 역할이 뒤에 붙어 온다
+  function nlSearchAuthor(v) {
+    return cleanAuthor(stripTags(v).replace(/;/g, ',').replace(/글\s*\.\s*그림/g, '글·그림'));
+  }
+
+  // 소장검색 응답(result[]) — 제목에 <span> 강조 표시가 섞여 온다. 쪽수는 주지 않는다
+  function parseNlSearch(data, query) {
+    var rows = (data && Array.isArray(data.result)) ? data.result : [];
+    var items = rows.map(function (r) {
+      if (!r || typeof r !== 'object') return null;
+      var title = stripTags(r.titleInfo || '');
+      if (!title) return null;
+      if (r.typeName && !/^도서/.test(String(r.typeName).trim())) return null;   // 비도서(영상·음원)는 뺀다
+      return {
+        title: title,
+        author: nlSearchAuthor(r.authorInfo || ''),
+        publisher: nlPublisher(r.pubInfo),
+        pages: 0,
+        year: String(r.pubYearInfo || '').slice(0, 4),
+        isbn: isbnOf(r.isbn || ''),
+        lang: hasHangul(title) ? 'ko' : ''
+      };
+    }).filter(Boolean);
+    return mapSearchItems(sortNlRows(items, query), 'nls');
   }
 
   // ISBN 다듬기 — 하이픈·공백을 빼고 숫자와 맨 끝의 X만 남긴다. 10자리·13자리가 아니면 빈 값
@@ -1079,8 +1253,8 @@
   function mergeSearchResults(groups, query, limit) {
     var g = groups || {};
     var order = hasHangul(query)
-      ? ['naver', 'google', 'openlibrary']
-      : ['google', 'naver', 'openlibrary'];
+      ? ['nl', 'naver', 'google', 'openlibrary']
+      : ['google', 'openlibrary', 'naver', 'nl'];
     var seen = {};
     var out = [];
     var max = limit || 10;
@@ -2819,6 +2993,12 @@
     mergeIsbnResults: mergeIsbnResults, normIsbn: normIsbn, isbnLang: isbnLang,
     proxySearchUrl: proxySearchUrl, parseGoogleBooks: parseGoogleBooks,
     parseOpenLibrary: parseOpenLibrary, parseNaverProxy: parseNaverProxy,
+    NL_CERT_KEY: NL_CERT_KEY, NL_SEOJI_URL: NL_SEOJI_URL, NL_SEARCH_URL: NL_SEARCH_URL,
+    normNlCert: normNlCert, loadNlCert: loadNlCert, saveNlCert: saveNlCert,
+    nlSeojiUrl: nlSeojiUrl, nlSearchUrl: nlSearchUrl, nlAuthor: nlAuthor,
+    nlPublisher: nlPublisher, nlPageCount: nlPageCount,
+    nlSearchAuthor: nlSearchAuthor,
+    parseNlSeoji: parseNlSeoji, parseNlSearch: parseNlSearch, sortNlRows: sortNlRows,
     mergeSearchResults: mergeSearchResults, normSearchItem: normSearchItem,
     guessLang: guessLang, cleanAuthor: cleanAuthor, isbnOf: isbnOf, stripTags: stripTags,
     addStudyBatch: addStudyBatch, addBooksForDay: addBooksForDay, saveDayBatch: saveDayBatch,

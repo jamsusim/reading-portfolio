@@ -652,7 +652,7 @@
       '</div>';
   }
 
-  function netRender(items, proxy, failed, rateLimited) {
+  function netRender(items, proxy, failed, rateLimited, nlKey) {
     var box = $('#netResults');
     if (!box) return;
     var rows = items.map(function (it, i) {
@@ -677,8 +677,10 @@
       '<div class="net-list">' + rows + '</div>' +
       (rateLimited ? '<p class="tiny muted net-foot">Google Books 사용량이 잠시 막혀 다른 곳에서만 찾았어요.</p>' : '') +
       (failed && !rateLimited ? '<p class="tiny muted net-foot">일부 검색처에서 답이 없었어요. 결과가 부족하면 다시 찾아보세요.</p>' : '') +
-      (!proxy ? '<p class="tiny muted net-foot">한글책이 잘 안 나오면 <b>설정·백업 → 인터넷 책 검색 연결</b>에서 한글책 검색을 연결해 보세요.</p>' : '');
+      (!nlKey ? '<p class="tiny muted net-foot">한글책이 잘 안 나오면 <b>설정·백업 → 국립중앙도서관 책 정보</b>에 인증키를 넣어 보세요. 제목·지은이·출판사·쪽수까지 찾아 줘요.</p>' : '');
   }
+
+  var NET_HANGUL = /[\uAC00-\uD7A3]/;
 
   function netSearch() {
     var titleEl = $(fieldIds().title);
@@ -691,6 +693,7 @@
     var box = $('#netResults');
     if (!box) return;
     var proxy = R.state.settings.bookSearchProxyUrl;
+    var nlKey = R.loadNlCert();
     var seq = ++netState.seq;
     netState.loading = true;
     netState.items = [];
@@ -698,12 +701,18 @@
     netShowLoading(q);
     var failed = 0;
     var rateLimited = false;
+    var groups = { google: [], openlibrary: [], naver: [], nl: [] };
 
-    function grab(url, kind) {
-      return (kind === 'naver' ? fetchProxy(url) : fetchJson(url)).then(function (data) {
-        if (kind === 'google') return R.parseGoogleBooks(data);
-        if (kind === 'openlibrary') return R.parseOpenLibrary(data);
-        return R.parseNaverProxy(data);
+    // 검색처마다 응답 모양이 달라 받은 자리에서 앱 모양으로 바꿔 둔다
+    function grab(kind, url) {
+      if (!url) return Promise.resolve([]);
+      var call = kind === 'naver' ? fetchProxy(url) : fetchJson(url);
+      return call.then(function (data) {
+        groups[kind] = kind === 'google' ? R.parseGoogleBooks(data)
+          : kind === 'openlibrary' ? R.parseOpenLibrary(data)
+            : kind === 'nl' ? R.parseNlSeoji(data, q)
+              : R.parseNaverProxy(data);
+        return groups[kind];
       }).catch(function (err) {
         failed += 1;
         if (err && /429/.test(String(err.message || ''))) rateLimited = true;
@@ -711,21 +720,42 @@
       });
     }
 
-    var jobs = [grab(R.googleBooksUrl(q), 'google'), grab(R.openLibraryUrl(q), 'openlibrary')];
-    if (proxy) jobs.push(grab(R.proxySearchUrl(proxy, q), 'naver'));
-    Promise.all(jobs).then(function (res) {
-      if (seq !== netState.seq) return;
+    function showEmpty() {
+      netShowMessage('찾은 책이 없어요. 다른 제목으로 찾아보거나 직접 입력해 주세요.' +
+        (rateLimited
+          ? '<br><span class="tiny">Google Books 사용량이 잠시 막혔어요. 잠시 뒤 다시 찾아보세요.</span>'
+          : (failed ? '<br><span class="tiny">인터넷 연결을 확인하거나 직접 입력해 주세요.</span>' : '')));
+    }
+
+    function showItems(list) {
       netState.loading = false;
-      var items = R.mergeSearchResults({ google: res[0], openlibrary: res[1], naver: res[2] }, q, 10);
-      netState.items = items;
-      if (!items.length) {
-        netShowMessage('찾은 책이 없어요. 다른 제목으로 찾아보거나 직접 입력해 주세요.' +
-          (rateLimited
-            ? '<br><span class="tiny">Google Books 사용량이 잠시 막혔어요. 잠시 뒤 다시 찾아보세요.</span>'
-            : (failed ? '<br><span class="tiny">인터넷 연결을 확인하거나 직접 입력해 주세요.</span>' : '')));
-        return;
-      }
-      netRender(items, proxy, failed, rateLimited);
+      netState.items = list;
+      netRender(list, proxy, failed, rateLimited, nlKey);
+    }
+
+    var jobs = [grab('google', R.googleBooksUrl(q)), grab('openlibrary', R.openLibraryUrl(q))];
+    if (proxy) jobs.push(grab('naver', R.proxySearchUrl(proxy, q)));
+    // 한글책: 국립중앙도서관 서지정보에 먼저 물어본다 (인증키를 넣은 경우)
+    if (nlKey) jobs.push(grab('nl', R.nlSeojiUrl(nlKey, { title: q })));
+
+    Promise.all(jobs).then(function () {
+      if (seq !== netState.seq) return;
+      var items = R.mergeSearchResults(groups, q, 10);
+      if (items.length) { showItems(items); return; }
+      // 서지정보에 아무것도 없으면 도서관 소장검색에 한 번 더 묻는다 (한글 제목일 때만)
+      if (!nlKey || !NET_HANGUL.test(q)) { netState.loading = false; showEmpty(); return; }
+      var moreUrl = R.nlSearchUrl(nlKey, q);
+      if (!moreUrl) { netState.loading = false; showEmpty(); return; }
+      fetchJson(moreUrl).then(function (data) {
+        if (seq !== netState.seq) return;
+        var more = R.parseNlSearch(data, q).slice(0, 10);
+        if (more.length) showItems(more);
+        else { netState.loading = false; showEmpty(); }
+      }).catch(function () {
+        if (seq !== netState.seq) return;
+        netState.loading = false;
+        showEmpty();
+      });
     }).catch(function () {
       if (seq !== netState.seq) return;
       netState.loading = false;
@@ -1145,20 +1175,31 @@
     isbnState.busy = true;
     isbnHint('ISBN ' + isbn + ' 으로 인터넷에서 찾는 중…');
     var proxy = R.state.settings.bookSearchProxyUrl;
+    var nlKey = R.loadNlCert();
     var failedJobs = 0;
-    function grab(run) {
-      return run().catch(function () { failedJobs += 1; return []; });
+    var groups = { google: [], openlibrary: [], naver: [], nl: [] };
+    // 받은 자리에서 검색처별 응답을 앱 모양으로 바꾼다. 한 번도 응답 못 받은 횟수는 failedJobs 에 센다
+    function grab(kind, call) {
+      return call().then(function (data) {
+        groups[kind] = kind === 'google' ? R.parseGoogleBooks(data)
+          : kind === 'openlibrary' ? R.parseOpenLibrary(data)
+            : kind === 'nl' ? R.parseNlSeoji(data)
+              : R.parseNaverProxy(data);
+        return groups[kind];
+      }).catch(function () { failedJobs += 1; return []; });
     }
     var jobs = [
-      grab(function () { return fetchJson(R.googleBooksIsbnUrl(isbn)).then(function (d) { return R.parseGoogleBooks(d); }); }),
-      grab(function () { return fetchJson(R.openLibraryIsbnUrl(isbn)).then(function (d) { return R.parseOpenLibrary(d); }); })
+      grab('google', function () { return fetchJson(R.googleBooksIsbnUrl(isbn)); }),
+      grab('openlibrary', function () { return fetchJson(R.openLibraryIsbnUrl(isbn)); })
     ];
-    if (proxy) jobs.push(grab(function () { return fetchProxy(R.proxySearchUrl(proxy, isbn)).then(function (d) { return R.parseNaverProxy(d); }); }));
+    if (proxy) jobs.push(grab('naver', function () { return fetchProxy(R.proxySearchUrl(proxy, isbn)); }));
+    // 한글책 ISBN: 국립중앙도서관 서지정보를 함께 물어본다 (없는 ISBN이면 조용히 빈 결과)
+    if (nlKey) jobs.push(grab('nl', function () { return fetchJson(R.nlSeojiUrl(nlKey, { isbn: isbn })); }));
 
-    return Promise.all(jobs).then(function (res) {
+    return Promise.all(jobs).then(function () {
       if (seq !== isbnState.seq) return { ok: false, reason: 'stale' };
       isbnState.busy = false;
-      var items = R.mergeIsbnResults({ google: res[0], openlibrary: res[1], naver: res[2] }, isbn, 6);
+      var items = R.mergeIsbnResults(groups, isbn, 6);
       var found = items.filter(function (it) { return it.isbn === isbn; })[0] || items[0];
       if (!found) {
         // 못 찾아도 스캔한 ISBN은 칸에 그대로 둔다
@@ -3174,6 +3215,35 @@
 
   /* ══ 설정·백업 ════════════════════════ */
 
+  // 설정 화면의 '국립중앙도서관 책 정보' 카드 — 인증키는 이 기기 저장소에만 둔다
+  function nlCertCardHtml() {
+    var key = R.loadNlCert();
+    return '<div class="card">' +
+      '<div class="card-title"><h3>🇰🇷 국립중앙도서관 책 정보 <span class="tiny muted">(한글책)</span></h3>' +
+        '<span class="hint">' + (key ? '연결됨' : '연결 안 됨') + '</span></div>' +
+      '<p class="desc tiny muted">한글책 <b>제목</b>과 책 뒤쪽 <b>ISBN 바코드</b>로 제목·지은이·출판사·쪽수를 찾아 채워요. 인증키는 <b>이 기기에만</b> 저장되고 백업 파일·시트에는 들어가지 않아요.</p>' +
+      '<form data-form="nl-settings" novalidate>' +
+        '<div class="field"><label for="nlCert">국립중앙도서관 API 인증키</label>' +
+          '<input type="text" id="nlCert" name="certKey" autocomplete="off" spellcheck="false" placeholder="영문·숫자로 된 인증키를 붙여넣기" value="' + R.esc(key) + '">' +
+        '</div>' +
+        '<div class="row" style="gap:8px;margin-top:8px">' +
+          '<button type="submit" class="btn small primary">저장</button>' +
+          '<button type="button" class="btn small" data-act="test-nl">연결 시험</button>' +
+          (key ? '<button type="button" class="link-btn" data-act="clear-nl">지우기</button>' : '') +
+        '</div>' +
+        '<div class="tiny muted" id="nlCertResult" style="margin-top:6px"></div>' +
+      '</form>' +
+      '<details class="net-help">' +
+        '<summary>인증키 넣는 법</summary>' +
+        '<ol>' +
+          '<li>국립중앙도서관 <b>Open API</b>에서 신청해 승인받은 인증키를 복사해요.</li>' +
+          '<li>위 칸에 붙여넣고 <b>저장</b>을 누르면 끝이에요. 앱을 다시 열거나 폰을 꺼도 이 기기에는 그대로 남아요.</li>' +
+          '<li><b>연결 시험</b>을 눌러 ‘연결됐어요’가 나오면 준비 완료예요.</li>' +
+        '</ol>' +
+      '</details>' +
+    '</div>';
+  }
+
   // 설정 화면의 '구글 시트 실시간 동기화' 카드
   function syncCardHtml() {
     var c = syncCfg();
@@ -3251,6 +3321,8 @@
           syncCardHtml() +
 
           sharedCardHtml() +
+
+          nlCertCardHtml() +
 
           '<div class="card">' +
             '<div class="card-title"><h3>인터넷 책 검색 연결 <span class="tiny muted">(선택)</span></h3>' +
@@ -3479,6 +3551,40 @@
     if (act === 'clear-proxy') {
       R.state.settings.bookSearchProxyUrl = '';
       saveOrWarn(); render(); toast('한글책 검색 연결을 비웠어요');
+      return;
+    }
+
+    if (act === 'test-nl') {
+      var nlOut = $('#nlCertResult');
+      var nlKey = R.loadNlCert();
+      var nlUrl = R.nlSeojiUrl(nlKey, { title: '지하 100층짜리 집' });
+      if (!nlUrl) {
+        if (nlOut) nlOut.textContent = '먼저 인증키를 저장해 주세요.';
+        toast('인증키를 먼저 저장해 주세요');
+        return;
+      }
+      if (nlOut) nlOut.textContent = '연결 확인 중…';
+      fetchJson(nlUrl).then(function (data) {
+        var found = R.parseNlSeoji(data, '지하 100층짜리 집');
+        if (found.length) {
+          if (nlOut) {
+            nlOut.innerHTML = '✅ 연결됐어요 · ' + found.length + '권 찾음 (예: ' + R.esc(found[0].title) +
+              (found[0].pages ? ' · ' + found[0].pages + '쪽' : '') + ')';
+          }
+          toast('국립중앙도서관이 연결됐어요');
+        } else {
+          if (nlOut) nlOut.textContent = '⚠️ 주소는 열리지만 결과가 비어 있어요. 인증키를 확인해 주세요.';
+        }
+      }).catch(function () {
+        if (nlOut) nlOut.textContent = '❌ 연결하지 못했어요. 인증키와 인터넷 연결을 확인해 주세요.';
+      });
+      return;
+    }
+    if (act === 'clear-nl') {
+      if (!confirm('이 기기에 저장한 국립중앙도서관 인증키를 지울까요?')) return;
+      R.saveNlCert('');
+      render();
+      toast('국립중앙도서관 인증키를 지웠어요');
       return;
     }
 
@@ -3943,6 +4049,19 @@
       return;
     }
 
+    if (kind === 'nl-settings') {
+      var f9 = new FormData(form);
+      var rawCert = String(f9.get('certKey') || '').trim();
+      if (rawCert && !R.normNlCert(rawCert)) {
+        toast('인증키가 올바르지 않아요. 공백 없이 영문·숫자로 된 키를 넣어 주세요');
+        return;
+      }
+      R.saveNlCert(rawCert);
+      render();
+      toast(rawCert ? '국립중앙도서관 인증키를 저장했어요' : '국립중앙도서관 인증키를 비웠어요');
+      return;
+    }
+
     if (kind === 'net-settings') {
       var f8 = new FormData(form);
       var rawUrl = String(f8.get('proxyUrl') || '').trim();
@@ -4338,6 +4457,10 @@
       setItems: function (list) { netState.items = list || []; },
       mode: function () { return isShelfSheet() ? 'shelf' : 'book'; },
       render: netRender, pick: netPick, reset: netReset, search: netSearch
+    },
+    nl: {
+      card: nlCertCardHtml, key: function () { return R.loadNlCert(); },
+      save: function (v) { return R.saveNlCert(v); }, url: function (q) { return R.nlSeojiUrl(R.loadNlCert(), q); }
     },
     isbn: {
       field: isbnFieldHtml, value: isbnFieldValue, hint: function () { var el = $(fieldIds().isbnHint); return el ? el.innerHTML : ''; },
