@@ -594,6 +594,18 @@
       .trim();
   }
 
+  // '대표 제목' — 앞에 붙은 시리즈 괄호와, 한글 제목의 ' : ' 뒤 부제를 뗀 제목.
+  // 도서관 서지정보·소장검색은 같은 책을 '잠수네 초등 1, 2학년 공부법 : 영어/수학/국어'처럼
+  // 부제까지 붙여 주기도 해서, 이렇게 줄인 제목으로 같은 책을 알아본다.
+  function titleCore(t) {
+    var s = String(t == null ? '' : t).trim();
+    if (!s) return '';
+    var body = s.replace(/^\s*[(\[{（【][^)\]}）】]{1,40}[)\]}）】]\s*/, '');
+    if (hasHangul(body)) body = body.split(/\s*[:：]\s*/)[0];
+    var k = titleKey(body);
+    return k || titleKey(s);
+  }
+
   function catalogEntries() {
     var map = {};
     var keys = [];
@@ -673,6 +685,38 @@
       if (all[i].key === k) return all[i];
     }
     return null;
+  }
+
+  // 제목으로 내 기록(책벌레·책장·가져온 목록·공용 사전)에서 단계·영역·쪽수 찾기
+  //  · 정규화된 제목이 같거나, 한쪽이 다른 쪽의 '대표 제목'이면 같은 책으로 본다
+  //    ('잠수네 초등 1, 2학년 공부법' ↔ '잠수네 초등 1, 2학년 공부법 : 영어/수학/국어')
+  //  · 둘 다 부제를 달고 있고 부제가 서로 다르면 다른 책으로 본다 (시리즈의 다른 권)
+  //  · 단계는 그 책의 언어에 맞춰 보고(JK3↔J3), 값이 여럿이면 단계·영역·쪽수가 찬 책을 먼저 쓴다
+  function matchCatalogMeta(title, lang) {
+    var k = titleKey(title);
+    if (!k) return null;
+    var core = titleCore(title);
+    var lg = (lang === 'en' || lang === 'ko') ? lang : '';
+    var exact = [], nearby = [];
+    catalogEntries().forEach(function (e) {
+      if (!e.title) return;
+      if (lg && e.lang && e.lang !== lg) return;
+      var ek = e.key, ec = titleCore(e.title);
+      if (ek === k) exact.push(e);
+      else if (core && (ek === core || ec === k)) nearby.push(e);
+    });
+    var pool = exact.length ? exact : nearby;
+    if (!pool.length) return null;
+    function score(e) {
+      return (e.level ? 4 : 0) + (e.category ? 2 : 0) + (e.pages ? 1 : 0) + (e.readCount ? 0.5 : 0);
+    }
+    pool.sort(function (a, b) { return score(b) - score(a); });
+    var e = pool[0];
+    var level = e.level ? normLevel(e.level, lg || e.lang) : '';
+    var category = (e.category && CATEGORIES.indexOf(e.category) >= 0) ? e.category : '';
+    var pages = e.pages > 0 ? Math.round(e.pages) : 0;
+    if (!level && !category && !pages) return null;
+    return { entry: e, title: e.title, level: level, category: category, pages: pages, exact: exact.length > 0 };
   }
 
   // ISBN으로 찾기 — 내 책벌레 → 내 책장 → 가져온 목록 → 공용 책 사전 순으로 먼저 채운 책
@@ -1116,7 +1160,9 @@
     var rows = (data && Array.isArray(data.result)) ? data.result : [];
     var items = rows.map(function (r) {
       if (!r || typeof r !== 'object') return null;
-      var title = stripTags(r.titleInfo || '');
+      var title = stripTags(r.titleInfo || '')
+        .replace(/\(\s+/g, '(').replace(/\s+\)/g, ')')   // 강조 표시를 지우며 생긴 괄호 안 빈칸을 정리
+        .trim();
       if (!title) return null;
       if (r.typeName && !/^도서/.test(String(r.typeName).trim())) return null;   // 비도서(영상·음원)는 뺀다
       return {
@@ -1258,16 +1304,24 @@
   function mergeSearchResults(groups, query, limit) {
     var g = groups || {};
     var order = hasHangul(query)
-      ? ['nl', 'naver', 'google', 'openlibrary']
-      : ['google', 'openlibrary', 'naver', 'nl'];
-    var seen = {};
+      ? ['nl', 'nls', 'naver', 'google', 'openlibrary']
+      : ['google', 'openlibrary', 'naver', 'nl', 'nls'];
+    var seen = {}, seenIsbn = {}, baseOf = {};
     var out = [];
     var max = limit || 10;
     order.forEach(function (key) {
       mapSearchItems(g[key], key).forEach(function (it) {
         var k = titleKey(it.title);
         if (!k || seen[k]) return;
+        if (it.isbn && seenIsbn[it.isbn]) return;
+        // 한쪽 제목이 다른 쪽의 '대표 제목'이면 부제만 다른 같은 책이다
+        // ('잠수네 초등 1, 2학년 공부법' 과 '잠수네 초등 1, 2학년 공부법 : 영어/수학/국어')
+        var base = titleCore(it.title);
+        if (baseOf[k]) return;
+        if (base && base !== k && seen[base]) return;
         seen[k] = 1;
+        if (base) baseOf[base] = 1;
+        if (it.isbn) seenIsbn[it.isbn] = 1;
         out.push(it);
       });
     });
@@ -2983,6 +3037,7 @@
     academicYearOf: academicYearOf, academicYearRange: academicYearRange,
     academicYearSummary: academicYearSummary, levelBreakdown: levelBreakdown,
     catalog: catalog, searchCatalog: searchCatalog, findCatalog: findCatalog, titleKey: titleKey,
+    titleCore: titleCore, matchCatalogMeta: matchCatalogMeta,
     findIsbnInCatalog: findIsbnInCatalog,
     SHARED_KEY: SHARED_KEY, SHARE_PREF_KEY: SHARE_PREF_KEY, SHARED_FIELDS: SHARED_FIELDS,
     normSharedUrl: normSharedUrl, sharedCatalogUrl: sharedCatalogUrl,

@@ -47,7 +47,7 @@
       isbn: '#bkIsbn', isbnHint: '#bkIsbnHint'
     },
     shelf: {
-      box: '#shAc', title: '#shTitle', author: '#shAuthor', pages: '#shPages', hint: '#shHint',
+      box: '#shAc', title: '#shTitle', author: '#shAuthor', pages: '#shPages', level: '#shLevel', cat: '#shCat', hint: '#shHint',
       isbn: '#shIsbn', isbnHint: '#shIsbnHint'
     }
   };
@@ -482,6 +482,36 @@
     if (el) el.value = val == null ? '' : val;
   }
 
+  // 지금 창에서 고른 책 종류(한글책 · 영어책)
+  function currentLang() {
+    var en = $('#sheetForm input[name="lang"][value="en"]');
+    if (en && en.checked) return 'en';
+    var ko = $('#sheetForm input[name="lang"][value="ko"]');
+    if (ko && ko.checked) return 'ko';
+    return '';
+  }
+
+  /* 인터넷 검색 결과·ISBN으로 책 정보를 채울 때, 같은 책이 내 기록(책벌레)·책장·가져온 목록·
+     공용 책 사전에 이미 있으면 거기 있던 단계·영역·쪽수를 비어 있는 칸에만 함께 채운다.
+     사용자가 직접 적었거나 이미 채워진 칸은 건드리지 않는다. */
+  function fillMetaFromCatalog(title, lang, ids, record) {
+    var got = [];
+    var m = R.matchCatalogMeta(title, lang || currentLang());
+    if (!m) return got;
+    function take(sel, val, label) {
+      if (!sel || !val) return;
+      var el = $(sel);
+      if (!el || String(el.value || '').trim()) return;
+      el.value = String(val);
+      got.push(label);
+      if (typeof record === 'function') record(sel, String(val), label);
+    }
+    take(ids.level, m.level, '단계');
+    take(ids.cat, m.category, '영역');
+    take(ids.pages, m.pages, '쪽수');
+    return got;
+  }
+
   function hideBookSuggest() {
     var box = $(fieldIds().box);
     if (box) { box.hidden = true; box.innerHTML = ''; }
@@ -535,7 +565,7 @@
     setFieldValue(ids.title, e.title);
     var radio = $('#sheetForm input[name="lang"][value="' + e.lang + '"]');
     if (radio) radio.checked = true;
-    if (ids.level) {
+    if (ids.level && !shelf) {
       var lv = $(ids.level);
       if (lv) lv.innerHTML = '<option value="">선택 안 함</option>' + levelOptions(e.lang, e.level || '');
     } else {
@@ -675,9 +705,12 @@
         '권 찾았어요 · 누르면 빈 칸을 채워요</span>' +
         '<button type="button" class="link-btn" data-act="net-close">닫기</button></div>' +
       '<div class="net-list">' + rows + '</div>' +
-      (rateLimited ? '<p class="tiny muted net-foot">Google Books 사용량이 잠시 막혀 다른 곳에서만 찾았어요.</p>' : '') +
-      (failed && !rateLimited ? '<p class="tiny muted net-foot">일부 검색처에서 답이 없었어요. 결과가 부족하면 다시 찾아보세요.</p>' : '') +
-      (!nlKey ? '<p class="tiny muted net-foot">한글책이 잘 안 나오면 <b>설정·백업 → 국립중앙도서관 책 정보</b>에 인증키를 넣어 보세요. 제목·지은이·출판사·쪽수까지 찾아 줘요.</p>' : '');
+      (rateLimited
+        ? (nlKey
+            ? '<p class="tiny muted net-foot">Google Books가 잠시 사용량 제한에 걸려 이번엔 빠졌어요. 국립중앙도서관·Open Library에서 찾은 결과는 그대로 보여 드려요.</p>'
+            : '<p class="tiny muted net-foot">Google Books가 잠시 사용량 제한에 걸렸어요. 한글책은 <b>설정·백업 → 국립중앙도서관 책 정보</b>에 인증키를 넣으면 Google Books와 상관없이 찾을 수 있어요.</p>')
+        : (failed ? '<p class="tiny muted net-foot">일부 검색처에서 답이 없었어요. 결과가 부족하면 다시 찾아보세요.</p>' : '') +
+          (!nlKey ? '<p class="tiny muted net-foot">한글책은 <b>설정·백업 → 국립중앙도서관 책 정보</b>에 인증키를 넣으면 Google Books와 상관없이 제목·지은이·출판사·쪽수까지 찾을 수 있어요.</p>' : ''));
   }
 
   var NET_HANGUL = /[\uAC00-\uD7A3]/;
@@ -701,7 +734,7 @@
     netShowLoading(q);
     var failed = 0;
     var rateLimited = false;
-    var groups = { google: [], openlibrary: [], naver: [], nl: [] };
+    var groups = { google: [], openlibrary: [], naver: [], nl: [], nls: [] };
 
     // 검색처마다 응답 모양이 달라 받은 자리에서 앱 모양으로 바꿔 둔다
     function grab(kind, url) {
@@ -711,7 +744,8 @@
         groups[kind] = kind === 'google' ? R.parseGoogleBooks(data)
           : kind === 'openlibrary' ? R.parseOpenLibrary(data)
             : kind === 'nl' ? R.parseNlSeoji(data, q)
-              : R.parseNaverProxy(data);
+              : kind === 'nls' ? R.parseNlSearch(data, q)
+                : R.parseNaverProxy(data);
         return groups[kind];
       }).catch(function (err) {
         failed += 1;
@@ -721,10 +755,17 @@
     }
 
     function showEmpty() {
+      var tip = '';
+      if (rateLimited) {
+        // Google Books만 막혔을 뿐인데 '검색이 통째로 고장났다'고 오해하지 않도록 나눠 쓴다
+        tip = nlKey
+          ? 'Google Books만 잠시 사용량 제한에 걸렸어요. 국립중앙도서관에서도 찾아봤지만 이 제목은 없었어요. 잠시 뒤 다시 찾아보세요.'
+          : 'Google Books가 잠시 막혔고 국립중앙도서관 인증키도 아직 없어서 한글책은 찾지 못했어요. <b>설정·백업 → 국립중앙도서관 책 정보</b>에 인증키를 넣으면 Google Books와 상관없이 찾을 수 있어요.';
+      } else if (failed) {
+        tip = '인터넷 연결을 확인하거나 직접 입력해 주세요.';
+      }
       netShowMessage('찾은 책이 없어요. 다른 제목으로 찾아보거나 직접 입력해 주세요.' +
-        (rateLimited
-          ? '<br><span class="tiny">Google Books 사용량이 잠시 막혔어요. 잠시 뒤 다시 찾아보세요.</span>'
-          : (failed ? '<br><span class="tiny">인터넷 연결을 확인하거나 직접 입력해 주세요.</span>' : '')));
+        (tip ? '<br><span class="tiny">' + tip + '</span>' : ''));
     }
 
     function showItems(list) {
@@ -733,29 +774,24 @@
       netRender(list, proxy, failed, rateLimited, nlKey);
     }
 
+    // 한글 제목에 인증키가 있으면 서지정보와 소장검색에 함께 물어본다.
+    // 서지정보는 제목을 앞에서부터 찾아서, 제목 가운데에 낱말이 있는 책
+    // ('초등학교 때 수학 꽉 잡는 법 : 잠수네 아이들의 수학 비밀노트')은 소장검색에만 나온다.
+    var useNl = !!(nlKey && NET_HANGUL.test(q));
     var jobs = [grab('google', R.googleBooksUrl(q)), grab('openlibrary', R.openLibraryUrl(q))];
     if (proxy) jobs.push(grab('naver', R.proxySearchUrl(proxy, q)));
-    // 한글책: 국립중앙도서관 서지정보에 먼저 물어본다 (인증키를 넣은 경우)
-    if (nlKey) jobs.push(grab('nl', R.nlSeojiUrl(nlKey, { title: q })));
+    if (useNl) {
+      jobs.push(grab('nl', R.nlSeojiUrl(nlKey, { title: q })));
+      jobs.push(grab('nls', R.nlSearchUrl(nlKey, q)));
+    }
 
     Promise.all(jobs).then(function () {
       if (seq !== netState.seq) return;
-      var items = R.mergeSearchResults(groups, q, 10);
+      // 두 곳 결과를 합치면 권수가 늘어나므로, 도서관까지 물어봤을 때는 조금 더 보여 준다
+      var items = R.mergeSearchResults(groups, q, useNl ? 12 : 10);
+      netState.loading = false;
       if (items.length) { showItems(items); return; }
-      // 서지정보에 아무것도 없으면 도서관 소장검색에 한 번 더 묻는다 (한글 제목일 때만)
-      if (!nlKey || !NET_HANGUL.test(q)) { netState.loading = false; showEmpty(); return; }
-      var moreUrl = R.nlSearchUrl(nlKey, q);
-      if (!moreUrl) { netState.loading = false; showEmpty(); return; }
-      fetchJson(moreUrl).then(function (data) {
-        if (seq !== netState.seq) return;
-        var more = R.parseNlSearch(data, q).slice(0, 10);
-        if (more.length) showItems(more);
-        else { netState.loading = false; showEmpty(); }
-      }).catch(function () {
-        if (seq !== netState.seq) return;
-        netState.loading = false;
-        showEmpty();
-      });
+      showEmpty();
     }).catch(function () {
       if (seq !== netState.seq) return;
       netState.loading = false;
@@ -1112,16 +1148,20 @@
     }
     isbnState.lastIsbn = thisIsbn;
     var nowFilled = {};
+    var fromCatalog = [];
 
-    function fillIfEmpty(sel, val, label) {
-      if (!sel || val == null || val === '') return;
+    function fillIfEmpty(sel, val, label, byCatalog) {
+      if (!sel || val == null || val === '') return false;
       var el = $(sel);
-      if (!el) return;
+      if (!el) return false;
       if (!String(el.value || '').trim()) {
         el.value = val;
         nowFilled[sel] = val;
         filled.push(label);
+        if (byCatalog) fromCatalog.push(label);
+        return true;
       }
+      return false;
     }
     fillIfEmpty(ids.title, item.title, '제목');
     fillIfEmpty(ids.author, item.author, '지은이');
@@ -1140,12 +1180,23 @@
 
     var cat = ids.cat ? $(ids.cat) : null;
     if (cat && !cat.value && item.category) { cat.value = item.category; filled.push('영역'); }
+    var formLang = currentLang() || lang;
     var lv = ids.level ? $(ids.level) : null;
-    if (lv && !lv.value && item.level) { lv.value = item.level; filled.push('단계'); }
+    var lvNow = item.level ? (R.normLevel(item.level, formLang) || item.level) : '';
+    if (lv && !lv.value && lvNow) { lv.value = lvNow; filled.push('단계'); }
+
+    // 같은 책이 내 기록(책벌레)·책장·가져온 목록·공용 책 사전에 있으면 단계·영역·쪽수를 함께 채운다
+    var meta = R.matchCatalogMeta(item.title, formLang);
+    if (meta) {
+      if (meta.level) fillIfEmpty(ids.level, meta.level, '단계', true);
+      if (meta.category) fillIfEmpty(ids.cat, meta.category, '영역', true);
+      if (meta.pages) fillIfEmpty(ids.pages, String(meta.pages), '쪽수', true);
+    }
 
     if (!item.pages && isbn && typeof fillPagesByIsbn === 'function') fillPagesByIsbn(isbn);
 
     var head = filled.length ? 'ISBN으로 ' + filled.join('·') + ' 칸을 채웠어요' : '이미 적은 칸은 그대로 두었어요';
+    if (fromCatalog.length) head += ' · 기존 자료에서 ' + fromCatalog.join('·') + '도 함께 채웠어요';
     isbnState.lastFilled = nowFilled;
     isbnHint(head + (note ? ' · ' + note : '') + ' · 이 ISBN으로 저장됩니다', 'ok');
     toast(filled.length ? '책 정보를 채웠어요' : '이미 적은 정보를 그대로 두었어요');
@@ -1226,20 +1277,24 @@
     if (!it) return;
     var ids = fieldIds();
     var shelf = isShelfSheet();
+    var lang = (it.lang === 'ko' || it.lang === 'en') ? it.lang : '';
     setFieldValue(ids.title, it.title);
     if (it.author) setFieldValue(ids.author, it.author);
     if (it.publisher) setFieldValue(ids.publisher, it.publisher);
-    if (it.lang === 'ko' || it.lang === 'en') setBookLang(it.lang);
+    if (lang) setBookLang(lang);
     if (it.pages) setFieldValue(ids.pages, it.pages);
     if (ids.isbn && R.normIsbn(it.isbn)) {
       var isbnEl = $(ids.isbn);
       if (isbnEl && !String(isbnEl.value || '').trim()) isbnEl.value = R.normIsbn(it.isbn);
     }
+    // 인터넷 검색처는 단계·영역을 모르므로, 같은 책이 내 기록에 이미 있으면 거기서 채운다
+    var got = fillMetaFromCatalog(it.title, lang || currentLang(), ids);
     var hint = $(ids.hint);
     if (hint) {
       hint.textContent = '인터넷에서 채웠어요 · ' + it.source +
         (it.pages ? ' · ' + it.pages + '쪽' : ' · 쪽수는 직접 확인해 주세요') +
-        (shelf ? ' · 단계는 직접 골라 주세요' : '');
+        (got.length ? ' · 기존 자료에서 ' + got.join('·') + '도 함께 채웠어요' : '') +
+        (shelf && got.indexOf('단계') < 0 ? ' · 단계는 직접 골라 주세요' : '');
     }
     if (!it.pages && it.isbn) fillPagesByIsbn(it.isbn);
     toast(it.pages ? '책 정보를 채웠어요' : '책 정보를 채웠어요 · 쪽수를 확인해 주세요');
