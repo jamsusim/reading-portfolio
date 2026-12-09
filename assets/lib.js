@@ -1059,11 +1059,16 @@
     return (n > 0 && n < 10000) ? n : 0;
   }
 
+  // 도서관 서지정보 제목에는 '전자책_', '오디오북_' 처럼 자료 종류가 붙어 오기도 한다 → 뗀다
+  function nlTitle(v) {
+    return stripTags(v).replace(/^\s*(?:전자책|오디오북|오디오\s*북|큰글자책|점자|e-?book)\s*[_\-:|]\s*/i, '').trim();
+  }
+
   function parseNlSeoji(data, query) {
     var docs = (data && Array.isArray(data.docs)) ? data.docs : [];
     var rows = docs.map(function (d) {
       if (!d || typeof d !== 'object') return null;
-      var title = stripTags(d.TITLE || '');
+      var title = nlTitle(d.TITLE);
       if (!title) return null;
       var form = String(d.FORM || '').trim();
       return {
@@ -2996,7 +3001,7 @@
     NL_CERT_KEY: NL_CERT_KEY, NL_SEOJI_URL: NL_SEOJI_URL, NL_SEARCH_URL: NL_SEARCH_URL,
     normNlCert: normNlCert, loadNlCert: loadNlCert, saveNlCert: saveNlCert,
     nlSeojiUrl: nlSeojiUrl, nlSearchUrl: nlSearchUrl, nlAuthor: nlAuthor,
-    nlPublisher: nlPublisher, nlPageCount: nlPageCount,
+    nlPublisher: nlPublisher, nlPageCount: nlPageCount, nlTitle: nlTitle,
     nlSearchAuthor: nlSearchAuthor,
     parseNlSeoji: parseNlSeoji, parseNlSearch: parseNlSearch, sortNlRows: sortNlRows,
     mergeSearchResults: mergeSearchResults, normSearchItem: normSearchItem,
