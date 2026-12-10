@@ -6,11 +6,13 @@
   var $ = function (sel, root) { return (root || document).querySelector(sel); };
   var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
 
-  var TABS = ['books', 'listening', 'study', 'stats', 'shelf', 'compare', 'settings'];
+  var TABS = ['books', 'list', 'listening', 'study', 'stats', 'shelf', 'compare', 'settings'];
 
   var ui = {
     tab: 'books',
     bookFilter: { q: '', lang: '', status: '', level: '', category: '' },
+    listFilter: { q: '', lang: 'ko', level: '', wish: false },   // 📚 책 목록 (찜해 둔 책 모아 보기)
+    listLimit: 60,
     listenDraft: { type: 'focus', minutes: 0, date: R.todayStr(), rating: 0 },
     studyMode: 'day',
     studyDate: R.todayStr(),
@@ -246,6 +248,7 @@
     if (!view) return;
     var html = '';
     if (ui.tab === 'books') html = viewBooks();
+    else if (ui.tab === 'list') html = viewList();
     else if (ui.tab === 'listening') html = viewListening();
     else if (ui.tab === 'study') html = viewStudy();
     else if (ui.tab === 'stats') html = viewStats();
@@ -400,6 +403,134 @@
     if (wrap) wrap.innerHTML = bookListHtml();
   }
 
+  /* ══ 📚 책 목록 — 읽고 싶은 책을 찜해 두고 골라 읽기 ══════════ */
+
+  var listState = { items: [] };
+
+  // 목록에 보여 줄 책 고르기 — 내 기록·책장·가져온 목록·공용 사전·한글책 베스트 387권
+  function listFiltered() {
+    var f = ui.listFilter;
+    var q = f.q.trim().toLowerCase();
+    var out = R.catalogAll().filter(function (e) {
+      if (f.lang && e.lang !== f.lang) return false;
+      if (f.level && e.level !== f.level) return false;
+      if (f.wish && !R.isWished(e)) return false;
+      if (q) {
+        var hay = [e.title, e.author, e.publisher, e.isbn, e.level, e.category].join(' ').toLowerCase();
+        if (hay.indexOf(q) < 0) return false;
+      }
+      return true;
+    });
+    // 찜만 보기에서는 카탈로그에서 빠진 찜(예: 가져온 목록을 지운 기기)도 보여 준다
+    if (f.wish) {
+      var have = {};
+      out.forEach(function (e) { have[R.titleKey(e.title) + '|' + e.lang] = 1; });
+      R.wishItems().forEach(function (w) {
+        if (have[R.titleKey(w.title) + '|' + w.lang]) return;
+        out.push({
+          key: R.titleKey(w.title), title: w.title, lang: w.lang, isbn: w.isbn,
+          series: '', author: w.author, publisher: w.publisher, pages: 0, level: w.level,
+          category: '', readCount: 0, reading: false, shelf: false, shared: false, lastDate: '', sources: ['wish']
+        });
+      });
+    }
+    var order = f.lang ? R.LEVELS[f.lang] : R.LEVELS.ko.concat(R.LEVELS.en);
+    out.sort(function (a, b) {
+      var ai = order.indexOf(a.level), bi = order.indexOf(b.level);
+      if (ai < 0) ai = f.lang === 'en' ? 99 : 98;
+      if (bi < 0) bi = f.lang === 'en' ? 99 : 98;
+      return ai - bi || String(a.title).localeCompare(String(b.title), 'ko');
+    });
+    return out;
+  }
+
+  function listCardHtml(e, i) {
+    var personal = e.readCount > 0 || e.reading || e.shelf;
+    var wished = R.isWished(e);
+    var badges = [];
+    if (e.readCount > 0) badges.push('<span class="ac-badge read">' + e.readCount + '번 읽음</span>');
+    if (e.reading) badges.push('<span class="ac-badge reading">읽는 중</span>');
+    if (e.shelf) badges.push('<span class="ac-badge shelf">내 책장</span>');
+    if (!personal && e.shared) badges.push('<span class="ac-badge shared">🌐 공용</span>');
+    if (!personal && !e.shared && (e.sources || []).indexOf('krbest') >= 0) {
+      badges.push('<span class="ac-badge krbest">📚 베스트</span>');
+    }
+    var meta = [e.author, e.publisher].filter(Boolean).join(' · ');
+    var isbn = e.isbn ? 'ISBN ' + e.isbn : '';
+    return '<article class="book-item list-item' + (wished ? ' wished' : '') + '">' +
+      '<div class="line1">' +
+        '<h4>' + R.esc(e.title) + '</h4>' +
+        (badges.length ? '<div class="list-badges">' + badges.join('') + '</div>' : '') +
+      '</div>' +
+      (meta ? '<div class="meta">' + R.esc(meta) + '</div>' : '') +
+      '<div class="foot">' +
+        '<div class="tags">' + langPill(e.lang) + levelTag(e.level) + catTag(e.category) +
+          (isbn ? '<span class="tag">' + isbn + '</span>' : '') + '</div>' +
+        '<div class="list-acts">' +
+          '<button type="button" class="btn small wish-btn' + (wished ? ' on' : '') + '" data-act="list-wish" data-i="' + i + '" aria-pressed="' + (wished ? 'true' : 'false') + '">' + (wished ? '🛒 찜함' : '🛒 찜') + '</button>' +
+          '<button type="button" class="btn small primary" data-act="list-read" data-i="' + i + '">읽은 책 기록</button>' +
+          '<button type="button" class="btn small ghost" data-act="list-shelf" data-i="' + i + '">책장</button>' +
+        '</div>' +
+      '</div>' +
+    '</article>';
+  }
+
+  function listBodyHtml() {
+    var all = listFiltered();
+    listState.items = all;
+    var shown = all.slice(0, ui.listLimit);
+    var head = '<div class="spread" style="margin:14px 2px 0">' +
+      '<h3 style="font-size:15px">' + (ui.listFilter.wish ? '🛒 찜한 책' : '단계 순 전체 목록') + '</h3>' +
+      '<span class="tiny muted">' + (shown.length < all.length ? shown.length + '권 / 모두 ' + all.length + '권' : '모두 ' + all.length + '권') + '</span>' +
+      '</div>';
+    if (!all.length) {
+      return head + emptyBox('🛒', ui.listFilter.wish
+        ? '아직 찜한 책이 없어요. 아래 책 목록에서 <b>🛒 찜</b>을 눌러 두면 도서관 갈 때 여기서 모아 볼 수 있어요.'
+        : '조건에 맞는 책이 없어요. 검색어나 필터를 바꿔 보세요.');
+    }
+    var html = head + '<div class="book-list">' + shown.map(function (e, i) { return listCardHtml(e, i); }).join('') + '</div>';
+    if (shown.length < all.length) {
+      html += '<div class="list-more"><button type="button" class="btn" data-act="list-more">더 보기 (' + (all.length - shown.length) + '권 남음)</button></div>';
+    }
+    return html;
+  }
+
+  function refreshList() {
+    var wrap = $('#listWrap');
+    if (!wrap) { render(); return; }
+    wrap.innerHTML = listBodyHtml();
+    var chip = $('#listWishChip');
+    if (chip) chip.innerHTML = '🛒 찜 <b>' + R.wishCount() + '</b>';
+    var total = $('#listTotal');
+    if (total) total.textContent = String(R.catalogAll().length);
+  }
+
+  function viewList() {
+    var f = ui.listFilter;
+    var info = R.krBestInfo();
+    var levels = f.lang ? R.LEVELS[f.lang] : R.LEVELS.ko.concat(R.LEVELS.en);
+    return '' +
+      '<div class="page-head">' +
+        '<div><h2>📚 책 목록</h2><p>읽고 싶은 책을 <b>🛒 찜</b>해 두고, 다 읽으면 그 자리에서 기록으로 남겨요.</p></div>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="filters">' +
+          '<div class="full search-wrap">' +
+            '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>' +
+            '<input type="search" id="listSearch" placeholder="제목·지은이·출판사·ISBN 검색" value="' + R.esc(f.q) + '" aria-label="책 목록 검색">' +
+          '</div>' +
+          selectHtml('listLang', [['', '언어 전체'], ['ko', '한글책'], ['en', '영어책']], f.lang, '언어') +
+          selectHtml('listLevel', [['', '단계 전체']].concat(levels.map(function (lv) { return [lv, lv]; })), f.level, '단계') +
+        '</div>' +
+        '<div class="list-filter-row">' +
+          '<button type="button" class="filter-chip' + (f.wish ? ' on' : '') + '" id="listWishChip" data-act="list-wish-only" aria-pressed="' + (f.wish ? 'true' : 'false') + '">🛒 찜 <b>' + R.wishCount() + '</b></button>' +
+          '<button type="button" class="filter-chip" data-act="list-reset">필터 지우기</button>' +
+          '<span class="tiny muted">기본 목록 <b id="listTotal">' + R.catalogAll().length + '</b>권 · 한글책 베스트 ' + info.count + '권(ISBN ' + info.isbn + '권) 포함</span>' +
+        '</div>' +
+      '</div>' +
+      '<div id="listWrap">' + listBodyHtml() + '</div>';
+  }
+
   // 책 추가·책장 창에 같이 들어가는 ISBN 칸 — 바코드를 찍거나 직접 적어 찾는다
   function isbnFieldHtml(prefix, value) {
     var id = prefix + 'Isbn';
@@ -531,6 +662,10 @@
       // 내 기록에 없는 책을 공용 책 사전에서 찾았을 때만 조용히 표시한다
       if (e.shared && !e.readCount && !e.reading && !e.shelf) {
         badges.push('<span class="ac-badge shared" title="공용 책 사전에서 찾은 책 정보예요">🌐 공용</span>');
+      }
+      // 기본으로 넣어 둔 한글책 베스트 목록에서 찾았을 때
+      if (!e.readCount && !e.reading && !e.shelf && !e.shared && (e.sources || []).indexOf('krbest') >= 0) {
+        badges.push('<span class="ac-badge krbest" title="한글책 베스트 초3·4·5 목록에서 찾은 책이에요">📚 베스트</span>');
       }
       var meta = [R.LANGS[e.lang], e.level, e.pages ? e.pages + '쪽' : '', e.author].filter(Boolean).join(' · ');
       return '<button type="button" class="ac-item" role="option" data-act="ac-pick" data-i="' + i + '">' +
@@ -1203,6 +1338,29 @@
     return { filled: filled };
   }
 
+  // 내장 목록(한글책 베스트)·내 기록에서 ISBN을 찾았을 때, 쪽수처럼 빈 칸만 국립중앙도서관 서지정보로 보완한다.
+  // 인증키가 없거나 연결이 느려도, 이미 채운 제목·지은이·출판사·단계는 그대로 쓸 수 있다.
+  function supplementIsbnInfo(isbn, item) {
+    if (!isbn || !item) return Promise.resolve(false);
+    if (item.pages && item.publisher) return Promise.resolve(false);
+    var nlKey = R.loadNlCert();
+    if (!nlKey) return Promise.resolve(false);
+    return fetchJson(R.nlSeojiUrl(nlKey, { isbn: isbn })).then(function (data) {
+      var items = R.parseNlSeoji(data) || [];
+      var found = items.filter(function (it) { return R.normIsbn(it.isbn) === isbn; })[0] || items[0];
+      if (!found) return false;
+      applyIsbnItem({
+        title: item.title,
+        author: item.author || found.author,
+        publisher: item.publisher || found.publisher,
+        pages: item.pages || found.pages,
+        level: item.level, category: item.category,
+        isbn: isbn, lang: item.lang
+      }, '국립중앙도서관에서 빠진 칸을 채웠어요');
+      return true;
+    }).catch(function () { return false; });
+  }
+
   // ISBN으로 책 정보 찾기: 내 기록·책장·목록·공용 사전 → Google Books · Open Library → 한글책 연결
   function lookupIsbn(value) {
     var typed = value == null ? isbnFieldValue() : value;
@@ -1218,7 +1376,14 @@
 
     var local = R.findIsbnInCatalog(isbn);
     if (local) {
-      applyIsbnItem(local, local.sources && local.sources.indexOf('shared') >= 0 && !(local.sources.indexOf('book') >= 0 || local.sources.indexOf('shelf') >= 0) ? '공용 책 사전' : '내 기록에서 찾았어요');
+      var srcs = local.sources || [];
+      var personal = srcs.indexOf('book') >= 0 || srcs.indexOf('shelf') >= 0 || srcs.indexOf('catalog') >= 0;
+      var note = personal ? '내 기록에서 찾았어요'
+        : (srcs.indexOf('shared') >= 0 ? '공용 책 사전'
+          : (srcs.indexOf('krbest') >= 0 ? '한글책 베스트 목록' : '내 책 정보'));
+      applyIsbnItem(local, note);
+      // 쪽수처럼 빠진 칸은 국립중앙도서관 인증키가 있을 때만 조용히 더 채운다
+      supplementIsbnInfo(isbn, local);
       return Promise.resolve({ ok: true, source: 'local', item: local });
     }
 
@@ -3424,7 +3589,8 @@
             '</div>' +
             '<p class="tiny muted" style="margin-top:10px">CSV는 <b>날짜·구분·책 제목·지은이·출판사·단계·쪽수·시간·메모</b> 같은 머리글을 알아서 찾아 읽어요. 이미 있는 기록과 똑같은 줄은 건너뜁니다.</p>' +
             '<p class="tiny muted" style="margin-top:8px">책 정보 <b>' + (c.catalog + R.catalog().length) + '권</b>이 제목 자동완성에 쓰여요. 책벌레·책장에 담긴 책은 저절로 쌓이고, 전에 쓰던 책 목록(제목·단계·쪽수)을 파일로 넣으면 바로 찾아집니다. 기록은 바뀌지 않아요.' +
-              (R.sharedCatalogInfo().count ? ' 공용 책 사전에서 받은 책도 함께 쓰고 있어요.' : '') + '</p>' +
+              (R.sharedCatalogInfo().count ? ' 공용 책 사전에서 받은 책도 함께 쓰고 있어요.' : '') +
+              ' 한글책 베스트 <b>' + R.krBestInfo().count + '권</b>(ISBN ' + R.krBestInfo().isbn + '권)은 기본으로 들어 있어 책 뒤 바코드만 찍어도 바로 찾아요.' + '</p>' +
           '</div>' +
 
           '<div class="card">' +
@@ -3645,6 +3811,53 @@
 
     if (act === 'new-book') {
       openSheet('책 추가', bookFormHtml(null), 'book-new');
+      return;
+    }
+    /* ── 📚 책 목록 ── */
+    if (act === 'list-wish') {
+      var lw = listState.items[Number(btn.getAttribute('data-i'))];
+      if (!lw) return;
+      var wres = R.toggleWish(lw);
+      saveOrWarn();
+      refreshList();
+      toast(wres.on ? '🛒 찜에 담았어요 · 도서관 갈 때 모아 볼 수 있어요' : '찜을 풀었어요');
+      return;
+    }
+    if (act === 'list-read') {
+      var lr = listState.items[Number(btn.getAttribute('data-i'))];
+      if (!lr) return;
+      openSheet('읽은 책 기록', bookFormHtml({
+        lang: lr.lang === 'en' ? 'en' : 'ko', title: lr.title, series: '',
+        author: lr.author, publisher: lr.publisher, pages: '', level: lr.level,
+        category: R.CATEGORIES.indexOf(lr.category) >= 0 ? lr.category : '',
+        status: 'done', rating: 0, date: R.todayStr(), memo: '', isbn: lr.isbn
+      }), 'book-new');
+      return;
+    }
+    if (act === 'list-shelf') {
+      var ls = listState.items[Number(btn.getAttribute('data-i'))];
+      if (!ls) return;
+      openSheet('책장에 책 추가', shelfFormHtml({
+        lang: ls.lang === 'en' ? 'en' : 'ko', title: ls.title, author: ls.author,
+        pages: '', level: ls.level, category: '', isbn: ls.isbn, audio: false
+      }), 'shelf-new');
+      return;
+    }
+    if (act === 'list-more') {
+      ui.listLimit += 60;
+      refreshList();
+      return;
+    }
+    if (act === 'list-wish-only') {
+      ui.listFilter.wish = !ui.listFilter.wish;
+      ui.listLimit = 60;
+      render();
+      return;
+    }
+    if (act === 'list-reset') {
+      ui.listFilter = { q: '', lang: 'ko', level: '', wish: false };
+      ui.listLimit = 60;
+      render();
       return;
     }
     if (act === 'edit-book') {
@@ -4251,6 +4464,18 @@
     if (t.id === 'filterLevel') { ui.bookFilter.level = t.value; refreshBookList(); return; }
     if (t.id === 'filterCat') { ui.bookFilter.category = t.value; refreshBookList(); return; }
 
+    if (t.id === 'listLang') {
+      ui.listFilter.lang = t.value;
+      ui.listFilter.level = '';
+      ui.listLimit = 60;
+      render(); return;
+    }
+    if (t.id === 'listLevel') {
+      ui.listFilter.level = t.value;
+      ui.listLimit = 60;
+      refreshList(); return;
+    }
+
     if (t.id === 'syncAuto') {
       var sc = syncCfg();
       sc.autoSync = !!t.checked;
@@ -4297,6 +4522,11 @@
     if (e.target.id === 'bookSearch') {
       ui.bookFilter.q = e.target.value;
       refreshBookList();
+    }
+    if (e.target.id === 'listSearch') {
+      ui.listFilter.q = e.target.value;
+      ui.listLimit = 60;
+      refreshList();
     }
     if (e.target.id === 'cmpName') {
       ui.compare.name = String(e.target.value || '');

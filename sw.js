@@ -1,11 +1,12 @@
 /* 오프라인에서도 열리도록 핵심 파일을 저장해 두는 서비스 워커
    파일을 고쳐서 올릴 때는 아래 CACHE 이름의 v1 숫자를 올려 주세요(v2, v3 …). */
-var CACHE = 'reading-portfolio-v36';
+var CACHE = 'reading-portfolio-v37';
 var ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
   './assets/styles.css',
+  './assets/catalog-kr-best.js',
   './assets/lib.js',
   './assets/app.js',
   './icons/icon-192.png',

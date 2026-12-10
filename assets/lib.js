@@ -22,6 +22,39 @@
 
   var CATEGORIES = ['창작', '사회', '과학', '수학', '인문/역사', '리더스북', '챕터북', '기타'];
 
+  /* ── 한글책 베스트 기본 목록 (초3·4·5 · 387권) ──────────────
+     assets/catalog-kr-best.js 가 window.RP_KR_BEST 로 넣어 두는 서지 정보만 쓴다.
+     제목·지은이·출판사·단계(JK5·JK6·JK7)·ISBN 만 있고, 읽은 기록이나 메모는 없다.
+     ISBN 이 있으면 책 뒤 바코드를 찍었을 때 인터넷 없이도 바로 책을 찾는다. */
+  var KR_BEST_RAW = (global && Array.isArray(global.RP_KR_BEST)) ? global.RP_KR_BEST : [];
+  var krBestMemo = null;
+
+  function krBestEntries() {
+    if (krBestMemo) return krBestMemo;
+    krBestMemo = KR_BEST_RAW.map(function (b) {
+      var title = String(b && b.t || '').trim();
+      return {
+        title: title,
+        author: String(b && b.a || '').trim(),
+        publisher: String(b && b.p || '').trim(),
+        level: String(b && b.l || '').trim(),
+        isbn: normIsbn(b && b.i || ''),
+        lang: 'ko',
+        key: titleKey(title)   // 글자를 칠 때마다 다시 계산하지 않게 미리 만들어 둔다
+      };
+    }).filter(function (b) { return !!b.title; });
+    return krBestMemo;
+  }
+
+  // 목록 탭 안내에 쓰는 숫자
+  function krBestInfo() {
+    var all = krBestEntries();
+    return {
+      count: all.length,
+      isbn: all.filter(function (b) { return !!b.isbn; }).length
+    };
+  }
+
   // 영어는 다섯 가지로 나눠 기록하고, 통계에서는 합계도 함께 본다
   var ENGLISH_CATS = ['영어책', '흘듣', '집듣', '리딩', '보카'];
   var LEGACY_ENGLISH = '영어'; // 예전 기록에 남아 있는 '영어' 항목 (지우지 않고 영어 합계에 포함)
@@ -167,6 +200,7 @@
       study: [],
       shelf: [],
       catalog: [],
+      wish: [],          // 읽고 싶어서 찜해 둔 책 (프로필마다 · 이 기기에만)
       updatedAt: null
     };
   }
@@ -202,6 +236,7 @@
     s.study = Array.isArray(raw.study) ? raw.study.filter(Boolean).map(normStudy) : [];
     s.shelf = Array.isArray(raw.shelf) ? raw.shelf.filter(Boolean).map(normShelf) : [];
     s.catalog = Array.isArray(raw.catalog) ? raw.catalog.filter(Boolean).map(normCatalog) : [];
+    s.wish = Array.isArray(raw.wish) ? raw.wish.filter(Boolean).map(normWish) : [];
     s.updatedAt = raw.updatedAt || null;
     return s;
   }
@@ -274,6 +309,21 @@
       author: String(s.author || '').trim().slice(0, 60),
       pages: Math.max(0, Math.round(num(s.pages))),
       audio: parseAudio(s.audio)
+    };
+  }
+
+  // 찜(장바구니) 목록 — 책 정보만 담고, 읽은 날짜·별점 같은 기록은 붙이지 않는다
+  function normWish(w) {
+    var lang = w.lang === 'en' ? 'en' : 'ko';
+    return {
+      id: w.id || uid('ws'),
+      lang: lang,
+      title: String(w.title || '').trim(),
+      author: String(w.author || '').trim(),
+      publisher: String(w.publisher || '').trim(),
+      level: normLevel(w.level, lang),
+      isbn: normIsbn(w.isbn),
+      added: isValidIso(w.added) ? w.added : todayStr()
     };
   }
 
@@ -612,7 +662,7 @@
 
     function put(src, kind) {
       var title = String(src.title || '').trim();
-      var k = titleKey(title);
+      var k = src.key || titleKey(title);
       if (!k) return;
       var e = map[k];
       if (!e) {
@@ -647,6 +697,8 @@
     sharedCatalogItems().forEach(function (s) {
       put({ lang: s.kind, title: s.title, author: s.author, pages: s.pages, isbn: s.isbn, level: s.level, category: s.category }, 'shared');
     });
+    // 기본으로 넣어 둔 한글책 베스트 목록은 맨 뒤 — 내 기록·책장·공용 사전의 빈 칸만 채운다
+    krBestEntries().forEach(function (b) { put(b, 'krbest'); });
 
     return keys.map(function (k) { return map[k]; });
   }
@@ -719,11 +771,22 @@
     return { entry: e, title: e.title, level: level, category: category, pages: pages, exact: exact.length > 0 };
   }
 
-  // ISBN으로 찾기 — 내 책벌레 → 내 책장 → 가져온 목록 → 공용 책 사전 순으로 먼저 채운 책
+  // 10자리 ISBN을 13자리로 (바코드는 13자리, 책 뒤 ISBN은 10자리인 경우도 있다)
+  function isbn10to13(v) {
+    var s = normIsbn(v);
+    if (s.length !== 10) return '';
+    var core = '978' + s.slice(0, 9);
+    var tot = 0;
+    for (var i = 0; i < 12; i++) tot += Number(core.charAt(i)) * (i % 2 === 0 ? 1 : 3);
+    return core + String((10 - tot % 10) % 10);
+  }
+
+  // ISBN으로 찾기 — 내 책벌레 → 내 책장 → 가져온 목록 → 공용 책 사전 → 한글책 베스트 순으로 먼저 채운 책
   function findIsbnInCatalog(v) {
     var n = normIsbn(v);
     if (!n) return null;
-    var rank = { book: 0, shelf: 1, catalog: 2, shared: 3 };
+    if (n.length === 10) n = isbn10to13(n) || n;
+    var rank = { book: 0, shelf: 1, catalog: 2, shared: 3, krbest: 4 };
     function best(e) {
       var r = 9;
       (e.sources || []).forEach(function (s) { if (rank[s] != null && rank[s] < r) r = rank[s]; });
@@ -733,6 +796,45 @@
     if (!hits.length) return null;
     hits.sort(function (a, b) { return best(a) - best(b) || b.readCount - a.readCount; });
     return hits[0];
+  }
+
+  /* ── 🛒 찜(장바구니) — 읽고 싶거나 도서관에서 빌릴 책을 모아 둔다 ── */
+
+  function wishKeyOf(title, lang) {
+    return (lang === 'en' ? 'en' : 'ko') + '|' + titleKey(title);
+  }
+
+  function wishItems() { return state.wish.slice(); }
+
+  function wishCount() { return state.wish.length; }
+
+  // 카탈로그 항목(또는 책 모양)이 찜되어 있는지
+  function isWished(item) {
+    if (!item || !item.title) return false;
+    var k = wishKeyOf(item.title, item.lang);
+    return state.wish.some(function (w) { return wishKeyOf(w.title, w.lang) === k; });
+  }
+
+  // 찜 켜기/끄기 → { on: true/false, item }
+  function toggleWish(item) {
+    if (!item || !String(item.title || '').trim()) return { on: false };
+    var k = wishKeyOf(item.title, item.lang);
+    var at = -1;
+    state.wish.forEach(function (w, i) { if (wishKeyOf(w.title, w.lang) === k) at = i; });
+    if (at >= 0) {
+      state.wish.splice(at, 1);
+      return { on: false };
+    }
+    var add = normWish({
+      lang: item.lang === 'en' ? 'en' : 'ko',
+      title: item.title,
+      author: item.author,
+      publisher: item.publisher,
+      level: item.level,
+      isbn: item.isbn
+    });
+    state.wish.push(add);
+    return { on: true, item: add };
   }
 
   /* ── 🌐 공용 책 사전 (모두가 함께 채우는 책 정보) ──────────
@@ -1918,7 +2020,8 @@
       listening: state.listening,
       study: state.study,
       shelf: state.shelf,
-      catalog: state.catalog
+      catalog: state.catalog,
+      wish: state.wish
     }, null, 2);
   }
 
@@ -3036,7 +3139,9 @@
     rangeSummary: rangeSummary, weekSummary: weekSummary, weekStart: weekStart,
     academicYearOf: academicYearOf, academicYearRange: academicYearRange,
     academicYearSummary: academicYearSummary, levelBreakdown: levelBreakdown,
-    catalog: catalog, searchCatalog: searchCatalog, findCatalog: findCatalog, titleKey: titleKey,
+    catalog: catalog, catalogAll: catalogEntries, searchCatalog: searchCatalog, findCatalog: findCatalog, titleKey: titleKey,
+    krBestEntries: krBestEntries, krBestInfo: krBestInfo,
+    wishItems: wishItems, wishCount: wishCount, isWished: isWished, toggleWish: toggleWish, normWish: normWish,
     titleCore: titleCore, matchCatalogMeta: matchCatalogMeta,
     findIsbnInCatalog: findIsbnInCatalog,
     SHARED_KEY: SHARED_KEY, SHARE_PREF_KEY: SHARE_PREF_KEY, SHARED_FIELDS: SHARED_FIELDS,
@@ -3050,7 +3155,7 @@
     SEARCH_SOURCES: SEARCH_SOURCES,
     normProxyUrl: normProxyUrl, googleBooksUrl: googleBooksUrl, openLibraryUrl: openLibraryUrl,
     googleBooksIsbnUrl: googleBooksIsbnUrl, openLibraryIsbnUrl: openLibraryIsbnUrl,
-    mergeIsbnResults: mergeIsbnResults, normIsbn: normIsbn, isbnLang: isbnLang,
+    mergeIsbnResults: mergeIsbnResults, normIsbn: normIsbn, isbnLang: isbnLang, isbn10to13: isbn10to13,
     proxySearchUrl: proxySearchUrl, parseGoogleBooks: parseGoogleBooks,
     parseOpenLibrary: parseOpenLibrary, parseNaverProxy: parseNaverProxy,
     NL_CERT_KEY: NL_CERT_KEY, NL_SEOJI_URL: NL_SEOJI_URL, NL_SEARCH_URL: NL_SEARCH_URL,
