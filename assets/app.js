@@ -583,7 +583,7 @@
       } else if (!litems.length) {
         lout += '<p class="bw-hint">아직 들은 기록이 없어요. 위에 제목을 적고 <b>오늘 듣기</b>를 누르면 한 줄로 담겨요.</p>';
       }
-      lout += '<p class="bw-hint">🎧 제목은 나중에 학습노트·통계에서 그대로 보여요.</p>';
+      lout += '<p class="bw-hint">' + (bwArea() === 'passive' ? '🎵' : '🎧') + ' 제목은 나중에 학습노트·통계에서 그대로 보여요.</p>';
       return lout;
     }
 
@@ -611,12 +611,28 @@
         '<p>“' + R.esc(q) + '” — 내 기록·책장·책 목록에서 찾지 못했어요.</p>' +
         '<div class="bw-nobook-acts">' +
           '<button type="button" class="bw-add" data-act="bw-search">🔍 인터넷에서 다시 찾기</button>' +
-          '<button type="button" class="bw-add wide" data-act="bw-direct">＋ 직접 추가</button>' +
         '</div>' +
+        bwFastAddHtml(q) +
       '</div>';
     }
     if (bwState.err) out2 += '<p class="bw-hint">' + R.esc(bwState.err) + '</p>';
     return out2;
+  }
+
+  // 찾는 책이 없을 때 그 자리에서 제목·단계·쪽수만 적어 바로 담는 칸
+  function bwFastAddHtml(prefill) {
+    var lang = bwArea() === 'en' ? 'en' : 'ko';
+    return '<div class="bw-fastadd">' +
+      '<div class="bw-fastadd-h">목록에 없어도 제목·단계·쪽수만 적고 바로 담을 수 있어요</div>' +
+      '<input type="text" id="bwFastTitle" maxlength="120" value="' + R.esc(prefill || '') + '" placeholder="책 제목" aria-label="책 제목">' +
+      '<div class="bw-fastadd-row">' +
+        '<select id="bwFastLevel" aria-label="단계"><option value="">단계</option>' +
+          R.LEVELS[lang].map(function (v) { return '<option value="' + R.esc(v) + '">' + R.esc(v) + '</option>'; }).join('') +
+        '</select>' +
+        '<input type="number" id="bwFastPages" inputmode="numeric" min="0" max="9999" placeholder="쪽수" aria-label="쪽수">' +
+        '<button type="button" class="bw-add" data-act="bw-fast-add">바로 담기</button>' +
+      '</div>' +
+    '</div>';
   }
 
   function bwRenderResults() {
@@ -5216,6 +5232,19 @@
       } else {
         bwSaveListen(bwd ? bwd.title : String(ui.bwQ || '').trim());
       }
+      return;
+    }
+    if (act === 'bw-fast-add') {
+      var ft = $('#bwFastTitle'), fl = $('#bwFastLevel'), fp = $('#bwFastPages');
+      var ftitle = ft ? String(ft.value || '').trim() : '';
+      if (!ftitle) { toast('책 제목을 적어 주세요'); if (ft) ft.focus(); return; }
+      var areaF = bwArea();
+      bwSaveBook({
+        title: ftitle,
+        lang: areaF === 'en' ? 'en' : 'ko',
+        level: fl ? fl.value : '',
+        pages: fp ? (Number(fp.value) || 0) : 0
+      });
       return;
     }
     if (act === 'bw-direct') {
