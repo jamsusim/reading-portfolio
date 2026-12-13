@@ -15,6 +15,11 @@
     listLimit: 60,
     listenDraft: { type: 'focus', minutes: 0, date: R.todayStr(), rating: 0 },
     studyMode: 'day',
+    studyPane: 'write',              // 학습노트: 쓰기(write) · 보기(view)
+    noteCollapsed: false,            // 쓰기 화면에서 달력·책벌레 상태를 접기
+    noteExtraOpen: false,            // 영어책·흘듣·집듣·한글책·연산·음미체·엄마공부·MEMO 밖의 예전 영역 펼치기
+    bookSort: 'recent',              // 책벌레 목록 정렬: recent · level · title · series · author
+    quickQ: '',                      // 책벌레 화면의 빠른 책 검색어
     studyDate: R.todayStr(),
     studyMonth: R.monthKey(R.todayStr()),
     weekStart: R.weekStart(R.todayStr()),
@@ -286,9 +291,31 @@
         if (hay.indexOf(q) < 0) return false;
       }
       return true;
-    }).sort(function (a, b) {
+    }).sort(bookSorter());
+  }
+
+  // 책벌레 목록 정렬 — 최신순 · 단계순 · 책제목순 · 시리즈순 · 작가순
+  function bookSorter() {
+    var order = R.LEVELS.ko.concat(R.LEVELS.en);
+    var sort = ui.bookSort || 'recent';
+    return function (a, b) {
+      if (sort === 'level') {
+        var ai = order.indexOf(a.level), bi = order.indexOf(b.level);
+        if (ai < 0) ai = 99;
+        if (bi < 0) bi = 99;
+        return ai - bi || String(a.title).localeCompare(String(b.title), 'ko');
+      }
+      if (sort === 'title') return String(a.title).localeCompare(String(b.title), 'ko');
+      if (sort === 'series') {
+        return String(a.series || '').localeCompare(String(b.series || ''), 'ko') ||
+          String(a.title).localeCompare(String(b.title), 'ko');
+      }
+      if (sort === 'author') {
+        return String(a.author || '').localeCompare(String(b.author || ''), 'ko') ||
+          String(a.title).localeCompare(String(b.title), 'ko');
+      }
       return String(b.date).localeCompare(String(a.date)) || String(b.title).localeCompare(String(a.title));
-    });
+    };
   }
 
   function viewBooks() {
@@ -316,6 +343,19 @@
       levelCardHtml(R.levelBreakdown(R.state.books.filter(function (b) { return b.status === 'done'; })),
         '단계별 읽은 책 · 쪽수', '완료한 책 기준') +
 
+      '<div class="card quick-card">' +
+        '<div class="card-title"><h3>✏️ 빠른 책 기록</h3><span class="hint">담아 두면 학습노트에서 불러와요</span></div>' +
+        '<div class="quick-acts">' +
+          '<button type="button" class="btn primary quick-scan" data-act="quick-scan">📷 바코드 스캔</button>' +
+          '<button type="button" class="btn" data-act="quick-new">＋ 책 직접 추가</button>' +
+        '</div>' +
+        '<div class="search-wrap quick-search">' +
+          '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>' +
+          '<input type="search" id="quickSearch" placeholder="제목·지은이·ISBN으로 찾아 바로 담기" value="' + R.esc(ui.quickQ) + '" aria-label="빠른 책 검색">' +
+        '</div>' +
+        '<div id="quickResults" class="quick-results">' + quickResultsHtml() + '</div>' +
+      '</div>' +
+
       '<div class="card" style="margin-top:14px">' +
         '<div class="filters">' +
           '<div class="full search-wrap">' +
@@ -327,9 +367,50 @@
           selectHtml('filterLevel', [['', '단계 전체']].concat(levelList.map(function (lv) { return [lv, lv]; })), f.level, '단계') +
           selectHtml('filterCat', [['', '영역 전체']].concat(R.CATEGORIES.map(function (c) { return [c, c]; })), f.category, '영역') +
         '</div>' +
+        '<div class="sort-row">' +
+          '<span class="sort-label">정렬</span>' +
+          [['recent', '최신순'], ['level', '단계순'], ['title', '책제목순'], ['series', '시리즈순'], ['author', '작가순']].map(function (s) {
+            return '<button type="button" class="filter-chip' + (ui.bookSort === s[0] ? ' on' : '') + '" data-act="book-sort" data-val="' + s[0] + '">' + s[1] + '</button>';
+          }).join('') +
+        '</div>' +
       '</div>' +
 
       '<div id="bookListWrap">' + bookListHtml() + '</div>';
+  }
+
+  /* ── ✏️ 빠른 책 기록 (책벌레 화면 맨 위) ──
+     바코드를 찍거나 제목으로 찾아 바로 기록한다. 담아 둔 책은
+     학습노트 쓰기의 '책벌레 불러오기'로 그날 학습노트에 들어간다. */
+  var quickState = { items: [] };
+
+  function quickResultsHtml() {
+    var q = String(ui.quickQ || '').trim();
+    if (!q) {
+      quickState.items = [];
+      return '<p class="tiny muted quick-hint">내 기록·책장·책 목록에서 찾아요. 제목 일부만 적어도 됩니다.</p>';
+    }
+    var items = R.searchCatalog(q, 8);
+    quickState.items = items;
+    if (!items.length) {
+      return '<p class="tiny muted quick-hint">“' + R.esc(q) + '” — 찾는 책이 없어요. ' +
+        '<button type="button" class="link-btn" data-act="quick-new">이 제목으로 새 책 담기</button></p>';
+    }
+    return '<div class="quick-list">' + items.map(function (e, i) {
+      var meta = [e.level, e.pages ? e.pages + '쪽' : '', e.author || ''].filter(Boolean).join(' · ');
+      return '<div class="quick-item">' +
+        '<div class="qi-main"><div class="t">' + R.esc(e.title) + '</div>' +
+          (meta ? '<div class="m">' + R.esc(meta) + '</div>' : '') + '</div>' +
+        '<div class="qi-acts">' +
+          '<button type="button" class="btn small primary" data-act="quick-add" data-i="' + i + '">＋ 기록</button>' +
+          '<button type="button" class="btn small ghost" data-act="quick-wish" data-i="' + i + '">🛒</button>' +
+        '</div>' +
+      '</div>';
+    }).join('') + '</div>';
+  }
+
+  function refreshQuickResults() {
+    var box = $('#quickResults');
+    if (box) box.innerHTML = quickResultsHtml();
   }
 
   function selectHtml(id, options, value, label) {
@@ -2048,6 +2129,19 @@
   /* ══ 학습노트 ════════════════════════ */
 
   function viewStudy() {
+    var pane = ui.studyPane === 'view' ? 'view' : 'write';
+    var panes = '<div class="seg pane">' +
+      [['write', '학습노트 쓰기'], ['view', '학습노트 보기']].map(function (p) {
+        return '<label><input type="radio" name="studyPane" value="' + p[0] + '"' +
+          (pane === p[0] ? ' checked' : '') + ' data-act="note-pane"><span>' + p[1] + '</span></label>';
+      }).join('') + '</div>';
+
+    if (pane === 'write') {
+      return '' +
+        '<div class="page-head"><div><h2>학습노트</h2><p>책벌레에 담은 책·듣기를 불러와 사진과 글자 모양까지 그날의 학습노트로 남겨요.</p></div>' + panes + '</div>' +
+        studyWriteView();
+    }
+
     var seg = '<div class="seg period">' +
       [['day', '일'], ['week', '주'], ['month', '월'], ['year', '년']].map(function (m) {
         return '<label><input type="radio" name="studyMode" value="' + m[0] + '"' +
@@ -2063,7 +2157,8 @@
           : '달력에서 하루를 눌러 그날의 독서·듣기·공부를 한눈에 봐요.';
 
     return '' +
-      '<div class="page-head"><div><h2>학습노트</h2><p>' + desc + '</p></div>' + seg + '</div>' +
+      '<div class="page-head"><div><h2>학습노트</h2><p>' + desc + '</p></div>' +
+        '<div class="row" style="gap:8px">' + panes + seg + '</div></div>' +
       (ui.studyMode === 'week' ? studyWeekView()
         : ui.studyMode === 'month' ? studyMonthView()
           : ui.studyMode === 'year' ? studyYearView()
@@ -2307,6 +2402,604 @@
       '</div>' +
 
       levelCardHtml(s.levels, '학년도 단계별 독서', '완료한 책 기준');
+  }
+
+  /* ══ 📝 학습노트 쓰기 ═══════════════════
+     달력에서 날짜를 고르고 → 책벌레(읽은 책·듣기)를 불러오고 →
+     영역별 카드에 사진·글자 모양·시간을 적어 그날의 학습노트를 만든다.
+     적는 중인 내용은 이 기기 메모리(noteCache)에 날짜별로 두고,
+     임시저장을 누르면 이 기기 저장소에 따로 남긴다(기록·통계에는 안 들어감). */
+
+  var NOTE_CATS = [
+    { cat: '흘듣', label: '영어 &gt; 흘려듣기', ph: '오늘 흘려들은 것' },
+    { cat: '집듣', label: '영어 &gt; 집중듣기', ph: '오늘 집중들은 것' },
+    { cat: '영어책', label: '영어책', ph: '오늘 읽은 영어책' },
+    { cat: '한글책읽기', label: '한글책', ph: '오늘 읽은 한글책' },
+    { cat: '연산', label: '연산', ph: '오늘 푼 연산' },
+    { cat: '음미체', label: '음미체', ph: '음악·미술·체육' },
+    { cat: '엄마공부', label: '엄마공부', ph: '엄마가 공부한 것' },
+    { cat: '메모', label: 'MEMO', ph: 'MEMO 내용을 입력해 주세요', noTime: true }
+  ];
+
+  var NOTE_EXTRA_CATS = [
+    { cat: '리딩', label: '영어 &gt; 리딩' },
+    { cat: '보카', label: '영어 &gt; 보카' },
+    { cat: '교과', label: '교과' },
+    { cat: '수학', label: '수학' },
+    { cat: '한자', label: '한자' },
+    { cat: R.LEGACY_ENGLISH, label: '영어 (예전 기록)' }
+  ];
+
+  var NOTE_COLORS = [
+    ['#38302A', '기본'], ['#C0392B', '빨강'], ['#D9704F', '주황'], ['#D9A441', '노랑'],
+    ['#3F6B53', '초록'], ['#2F5A74', '파랑'], ['#6E4E8E', '보라'], ['#8E837A', '회색']
+  ];
+  var NOTE_SIZES = [13, 16, 20, 26, 34];
+  var NOTE_PHOTO_LIMIT = 8;
+
+  var noteCache = {};             // 날짜별 작성 중 내용 (이 기기 메모리에만)
+  var noteSkipCapture = false;    // 화면을 새로 그릴 때 방금 담은 내용을 지키기
+  var noteSel = { range: null };  // 마지막으로 고른 글자 범위 (툴바 버튼을 눌러도 살아 있게)
+
+  function noteDraftKey(iso) {
+    var prof = R.activeProfile() || {};
+    return 'readingPortfolio.studyDraft.v1:' + (prof.id || 'p_default') + ':' + iso;
+  }
+
+  function loadNoteDraft(iso) {
+    try {
+      var raw = localStorage.getItem(noteDraftKey(iso));
+      if (!raw) return null;
+      var d = JSON.parse(raw);
+      return (d && d.cats) ? { cats: d.cats, at: d.at || '' } : null;
+    } catch (e) { return null; }
+  }
+
+  function saveNoteDraftStore(iso, cats) {
+    try {
+      localStorage.setItem(noteDraftKey(iso), JSON.stringify({ at: new Date().toISOString(), cats: cats }));
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function clearNoteDraft(iso) {
+    try { localStorage.removeItem(noteDraftKey(iso)); } catch (e) {}
+  }
+
+  function noteEmptyCat() { return { html: '', minutes: 0, photos: [], savedMin: 0 }; }
+
+  // 그날의 학습노트 한 판 — 저장된 기록 + 임시저장본을 합쳐 이 기기 메모리에 둔다
+  function noteFor(iso) {
+    var d = R.isValidIso(iso) ? iso : R.todayStr();
+    if (noteCache[d]) return noteCache[d];
+    var cats = {};
+    R.studyOn(d).forEach(function (s) {
+      var c = cats[s.category] || (cats[s.category] = noteEmptyCat());
+      if (s.html) c.html += s.html;
+      else if (s.memo) c.html += '<div>' + R.esc(s.memo).replace(/\n/g, '</div><div>') + '</div>';
+      (s.photos || []).forEach(function (p) { c.photos.push(p); });
+      c.minutes += s.minutes;
+      c.savedMin += s.minutes;
+    });
+    var draftAt = '';
+    var draft = loadNoteDraft(d);
+    if (draft) {
+      Object.keys(draft.cats).forEach(function (cat) {
+        var x = draft.cats[cat] || {};
+        var cur = cats[cat] || noteEmptyCat();
+        cats[cat] = {
+          html: String(x.html || ''),
+          minutes: Math.max(0, Math.round(Number(x.minutes) || 0)),
+          photos: R.normPhotoList(x.photos),
+          savedMin: cur.savedMin || 0
+        };
+      });
+      draftAt = draft.at || '';
+    }
+    noteCache[d] = { cats: cats, dirty: !!draft, draftAt: draftAt };
+    return noteCache[d];
+  }
+
+  function noteCardOf(iso, cat) {
+    var box = noteFor(iso);
+    return box.cats[cat] || (box.cats[cat] = noteEmptyCat());
+  }
+
+  // 책벌레에 그날 담긴 흘듣·집듣·영어책·한글책
+  function bugStatusOf(iso) {
+    var ls = R.listeningOn(iso);
+    var bk = R.booksOn(iso);
+    function lsRow(type) {
+      var rows = ls.filter(function (l) { return l.type === type; });
+      return { n: rows.length, min: R.sum(rows, function (l) { return l.minutes; }) };
+    }
+    function bkRow(lang) {
+      var rows = bk.filter(function (b) { return b.lang === lang; });
+      return { n: rows.length, pages: R.sum(rows, function (b) { return b.pages; }) };
+    }
+    return { passive: lsRow('passive'), focus: lsRow('focus'), en: bkRow('en'), ko: bkRow('ko') };
+  }
+
+  function fmtDraftAt(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return (d.getMonth() + 1) + '/' + d.getDate() + ' ' +
+      (d.getHours() < 10 ? '0' : '') + d.getHours() + ':' +
+      (d.getMinutes() < 10 ? '0' : '') + d.getMinutes();
+  }
+
+  function noteTimeBarHtml(min) {
+    var m = Math.max(0, Math.round(Number(min) || 0));
+    var h = Math.floor(m / 60), mm = m % 60;
+    return '<div class="note-time" data-saved-min="' + m + '">' +
+      '<span class="nt-in"><input type="number" class="nh" inputmode="numeric" min="0" max="24" value="' + (h || '') + '" aria-label="시간"><span class="u">h</span></span>' +
+      '<span class="nt-in"><input type="number" class="nm" inputmode="numeric" min="0" max="59" value="' + (mm || '') + '" aria-label="분"><span class="u">m</span></span>' +
+      '<span class="nt-q">' +
+        [['5', '5m'], ['15', '15m'], ['30', '30m'], ['60', '1h']].map(function (q) {
+          return '<button type="button" data-act="note-time" data-n="' + q[0] + '">' + q[1] + '</button>';
+        }).join('') +
+        '<button type="button" data-act="note-time-none">안함</button>' +
+        '<button type="button" data-act="note-time-reset">정정</button>' +
+      '</span>' +
+    '</div>';
+  }
+
+  function notePhotosHtml(photos) {
+    return (photos || []).map(function (src) {
+      return '<span class="np-photo" data-src="' + R.esc(src) + '"><img src="' + R.esc(src) + '" alt="">' +
+        '<button type="button" data-act="note-photo-del" aria-label="사진 빼기">✕</button></span>';
+    }).join('');
+  }
+
+  function noteCardHtml(iso, def) {
+    var c = noteCardOf(iso, def.cat);
+    var color = R.STUDY_COLORS[def.cat] || '#A79B8F';
+    return '<section class="note-card" data-cat="' + R.esc(def.cat) + '">' +
+      '<div class="note-head">' +
+        '<span class="note-name"><i style="background:' + color + '"></i>' + def.label + '</span>' +
+        '<div class="note-tools">' +
+          '<button type="button" class="nbtn" data-act="note-photo" title="사진 첨부" aria-label="사진 첨부">📷</button>' +
+          '<button type="button" class="nbtn" data-act="note-find" title="책 검색" aria-label="책 검색">🔍</button>' +
+          '<button type="button" class="nbtn fw" data-act="note-bold" title="굵게" aria-label="굵게"><b>B</b></button>' +
+          '<button type="button" class="nbtn" data-act="note-size-open" title="글자 크기" aria-label="글자 크기">T</button>' +
+          '<button type="button" class="nbtn" data-act="note-color-open" title="글자 색" aria-label="글자 색"><i class="sw" style="background:' + color + '"></i></button>' +
+          '<input type="file" class="note-file" accept="image/*" multiple hidden>' +
+        '</div>' +
+      '</div>' +
+      '<div class="note-palette" hidden>' +
+        NOTE_SIZES.map(function (px) { return '<button type="button" data-act="note-size" data-px="' + px + '">' + px + '</button>'; }).join('') +
+      '</div>' +
+      '<div class="note-colors" hidden>' +
+        NOTE_COLORS.map(function (cc) {
+          return '<button type="button" class="cc" data-act="note-color" data-color="' + cc[0] + '" aria-label="' + cc[1] + '" title="' + cc[1] + '"><i style="background:' + cc[0] + '"></i></button>';
+        }).join('') +
+      '</div>' +
+      (def.noTime ? '' : noteTimeBarHtml(c.minutes)) +
+      '<div class="note-editor" contenteditable="true" role="textbox" aria-multiline="true" data-ph="' + R.esc(def.ph || '내용을 입력해 주세요') + '">' + (c.html || '') + '</div>' +
+      '<div class="note-photos">' + notePhotosHtml(c.photos) + '</div>' +
+      '<div class="note-findbox" hidden>' +
+        '<div class="ac-wrap">' +
+          '<input type="text" class="note-find-in" placeholder="내 기록·책장·책 목록에서 찾기" aria-label="책 검색어" autocomplete="off">' +
+        '</div>' +
+        '<div class="note-find-list"></div>' +
+      '</div>' +
+    '</section>';
+  }
+
+  function bugPanelHtml(iso) {
+    var st = bugStatusOf(iso);
+    var rows = [
+      ['흘려듣기', st.passive.n ? st.passive.n + '건 · ' + R.fmtMinShort(st.passive.min) : '미입력', !!st.passive.n],
+      ['집중듣기', st.focus.n ? st.focus.n + '건 · ' + R.fmtMinShort(st.focus.min) : '미입력', !!st.focus.n],
+      ['영어책', st.en.n ? st.en.n + '권 · ' + st.en.pages + '쪽' : '미입력', !!st.en.n],
+      ['한글책', st.ko.n ? st.ko.n + '권 · ' + st.ko.pages + '쪽' : '미입력', !!st.ko.n]
+    ];
+    return '<div class="bug-panel">' + rows.map(function (r) {
+      return '<div class="bug-row' + (r[2] ? ' on' : '') + '">' +
+        '<span class="bk">' + (r[2] ? '✓' : '○') + '</span>' +
+        '<span class="bn">' + r[0] + '</span>' +
+        '<span class="bv">' + r[1] + '</span>' +
+      '</div>';
+    }).join('') + '</div>';
+  }
+
+  function studyWriteView() {
+    noteCapture();  // 화면에 있던 내용을 먼저 담아 둔다 (화면에 없으면 지나감)
+    var iso = R.isValidIso(ui.studyDate) ? ui.studyDate : R.todayStr();
+    var ym = R.monthKey(ui.studyMonth || iso);
+    var box = noteFor(iso);
+    var stored = R.studyOn(iso);
+    var hasStored = stored.length > 0;
+    var extraHas = stored.some(function (s) {
+      return NOTE_EXTRA_CATS.some(function (def) { return def.cat === s.category; });
+    });
+
+    var nav = '<div class="note-cal-nav">' +
+      '<button type="button" class="icon-btn" data-act="note-year-prev" aria-label="이전 해">«</button>' +
+      '<button type="button" class="icon-btn" data-act="note-month-prev" aria-label="이전 달">‹</button>' +
+      '<div class="label">' + R.monthLabel(ym) + '</div>' +
+      '<button type="button" class="icon-btn" data-act="note-month-next" aria-label="다음 달">›</button>' +
+      '<button type="button" class="icon-btn" data-act="note-year-next" aria-label="다음 해">»</button>' +
+    '</div>';
+
+    return '<div class="card note-top">' +
+        nav +
+        (ui.noteCollapsed ? '' : calendarHtml(ym, iso) + bugPanelHtml(iso)) +
+        '<button type="button" class="btn import-btn block" data-act="note-import">' + R.fmtDateShort(iso) + ' 책벌레 불러오기</button>' +
+        '<button type="button" class="note-fold" data-act="note-fold" aria-label="' + (ui.noteCollapsed ? '달력 펼치기' : '달력 접기') + '">' + (ui.noteCollapsed ? '⌄' : '⌃') + '</button>' +
+      '</div>' +
+
+      '<div class="card note-form" id="noteForm" data-note-date="' + iso + '">' +
+        '<div class="note-bar">' +
+          '<button type="button" class="nb-cancel" data-act="note-cancel">취소</button>' +
+          '<span class="nb-date">' + R.fmtDateShort(iso) + '(' + R.weekdayName(iso) + ')</span>' +
+          (hasStored
+            ? '<button type="button" class="nb-draft" data-act="note-delete">삭제</button>' +
+              '<button type="button" class="nb-save" data-act="note-save">수정</button>'
+            : '<button type="button" class="nb-draft" data-act="note-draft">임시저장</button>' +
+              '<button type="button" class="nb-save" data-act="note-save">입력</button>') +
+        '</div>' +
+        (box.draftAt && box.dirty
+          ? '<p class="note-tip warn">임시저장해 둔 내용을 불러왔어요 (' + fmtDraftAt(box.draftAt) + '). <b>입력</b>을 누르면 기록으로 저장돼요.</p>'
+          : '') +
+        NOTE_CATS.map(function (def) { return noteCardHtml(iso, def); }).join('') +
+        '<details class="note-extra"' + (ui.noteExtraOpen || extraHas ? ' open' : '') + '>' +
+          '<summary>그 밖의 영역 (리딩 · 보카 · 교과 · 수학 · 한자)</summary>' +
+          NOTE_EXTRA_CATS.map(function (def) { return noteCardHtml(iso, def); }).join('') +
+        '</details>' +
+        '<p class="note-tip">사진과 글자 모양은 이 기기에 저장돼요. 구글 시트에는 글자만 들어가요.</p>' +
+        '<div class="note-actions">' +
+          '<button type="button" class="btn" data-act="note-draft">임시저장</button>' +
+          '<button type="button" class="btn primary" data-act="note-save">' + (hasStored ? '수정' : '입력') + '</button>' +
+        '</div>' +
+      '</div>';
+  }
+
+  // 화면의 카드 내용을 메모리(noteCache)로 담는다
+  function noteCapture() {
+    var form = $('#noteForm');
+    if (!form) { noteSkipCapture = false; return; }
+    if (noteSkipCapture) { noteSkipCapture = false; return; }
+    var iso = form.getAttribute('data-note-date');
+    if (!R.isValidIso(iso)) return;
+    var box = noteFor(iso);
+    var cats = {};
+    $$('.note-card', form).forEach(function (card) {
+      var cat = card.getAttribute('data-cat');
+      if (!cat) return;
+      var ed = $('.note-editor', card);
+      var bar = $('.note-time', card);
+      var min = 0;
+      if (bar) {
+        var hv = Number(($('.nh', bar) || {}).value) || 0;
+        var mv = Number(($('.nm', bar) || {}).value) || 0;
+        min = R.clamp(Math.round(hv), 0, 24) * 60 + R.clamp(Math.round(mv), 0, 59);
+      }
+      cats[cat] = {
+        html: ed ? ed.innerHTML : '',
+        minutes: min,
+        photos: $$('.np-photo', card).map(function (el) { return el.getAttribute('data-src'); }).filter(Boolean)
+      };
+    });
+    if (noteSig(cats) !== noteSig(box.cats)) box.dirty = true;
+    box.cats = cats;
+  }
+
+  // 사진 dataURL 을 통째로 비교하지 않도록 길이·개수로 가볍게 견준다
+  function noteSig(cats) {
+    return Object.keys(cats || {}).sort().map(function (k) {
+      var c = cats[k] || {};
+      var ph = c.photos || [];
+      return k + '|' + (c.minutes || 0) + '|' + (c.html || '').length + '|' + (c.html || '').slice(0, 80) + '|' +
+        ph.length + '|' + ph.reduce(function (a, p) { return a + String(p).length; }, 0);
+    }).join('~');
+  }
+
+  function noteMarkDirty() {
+    var form = $('#noteForm');
+    if (!form) return;
+    var iso = form.getAttribute('data-note-date');
+    if (R.isValidIso(iso)) noteFor(iso).dirty = true;
+  }
+
+  // 책벌레(읽은 책·듣기)를 그날 학습노트 카드로 불러온다
+  function noteImport() {
+    noteCapture();
+    var iso = R.isValidIso(ui.studyDate) ? ui.studyDate : R.todayStr();
+    var box = noteFor(iso);
+    function card(cat) { return box.cats[cat] || (box.cats[cat] = noteEmptyCat()); }
+
+    function addLines(c, lines) {
+      var html = c.html || '';
+      var added = 0;
+      lines.forEach(function (line) {
+        if (line.key && html.indexOf(line.key) >= 0) return;
+        html += '<div class="nrow">' + line.html + '</div>';
+        added += 1;
+      });
+      if (added) c.html = html;
+      return added;
+    }
+    function listenLines(rows, icon) {
+      return rows.map(function (l) {
+        var t = R.esc(l.title || '제목 없음');
+        return {
+          key: t,
+          html: '<span class="ntag">' + icon + '</span> <span>' + t + '</span>' +
+            (l.minutes ? ' <span class="nl">' + R.fmtMinShort(l.minutes) + '</span>' : '')
+        };
+      });
+    }
+    function bookLines(rows) {
+      return rows.map(function (b) {
+        var cover = b.isbn
+          ? '<img class="ncover" src="https://covers.openlibrary.org/b/isbn/' + encodeURIComponent(b.isbn) + '-M.jpg" alt="" loading="lazy">'
+          : '';
+        var tag = '[' + (b.level || R.LANGS[b.lang]) + ']';
+        return {
+          key: R.esc(b.title),
+          html: cover + '<span class="ntag">' + R.esc(tag) + '</span> <span>' + R.esc(b.title) + '</span>' +
+            (b.pages ? ' <span class="nl">' + b.pages + '쪽</span>' : '')
+        };
+      });
+    }
+
+    var ls = R.listeningOn(iso);
+    var bk = R.booksOn(iso);
+    var got = { listen: 0, books: 0 };
+    var passive = ls.filter(function (l) { return l.type === 'passive'; });
+    var focus = ls.filter(function (l) { return l.type === 'focus'; });
+    if (passive.length) {
+      var pc = card('흘듣');
+      got.listen += addLines(pc, listenLines(passive, '🎵'));
+      pc.minutes = R.sum(passive, function (l) { return l.minutes; });
+    }
+    if (focus.length) {
+      var fc = card('집듣');
+      got.listen += addLines(fc, listenLines(focus, '🎧'));
+      fc.minutes = R.sum(focus, function (l) { return l.minutes; });
+    }
+    var en = bk.filter(function (b) { return b.lang === 'en'; });
+    var ko = bk.filter(function (b) { return b.lang === 'ko'; });
+    if (en.length) got.books += addLines(card('영어책'), bookLines(en));
+    if (ko.length) got.books += addLines(card('한글책읽기'), bookLines(ko));
+
+    if (!got.listen && !got.books) {
+      toast(R.fmtDateShort(iso) + '에 불러올 책벌레 기록이 없어요. 먼저 책벌레에 담아 주세요');
+      return;
+    }
+    box.dirty = true;
+    noteSkipCapture = true;
+    render();
+    var bits = [];
+    if (got.books) bits.push('책 ' + got.books + '권');
+    if (got.listen) bits.push('듣기 ' + got.listen + '건');
+    toast('책벌레에서 ' + bits.join(' · ') + '을 불러왔어요' + (got.listen ? ' · 시간도 채웠어요' : ''));
+  }
+
+  function noteSave() {
+    var form = $('#noteForm');
+    if (!form) return;
+    var iso = form.getAttribute('data-note-date') || ui.studyDate;
+    noteCapture();
+    var box = noteFor(iso);
+    var items = [];
+    var photoCount = 0;
+    Object.keys(box.cats).forEach(function (cat) {
+      var c = box.cats[cat] || {};
+      var html = R.cleanStudyHtml(c.html);
+      var memo = R.htmlToText(html);
+      var minutes = R.isNoTimeCat(cat) ? 0 : R.clamp(Math.round(Number(c.minutes) || 0), 0, 1440);
+      var photos = R.normPhotoList(c.photos);
+      if (!minutes && !memo && !photos.length) return;
+      items.push({ category: cat, minutes: minutes, memo: memo, html: html, photos: photos });
+      photoCount += photos.length;
+    });
+    var had = R.studyOn(iso).length > 0;
+    if (!items.length) {
+      if (!had) { toast('시간이나 내용을 적어 주세요'); return; }
+      if (!confirm('이 날 학습노트를 비울까요? 저장돼 있던 기록이 지워져요.')) return;
+    }
+    var n = R.applyStudyNote(iso, items);
+    clearNoteDraft(iso);
+    delete noteCache[iso];
+    noteSkipCapture = true;
+    saveOrWarn();
+    render();
+    toast(had ? '학습노트를 고쳤어요' : '학습노트 ' + n + '개 영역을 저장했어요' +
+      (photoCount ? ' · 사진 ' + photoCount + '장' : ''));
+  }
+
+  function noteDraft() {
+    var form = $('#noteForm');
+    if (!form) return;
+    var iso = form.getAttribute('data-note-date') || ui.studyDate;
+    noteCapture();
+    var box = noteFor(iso);
+    var cats = {};
+    Object.keys(box.cats).forEach(function (cat) {
+      var c = box.cats[cat] || {};
+      var html = R.cleanStudyHtml(c.html);
+      var photos = R.normPhotoList(c.photos);
+      var minutes = R.clamp(Math.round(Number(c.minutes) || 0), 0, 1440);
+      if (!html && !minutes && !photos.length) return;
+      cats[cat] = { html: html, minutes: minutes, photos: photos };
+    });
+    if (!Object.keys(cats).length) { toast('먼저 내용을 적어 주세요'); return; }
+    if (!saveNoteDraftStore(iso, cats)) {
+      toast('임시저장 공간이 부족해요. 사진을 줄이거나 지난 임시저장을 지워 주세요');
+      return;
+    }
+    box.draftAt = new Date().toISOString();
+    box.dirty = false;
+    toast('임시저장했어요 · 입력을 누르면 기록으로 저장돼요');
+  }
+
+  function noteDelete() {
+    var form = $('#noteForm');
+    var iso = form ? form.getAttribute('data-note-date') : ui.studyDate;
+    if (!confirm(R.fmtDate(iso) + ' 학습노트를 지울까요? 되돌릴 수 없어요.')) return;
+    R.state.study = R.state.study.filter(function (s) { return s.date !== iso; });
+    clearNoteDraft(iso);
+    delete noteCache[iso];
+    noteSkipCapture = true;
+    saveOrWarn();
+    render();
+    toast('학습노트를 지웠어요');
+  }
+
+  function noteCancel() {
+    noteCapture();
+    var form = $('#noteForm');
+    var iso = form ? form.getAttribute('data-note-date') : ui.studyDate;
+    var box = noteFor(iso);
+    if (box.dirty && !confirm('저장하지 않은 내용을 버릴까요? 임시저장한 내용은 남아 있어요.')) return;
+    delete noteCache[iso];
+    noteSkipCapture = true;
+    render();
+    toast('작성하던 내용을 되돌렸어요');
+  }
+
+  /* ── 사진 첨부 (Canvas 로 줄여 저장) ── */
+  function noteShrink(file) {
+    return new Promise(function (resolve) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+          var scale = Math.min(1, 720 / w, 1200 / h);
+          var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+          var cv = document.createElement('canvas');
+          cv.width = cw; cv.height = ch;
+          var ctx = cv.getContext('2d');
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, cw, ch);
+          ctx.drawImage(img, 0, 0, cw, ch);
+          var out = cv.toDataURL('image/jpeg', 0.72);
+          if (out.length > 480000) out = cv.toDataURL('image/jpeg', 0.55);
+          URL.revokeObjectURL(url);
+          resolve(out.length < 500000 ? out : '');
+        } catch (e) { URL.revokeObjectURL(url); resolve(''); }
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); resolve(''); };
+      img.src = url;
+    });
+  }
+
+  function noteAddPhotos(input) {
+    var card = input.closest ? input.closest('.note-card') : null;
+    if (!card) return;
+    var strip = $('.note-photos', card);
+    if (!strip) return;
+    var files = Array.prototype.slice.call(input.files || []).filter(function (f) { return /^image\//.test(f.type); });
+    if (!files.length) { toast('사진 파일을 골라 주세요'); input.value = ''; return; }
+    var room = Math.max(0, NOTE_PHOTO_LIMIT - $$('.np-photo', card).length);
+    if (!room) { toast('사진은 한 영역에 ' + NOTE_PHOTO_LIMIT + '장까지 넣을 수 있어요'); input.value = ''; return; }
+    files = files.slice(0, room);
+    var done = 0, failed = 0;
+    function finish() {
+      input.value = '';
+      noteMarkDirty();
+      toast(done ? '사진 ' + done + '장을 넣었어요' : '사진을 넣지 못했어요');
+    }
+    files.forEach(function (file) {
+      noteShrink(file).then(function (src) {
+        if (!src) failed += 1;
+        else { strip.insertAdjacentHTML('beforeend', notePhotosHtml([src])); done += 1; }
+        if (done + failed === files.length) finish();
+      }).catch(function () {
+        failed += 1;
+        if (done + failed === files.length) finish();
+      });
+    });
+  }
+
+  /* ── 글자 모양 (굵게 · 크기 · 색) ── */
+  function noteRange() {
+    var sel = window.getSelection ? window.getSelection() : null;
+    if (sel && sel.rangeCount) {
+      var r = sel.getRangeAt(0);
+      var node = r.commonAncestorContainer;
+      var el = node && node.nodeType === 1 ? node : (node ? node.parentNode : null);
+      if (el && el.closest && el.closest('.note-editor')) return r;
+    }
+    if (noteSel.range) {
+      var a = noteSel.range.commonAncestorContainer;
+      var ae = a && a.nodeType === 1 ? a : (a ? a.parentNode : null);
+      if (ae && ae.closest && ae.closest('.note-editor')) return noteSel.range;
+    }
+    return null;
+  }
+
+  function noteWrap(styles) {
+    var r = noteRange();
+    if (!r || r.collapsed) { toast('글자를 먼저 골라 주세요'); return; }
+    var span = document.createElement('span');
+    Object.keys(styles).forEach(function (k) { span.style[k] = styles[k]; });
+    try {
+      span.appendChild(r.extractContents());
+      r.insertNode(span);
+    } catch (e) { return; }
+    var sel = window.getSelection();
+    var r2 = document.createRange();
+    r2.selectNodeContents(span);
+    sel.removeAllRanges();
+    sel.addRange(r2);
+    noteSel.range = r2.cloneRange();
+    noteMarkDirty();
+  }
+
+  function noteBold() {
+    var r = noteRange();
+    if (!r || r.collapsed) { toast('글자를 먼저 골라 주세요'); return; }
+    var ok = false;
+    try {
+      document.execCommand('styleWithCSS', false, true);
+      ok = document.execCommand('bold', false, null);
+    } catch (e) { ok = false; }
+    if (!ok) noteWrap({ fontWeight: '700' });
+    noteMarkDirty();
+  }
+
+  function noteFindRender(input) {
+    var card = input.closest ? input.closest('.note-card') : null;
+    var list = card ? $('.note-find-list', card) : null;
+    if (!list) return;
+    var q = String(input.value || '').trim();
+    if (!q) { list.innerHTML = '<p class="tiny muted nf-empty">제목·지은이로 찾아보세요.</p>'; return; }
+    var items = R.searchCatalog(q, 6);
+    if (!items.length) {
+      list.innerHTML = '<p class="tiny muted nf-empty">찾는 책이 없어요. 책벌레에 먼저 담아 두면 여기서 바로 넣을 수 있어요.</p>';
+      return;
+    }
+    list.innerHTML = items.map(function (e) {
+      var meta = [e.level, e.pages ? e.pages + '쪽' : '', e.author || ''].filter(Boolean).join(' · ');
+      return '<button type="button" class="nf-item" data-act="note-find-pick" data-title="' + R.esc(e.title) + '"' +
+        ' data-level="' + R.esc(e.level) + '" data-pages="' + (e.pages || '') + '">' +
+        '<span class="t">' + R.esc(e.title) + '</span>' +
+        (meta ? '<span class="m">' + R.esc(meta) + '</span>' : '') +
+      '</button>';
+    }).join('');
+  }
+
+  function noteInsertBook(btn) {
+    var card = btn.closest('.note-card');
+    if (!card) return;
+    var ed = $('.note-editor', card);
+    var title = btn.getAttribute('data-title') || '';
+    var level = btn.getAttribute('data-level') || '';
+    var pages = btn.getAttribute('data-pages') || '';
+    if (!ed || !title) return;
+    ed.insertAdjacentHTML('beforeend', '<div class="nrow"><span class="ntag">' + R.esc('[' + (level || '책') + ']') +
+      '</span> <span>' + R.esc(title) + '</span>' + (pages ? ' <span class="nl">' + R.esc(pages) + '쪽</span>' : '') + '</div>');
+    var fb = $('.note-findbox', card);
+    if (fb) fb.hidden = true;
+    var fi = card.querySelector('.note-find-in');
+    if (fi) fi.value = '';
+    noteMarkDirty();
+    toast('책을 넣었어요');
   }
 
   /* ══ 📊 통계 ═══════════════════════════ */
@@ -3182,6 +3875,9 @@
     ui.compare.code = '';
     ui.compare.url = '';
     ui.compare.name = '';
+    ui.studyMonth = R.monthKey(R.todayStr());
+    noteCache = {};
+    noteSkipCapture = false;
     resetSyncForProfile();
     closeSheet();
     render();
@@ -3613,7 +4309,7 @@
           '<li>홈 화면의 아이콘으로 앱처럼 열 수 있어요.</li>' +
         '</ol>' +
         '<div class="notice soft" style="margin-top:12px">기록은 이 브라우저(이 기기)에 저장돼요. 폰·PC를 함께 쓰려면 위의 <b>구글 시트 실시간 동기화</b>를 연결하거나 JSON 파일로 내려받아 옮겨 주세요. 사파리에서 <b>방문 기록 지우기</b>를 하면 기록도 지워질 수 있으니 가끔 꼭 백업해 주세요.</div>' +
-        '<p class="tiny muted" style="margin-top:12px">버전 2.0 · 책벌레 · 듣기 기록 · 학습노트(일·주·월·년) · 📊 통계(한 날 vs 안 한 날·월별 누적·내 독서 기록·단계별 분석표) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 📷 바코드 스캔·ISBN 찾기 · 인터넷에서 책 찾기 · 우리집책장(쪽수·인터넷 찾기·🎧 오디오) · 구글 시트 동기화 · 🌐 공용 책 사전 · 👤 프로필 분리 · 🤝 친구 비교 · 백업</p>' +
+        '<p class="tiny muted" style="margin-top:12px">버전 2.1 · 책벌레(빠른 기록·정렬) · 듣기 기록 · 📝 학습노트 쓰기(달력·책벌레 불러오기·사진·글자 모양·시간 버튼)·보기(일·주·월·년) · 📊 통계(한 날 vs 안 한 날·월별 누적·내 독서 기록·단계별 분석표) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 📷 바코드 스캔·ISBN 찾기 · 인터넷에서 책 찾기 · 우리집책장(쪽수·인터넷 찾기·🎧 오디오) · 구글 시트 동기화 · 🌐 공용 책 사전 · 👤 프로필 분리 · 🤝 친구 비교 · 백업</p>' +
       '</div>';
   }
 
@@ -3656,6 +4352,7 @@
       ui.compare.code = '';
       ui.compare.url = '';
       ui.compare.name = '';
+      noteCache = {};
       resetSyncForProfile();
       closeSheet();
       render();
@@ -3813,6 +4510,45 @@
       openSheet('책 추가', bookFormHtml(null), 'book-new');
       return;
     }
+    /* ── ✏️ 빠른 책 기록 ── */
+    if (act === 'book-sort') {
+      ui.bookSort = btn.getAttribute('data-val') || 'recent';
+      render();
+      return;
+    }
+    if (act === 'quick-scan') {
+      // 바코드는 책 추가 창의 ISBN 칸으로 들어간다
+      openSheet('책 추가', bookFormHtml(null), 'book-new');
+      setTimeout(function () { openScanner(); }, 260);
+      return;
+    }
+    if (act === 'quick-new') {
+      openSheet('책 추가', bookFormHtml({
+        lang: 'ko', title: String(ui.quickQ || ''), series: '', author: '', publisher: '',
+        pages: '', level: '', category: '', status: 'done', rating: 0, date: R.todayStr(), memo: ''
+      }), 'book-new');
+      return;
+    }
+    if (act === 'quick-add') {
+      var qa = quickState.items[Number(btn.getAttribute('data-i'))];
+      if (!qa) return;
+      openSheet('읽은 책 기록', bookFormHtml({
+        lang: qa.lang === 'en' ? 'en' : 'ko', title: qa.title, series: qa.series || '',
+        author: qa.author || '', publisher: qa.publisher || '', pages: qa.pages || '',
+        level: qa.level || '', category: R.CATEGORIES.indexOf(qa.category) >= 0 ? qa.category : '',
+        status: 'done', rating: 0, date: R.todayStr(), memo: '', isbn: qa.isbn || ''
+      }), 'book-new');
+      return;
+    }
+    if (act === 'quick-wish') {
+      var qw = quickState.items[Number(btn.getAttribute('data-i'))];
+      if (!qw) return;
+      var qwRes = R.toggleWish(qw);
+      saveOrWarn();
+      refreshQuickResults();
+      toast(qwRes.on ? '🛒 찜에 담았어요 · 도서관 갈 때 모아 볼 수 있어요' : '찜을 풀었어요');
+      return;
+    }
     /* ── 📚 책 목록 ── */
     if (act === 'list-wish') {
       var lw = listState.items[Number(btn.getAttribute('data-i'))];
@@ -3940,6 +4676,100 @@
       render(); return;
     }
 
+    /* ── 📝 학습노트 쓰기 ── */
+    if (act === 'note-pane') {
+      noteCapture();
+      ui.studyPane = btn.value === 'view' ? 'view' : 'write';
+      noteSkipCapture = true;
+      render();
+      return;
+    }
+    if (act === 'note-fold') {
+      noteCapture();
+      ui.noteCollapsed = !ui.noteCollapsed;
+      noteSkipCapture = true;
+      render();
+      return;
+    }
+    if (act === 'note-month-prev' || act === 'note-month-next' || act === 'note-year-prev' || act === 'note-year-next') {
+      noteCapture();
+      var nDir = (act === 'note-month-next' || act === 'note-year-next') ? 1 : -1;
+      var nMonths = /year/.test(act) ? nDir * 12 : nDir;
+      var nBase = shiftMonth(ui.studyMonth || R.monthKey(ui.studyDate), nMonths);
+      var nDay = Number(String(ui.studyDate).slice(8)) || 1;
+      var nMax = new Date(Number(nBase.slice(0, 4)), Number(nBase.slice(5, 7)), 0).getDate();
+      ui.studyMonth = nBase;
+      ui.studyDate = nBase + '-' + String(Math.min(nDay, nMax)).padStart(2, '0');
+      noteSkipCapture = true;
+      render();
+      return;
+    }
+    if (act === 'note-import') { noteImport(); return; }
+    if (act === 'note-save') { noteSave(); return; }
+    if (act === 'note-draft') { noteDraft(); return; }
+    if (act === 'note-delete') { noteDelete(); return; }
+    if (act === 'note-cancel') { noteCancel(); return; }
+    if (act === 'note-photo') {
+      var phIn = $('.note-file', btn.closest('.note-card'));
+      if (phIn) phIn.click();
+      return;
+    }
+    if (act === 'note-photo-del') {
+      var phEl = btn.closest('.np-photo');
+      if (phEl && phEl.parentNode) phEl.parentNode.removeChild(phEl);
+      noteMarkDirty();
+      return;
+    }
+    if (act === 'note-bold') { noteBold(); return; }
+    if (act === 'note-size-open' || act === 'note-color-open') {
+      var nCard = btn.closest('.note-card');
+      if (nCard) {
+        var pal = $('.note-palette', nCard);
+        var cols = $('.note-colors', nCard);
+        if (pal) pal.hidden = (act === 'note-size-open') ? !pal.hidden : true;
+        if (cols) cols.hidden = (act === 'note-color-open') ? !cols.hidden : true;
+      }
+      return;
+    }
+    if (act === 'note-size') {
+      noteWrap({ fontSize: (btn.getAttribute('data-px') || '16') + 'px' });
+      var palRow = btn.closest('.note-palette');
+      if (palRow) palRow.hidden = true;
+      return;
+    }
+    if (act === 'note-color') {
+      noteWrap({ color: btn.getAttribute('data-color') || '#38302A' });
+      var colRow = btn.closest('.note-colors');
+      if (colRow) colRow.hidden = true;
+      return;
+    }
+    if (act === 'note-time' || act === 'note-time-none' || act === 'note-time-reset') {
+      var tBar = btn.closest('.note-time');
+      if (tBar) {
+        var hIn = $('.nh', tBar), mIn = $('.nm', tBar);
+        var tMin = (Number(hIn && hIn.value) || 0) * 60 + (Number(mIn && mIn.value) || 0);
+        if (act === 'note-time') tMin += Number(btn.getAttribute('data-n')) || 0;
+        else if (act === 'note-time-none') tMin = 0;
+        else tMin = Number(tBar.getAttribute('data-saved-min')) || 0;
+        tMin = R.clamp(tMin, 0, 1440);
+        if (hIn) hIn.value = Math.floor(tMin / 60) || '';
+        if (mIn) mIn.value = (tMin % 60) || '';
+        noteMarkDirty();
+      }
+      return;
+    }
+    if (act === 'note-find') {
+      var fCard = btn.closest('.note-card');
+      var fBox = fCard ? $('.note-findbox', fCard) : null;
+      if (fBox) {
+        fBox.hidden = !fBox.hidden;
+        var fIn = $('.note-find-in', fBox);
+        if (fIn && !fBox.hidden) fIn.focus();
+      }
+      return;
+    }
+    if (act === 'note-find-pick') { noteInsertBook(btn); return; }
+
     /* ── 📊 통계 ── */
     if (act === 'stats-period') {
       var sp = btn.value;
@@ -4051,8 +4881,11 @@
       return;
     }
     if (act === 'sel-day') {
+      noteCapture();
       ui.studyDate = btn.getAttribute('data-date') || R.todayStr();
+      ui.studyMonth = R.monthKey(ui.studyDate);
       ui.studyMode = 'day';
+      noteSkipCapture = true;
       render(); return;
     }
     if (act === 'cal-prev' || act === 'cal-next') {
@@ -4370,6 +5203,7 @@
       }
       // 🌐 공용 책 사전에는 책 정보만 보낸다 (읽은 날짜·별점·메모·출판사·시리즈 제외)
       if (sharedUrl() && f5.get('shareCatalog')) contributeBook(data);
+      ui.quickQ = '';
       saveOrWarn(); closeSheet(); render();
       toast(kind === 'book-new' ? '책을 기록했어요' : '수정했어요');
       return;
@@ -4441,6 +5275,10 @@
 
   function onChange(e) {
     var t = e.target;
+    if (t && t.classList && t.classList.contains('note-file')) {
+      noteAddPhotos(t);
+      return;
+    }
     if (t && t.getAttribute && t.getAttribute('data-act') === 'stats-series') {
       var sgrp = t.getAttribute('data-group');
       var skey = t.getAttribute('data-key');
@@ -4519,6 +5357,19 @@
   }
 
   function onInput(e) {
+    var tg = e.target;
+    if (tg.classList && tg.classList.contains('note-find-in')) {
+      noteFindRender(tg);
+      return;
+    }
+    if (tg.id === 'quickSearch') {
+      ui.quickQ = tg.value;
+      refreshQuickResults();
+      return;
+    }
+    if (tg.closest && tg.closest('#noteForm')) {
+      noteMarkDirty();
+    }
     if (e.target.id === 'bookSearch') {
       ui.bookFilter.q = e.target.value;
       refreshBookList();
@@ -4663,6 +5514,16 @@
       }
     });
 
+    /* 학습노트 쓰기: 툴바 버튼을 눌러도 방금 고른 글자 범위가 살아 있게 기억해 둔다 */
+    document.addEventListener('selectionchange', function () {
+      var sel = document.getSelection ? document.getSelection() : null;
+      if (!sel || !sel.rangeCount) return;
+      var r = sel.getRangeAt(0);
+      var node = r.commonAncestorContainer;
+      var el = node && node.nodeType === 1 ? node : (node ? node.parentNode : null);
+      if (el && el.closest && el.closest('.note-editor')) noteSel.range = r.cloneRange();
+    });
+
     window.addEventListener('hashchange', function () {
       var tab = location.hash.replace('#', '');
       if (TABS.indexOf(tab) >= 0 && tab !== ui.tab) setTab(tab);
@@ -4732,6 +5593,10 @@
       fromUrl: initCompareFromUrl
     },
     forms: { book: bookFormHtml, shelf: shelfFormHtml, listen: listenFormHtml, study: studyFormHtml, batch: batchStudyHtml },
+    note: {
+      view: studyWriteView, import: noteImport, save: noteSave, draft: noteDraft,
+      capture: noteCapture, box: noteFor, status: bugStatusOf, cache: function () { return noteCache; }
+    },
     stats: {
       view: viewStats, practice: statsPracticeCard, monthly: statsMonthlyCard,
       books: statsBookRecordCard, levels: statsLevelCard, table: levelTableHtml

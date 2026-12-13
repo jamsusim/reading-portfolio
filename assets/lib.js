@@ -58,7 +58,7 @@
   // 영어는 다섯 가지로 나눠 기록하고, 통계에서는 합계도 함께 본다
   var ENGLISH_CATS = ['영어책', '흘듣', '집듣', '리딩', '보카'];
   var LEGACY_ENGLISH = '영어'; // 예전 기록에 남아 있는 '영어' 항목 (지우지 않고 영어 합계에 포함)
-  var NO_TIME_CATS = ['엄마공부', '메모']; // 시간 없이 메모만 남기는 항목
+  var NO_TIME_CATS = ['메모']; // 시간 없이 메모만 남기는 항목 (엄마공부는 학습노트에서 시간도 적는다)
   var BOOK_LANG_CATS = { '한글책읽기': 'ko', '영어책': 'en' }; // 이 줄에서는 책도 함께 담을 수 있다
 
   var STUDY_CATS = ENGLISH_CATS.concat(['한글책읽기', '교과', '수학', '연산', '음미체', '한자', '엄마공부', '메모']);
@@ -272,14 +272,97 @@
     };
   }
 
+  /* 학습노트 한 줄.
+     memo 는 늘 '글자만' 담는다(통계·CSV·구글 시트·검색이 쓰는 값).
+     글자 모양(굵게·크기·색)과 사진은 html·photos 에 따로 담아 이 기기에만 두고,
+     시트로 보낼 때는 글자만 넘긴다(buildSyncPayload). */
   function normStudy(s) {
+    var html = cleanStudyHtml(s && s.html);
+    var memo = html ? htmlToText(html) : String((s && s.memo) || '').trim();
     return {
-      id: s.id || uid('st'),
-      date: isValidIso(s.date) ? s.date : todayStr(),
-      category: isValidStudyCat(s.category) ? s.category : '교과',
-      minutes: clamp(Math.round(num(s.minutes)), 0, 1440),
-      memo: String(s.memo || '').trim()
+      id: (s && s.id) || uid('st'),
+      date: (s && isValidIso(s.date)) ? s.date : todayStr(),
+      category: (s && isValidStudyCat(s.category)) ? s.category : '교과',
+      minutes: clamp(Math.round(num(s && s.minutes)), 0, 1440),
+      memo: memo.slice(0, 4000),
+      html: html,
+      photos: normPhotoList(s && s.photos)
     };
+  }
+
+  /* ── 학습노트 글자 모양·사진 ─────────────────
+     붙여 넣은 글에 섞여 들어오는 태그를 걸러 낸다. 허용한 태그만 남기고,
+     onclick 같은 속성·스크립트·바깥 주소로 연결되는 링크는 지운다. */
+  var NOTE_HTML_MAX = 20000;
+  var NOTE_PHOTO_MAX = 8;
+  var NOTE_ALLOWED = /^(DIV|P|BR|SPAN|FONT|B|STRONG|I|EM|U|S|STRIKE|SUB|SUP|UL|OL|LI|H1|H2|H3|H4|BLOCKQUOTE|IMG|A|CODE|PRE|HR)$/;
+
+  function cleanStudyHtml(html) {
+    var s = String(html == null ? '' : html);
+    if (!s) return '';
+    if (s.length > NOTE_HTML_MAX) s = s.slice(0, NOTE_HTML_MAX);
+    if (!/<[a-z!/]/i.test(s)) return esc(s).replace(/\n/g, '<br>');
+    try {
+      var box = document.createElement('div');
+      box.innerHTML = s;
+      Array.prototype.slice.call(box.querySelectorAll('script,style,iframe,object,embed,link,meta,form,input,textarea,button,select,svg,math,video,audio,source')).forEach(function (el) {
+        if (el.parentNode) el.parentNode.removeChild(el);
+      });
+      Array.prototype.slice.call(box.querySelectorAll('*')).forEach(function (el) {
+        if (!NOTE_ALLOWED.test(el.tagName)) {
+          var t = document.createTextNode(el.textContent || '');
+          if (el.parentNode) el.parentNode.replaceChild(t, el);
+          return;
+        }
+        Array.prototype.slice.call(el.attributes).forEach(function (at) {
+          var n = String(at.name || '').toLowerCase();
+          var v = String(at.value || '');
+          if (/^on/.test(n)) { el.removeAttribute(at.name); return; }
+          if (n === 'style') {
+            if (/expression|javascript:|behaviou?r|url\s*\(|@import/i.test(v)) el.removeAttribute('style');
+            else el.setAttribute('style', v.slice(0, 300));
+            return;
+          }
+          if (n === 'href') {
+            if (/^https?:/i.test(v)) el.setAttribute('href', v); else el.removeAttribute('href');
+            return;
+          }
+          if (n === 'src') {
+            if (/^(https?:|data:image\/)/i.test(v)) el.setAttribute('src', v); else el.removeAttribute('src');
+            return;
+          }
+          if (n === 'class' || n === 'title' || n === 'alt' || n === 'target' || n === 'rel' || n === 'data-src') return;
+          el.removeAttribute(at.name);
+        });
+        if (el.tagName === 'IMG' && !el.getAttribute('src') && el.parentNode) el.parentNode.removeChild(el);
+        if (el.tagName === 'A') { el.setAttribute('target', '_blank'); el.setAttribute('rel', 'noopener noreferrer'); }
+      });
+      return box.innerHTML.slice(0, NOTE_HTML_MAX);
+    } catch (e) {
+      return esc(String(s).replace(/<[^>]*>/g, ' ')).slice(0, 4000);
+    }
+  }
+
+  // 글자 모양이 담긴 HTML 에서 사람이 읽는 글자만 뽑는다 (통계·시트·CSV·검색용)
+  function htmlToText(html) {
+    var s = String(html == null ? '' : html);
+    if (!s) return '';
+    if (!/<[a-z!/]/i.test(s)) return s.trim();
+    try {
+      var box = document.createElement('div');
+      box.innerHTML = s.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(div|p|li|h[1-6]|blockquote|tr)>/gi, '\n');
+      var t = box.textContent || '';
+      return t.replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    } catch (e) {
+      return s.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+  }
+
+  function normPhotoList(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter(function (x) {
+      return typeof x === 'string' && /^data:image\/(png|jpe?g|webp);base64,/i.test(x) && x.length < 500000;
+    }).slice(0, NOTE_PHOTO_MAX);
   }
 
   function isValidStudyCat(c) { return STUDY_CATS.indexOf(c) >= 0 || c === LEGACY_ENGLISH; }
@@ -1937,6 +2020,32 @@
     return added;
   }
 
+  /* 학습노트 쓰기 한 판을 통째로 저장 — 그날의 학습 줄을 지우고 새로 담는다.
+     items: [{ category, minutes, memo, html, photos }]  (저장은 부르는 쪽에서 save())
+     다른 화면(한 번에 입력·하나씩 추가)에서 만든 그날 기록도 함께 지워지므로,
+     쓰기 화면은 그날의 모든 영역 카드를 늘 그려 두고 그대로 되돌려 담는다. */
+  function applyStudyNote(date, items) {
+    var d = isValidIso(date) ? date : todayStr();
+    var keep = state.study.filter(function (s) { return s.date !== d; });
+    var added = 0;
+    (items || []).forEach(function (it) {
+      if (!it || !isValidStudyCat(it.category)) return;
+      var entry = normStudy({
+        date: d,
+        category: it.category,
+        minutes: isNoTimeCat(it.category) ? 0 : it.minutes,
+        memo: it.memo,
+        html: it.html,
+        photos: it.photos
+      });
+      if (!entry.minutes && !entry.memo && !entry.photos.length) return;
+      keep.push(entry);
+      added += 1;
+    });
+    state.study = keep;
+    return added;
+  }
+
   // 그날 읽은 책을 책벌레에 바로 담기 (같은 날 같은 제목은 한 번만)
   function addBooksForDay(date, lang, items) {
     var d = isValidIso(date) ? date : todayStr();
@@ -2603,7 +2712,14 @@
       },
       books: state.books,
       listening: state.listening,
-      studyLogs: state.study,
+      // 시트에는 글자만 넘긴다 — 학습노트의 글자 모양(HTML)과 사진(dataURL)은
+      // 시트 한 칸 한도를 넘기고 사람이 읽을 표에도 필요 없어 뺀다
+      studyLogs: state.study.map(function (s) {
+        return {
+          id: s.id, date: s.date, category: s.category,
+          minutes: s.minutes, memo: String(s.memo || '').slice(0, 2000)
+        };
+      }),
       shelf: state.shelf,
       catalog: state.catalog
     };
@@ -3167,6 +3283,8 @@
     mergeSearchResults: mergeSearchResults, normSearchItem: normSearchItem,
     guessLang: guessLang, cleanAuthor: cleanAuthor, isbnOf: isbnOf, stripTags: stripTags,
     addStudyBatch: addStudyBatch, addBooksForDay: addBooksForDay, saveDayBatch: saveDayBatch,
+    applyStudyNote: applyStudyNote, cleanStudyHtml: cleanStudyHtml, htmlToText: htmlToText,
+    normPhotoList: normPhotoList,
     importCatalogText: importCatalogText,
     booksOn: booksOn, listeningOn: listeningOn, studyOn: studyOn,
     normBook: normBook, normListening: normListening, normStudy: normStudy, normShelf: normShelf,
