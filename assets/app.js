@@ -414,17 +414,18 @@
       var m = Math.max(0, Math.round(Number(ui.bwListen.minutes) || 0));
       timeRow = '<div class="bw-timerow">' +
           '<span class="k">들린 시간</span>' +
+          '<span class="bw-minwrap"><input type="number" id="bwMinutes" inputmode="numeric" min="0" max="1440"' +
+            ' value="' + (m || '') + '" aria-label="들린 시간(분)"><span>분</span></span>' +
           '<div class="bw-mchips">' +
-            [5, 10, 15, 20, 30, 45, 60].map(function (n) {
+            [5, 10, 15, 20, 30, 60].map(function (n) {
               return '<button type="button" class="bw-mchip' + (m === n ? ' on' : '') + '" data-act="bw-min" data-n="' + n + '">' + n + '</button>';
             }).join('') +
-            '<span class="bw-minwrap"><input type="number" id="bwMinutes" inputmode="numeric" min="0" max="1440"' +
-              ' value="' + (m || '') + '" aria-label="들린 시간(분)"><span>분</span></span>' +
           '</div>' +
         '</div>';
     }
 
     return head + drow + search + timeRow +
+      (book ? '<div class="bw-direct"><button type="button" class="link-btn" data-act="bw-direct">＋ 목록에 없는 책은 직접 추가</button></div>' : '') +
       (ui.bwFindOpen ? bwFindPanelHtml(area) : '') +
       '<div class="bw-results" id="bwResults">' + bwResultsHtml(area) + '</div>';
   }
@@ -479,8 +480,12 @@
 
   function bwListenLocal(q) {
     var key = String(q || '').trim().toLowerCase();
+    var want = bwArea() === 'passive' ? 'passive' : 'focus';
     var seen = {}, out = [];
-    R.state.listening.slice().sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); })
+    R.state.listening.slice().sort(function (a, b) {
+      var as = a.type === want ? 0 : 1, bs = b.type === want ? 0 : 1;
+      return as - bs || String(b.date).localeCompare(String(a.date));
+    })
       .forEach(function (l) {
         var t = String(l.title || '').trim();
         if (!t) return;
@@ -548,9 +553,10 @@
     if (e.minutes) bits.push('최근 ' + R.fmtMin(e.minutes));
     if (e.date) bits.push(R.fmtDateShort(e.date));
     if (e.shelf) bits.push('내 책장');
+    var icon = bwArea() === 'passive' ? '🎵' : '🎧';
     return '<div class="bw-res">' +
       '<div class="bw-res-main">' +
-        '<div class="bw-res-t"><span class="bw-lv ls" aria-hidden="true">🎧</span>' + R.esc(e.title) + '</div>' +
+        '<div class="bw-res-t"><span class="bw-lv ls" aria-hidden="true">' + icon + '</span>' + R.esc(e.title) + '</div>' +
         (bits.length ? '<div class="bw-res-m">' + R.esc(bits.join(' · ')) + '</div>' : '') +
       '</div>' +
       '<button type="button" class="bw-add" data-act="bw-add" data-i="' + i + '">오늘 듣기</button>' +
@@ -610,9 +616,6 @@
       '</div>';
     }
     if (bwState.err) out2 += '<p class="bw-hint">' + R.esc(bwState.err) + '</p>';
-    if (bwState.items.length) {
-      out2 += '<div class="bw-direct"><button type="button" class="link-btn" data-act="bw-direct">＋ 찾는 책이 없어요 · 직접 추가</button></div>';
-    }
     return out2;
   }
 
