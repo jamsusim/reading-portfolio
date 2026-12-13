@@ -256,7 +256,9 @@
       status: b.status === 'reading' ? 'reading' : 'done',
       rating: clamp(Math.round(num(b.rating)), 0, 5),
       date: isValidIso(b.date) ? b.date : todayStr(),
-      memo: String(b.memo || '').trim()
+      memo: String(b.memo || '').trim(),
+      // 📍 형광팬: 읽은책목록에서 중요하거나 좋아하는 책을 노란 줄로 표시
+      highlight: !!b.highlight
     };
   }
 
