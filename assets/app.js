@@ -2243,7 +2243,12 @@
   var isbnState = { seq: 0, busy: false, lastIsbn: '', lastFilled: {} };
   var scanState = {
     open: false, tier: '', stream: null, detector: null, loop: 0,
-    facing: 'environment', html5: null, libPromise: null, starting: false,
+    facing: 'environment',   // 언제나 후면(기본) 카메라 — 전면으로 바꾸는 단추는 두지 않는다
+    html5: null, libPromise: null, starting: false,
+    cameras: [],        // Html5Qrcode.getCameras() 로 받은 [{id, label}]
+    cameraId: '',       // 지금 열려 있는 카메라 deviceId (getCameras 로 열었을 때)
+    torch: false,       // 🔦 손전등 켜짐 여부
+    torchOk: '',        // '' 아직 모름 · 'yes' 지원 · 'no' 지원 안 함
     target: ''          // 'bw' 이면 책벌레 입력 화면으로 결과를 보낸다
   };
 
@@ -2327,12 +2332,136 @@
     if (video) { video.hidden = true; }
     var box = $('#scanReader');
     if (box) { box.hidden = true; box.innerHTML = ''; }
-    var sw = $('#scanSwitch');
-    if (sw) sw.hidden = true;
+    scanTorchReset();
+  }
+
+  /* ── 🔦 플래시(손전등) ─────────────────────────
+     html5-qrcode 는 #scanReader 안에 <video> 를 만들고, 네이티브 경로는 #scanVideo 를 쓴다.
+     후면 카메라에서만 켤 수 있어 지원 여부를 확인해 지원되면 단추를 보여 준다. */
+  function scanVideoTrack() {
+    if (scanState.stream) {
+      try {
+        var own = scanState.stream.getVideoTracks();
+        if (own && own.length) return own[0];
+      } catch (e) { /* 무시 */ }
+    }
+    var box = $('#scanReader');
+    var video = (box && box.querySelector) ? box.querySelector('video') : null;
+    if (!video) video = $('#scanVideo');
+    var stream = video && video.srcObject;
+    if (!stream || typeof stream.getVideoTracks !== 'function') return null;
+    var tracks = stream.getVideoTracks();
+    return tracks && tracks.length ? tracks[0] : null;
+  }
+
+  function scanTorchBtn() { return $('#scanTorch'); }
+
+  // 트랙이 어느 쪽을 보고 있는지 — 'environment'(후면)/'user'(전면)/''(모름)
+  function scanTrackFacing() {
+    var track = scanVideoTrack();
+    if (!track || typeof track.getSettings !== 'function') return '';
+    try {
+      var s = track.getSettings();
+      return (s && s.facingMode) || '';
+    } catch (e) { return ''; }
+  }
+
+  // 기기가 torch 를 지원하는지 — 라이브러리(getRunningTrackCapabilities) → 트랙(getCapabilities) 순
+  function scanTorchCaps() {
+    var caps = null;
+    var qr = scanState.html5;
+    if (scanState.tier === 'html5' && qr && typeof qr.getRunningTrackCapabilities === 'function') {
+      try { caps = qr.getRunningTrackCapabilities(); } catch (e) { caps = null; }
+    }
+    if (!caps) {
+      var track = scanVideoTrack();
+      if (track && typeof track.getCapabilities === 'function') {
+        try { caps = track.getCapabilities(); } catch (e) { caps = null; }
+      }
+    }
+    return caps && typeof caps === 'object' ? caps : null;
+  }
+
+  function scanTorchRefresh() {
+    var running = scanState.tier === 'native' || scanState.tier === 'html5';
+    var caps = running ? scanTorchCaps() : null;
+    var knows = !!(caps && ('torch' in caps));
+    if (knows) scanState.torchOk = caps.torch ? 'yes' : 'no';
+    if (!running) { scanState.torch = false; scanState.torchOk = ''; }
+    var show;
+    if (!running || scanState.torchOk === 'no') show = false;
+    else if (scanState.torchOk === 'yes') show = true;
+    // 지원 여부를 알려 주지 않는 브라우저(아이폰 Safari) — 전면이 아니면 보여 주고 누를 때 시도한다
+    else show = scanTrackFacing() !== 'user';
+    var btn = scanTorchBtn();
+    if (btn) {
+      btn.hidden = !show;
+      btn.textContent = scanState.torch ? '💡 플래시 끄기' : '🔦 플래시';
+      if (btn.classList) btn.classList.toggle('on', !!scanState.torch);
+    }
+    return show;
+  }
+
+  function scanTorchSet(on) {
+    var want = !!on;
+    var qr = scanState.html5;
+    var track = scanVideoTrack();
+    var apply = null;
+    if (scanState.tier === 'html5' && qr && typeof qr.applyVideoConstraints === 'function') {
+      apply = function () { return qr.applyVideoConstraints({ advanced: [{ torch: want }] }); };
+    } else if (track && typeof track.applyConstraints === 'function') {
+      apply = function () { return track.applyConstraints({ advanced: [{ torch: want }] }); };
+    }
+    if (!apply) return Promise.reject(new Error('torch'));
+    return Promise.resolve().then(apply).then(function () {
+      scanState.torch = want;
+      scanState.torchOk = 'yes';
+      scanTorchRefresh();
+      return true;
+    }, function (err) {
+      scanState.torch = false;
+      if (want) {
+        scanState.torchOk = 'no';
+        scanMsg('이 기기·브라우저에서는 플래시를 켤 수 없어요. 밝은 곳에서 비춰 주세요.', 'warn');
+      }
+      scanTorchRefresh();
+      throw err;
+    });
+  }
+
+  function toggleScannerTorch() {
+    if (!scanState.open) return Promise.resolve(false);
+    return scanTorchSet(!scanState.torch).catch(function () { return false; });
+  }
+
+  // 스캔을 닫거나 카메라를 다시 열 때 플래시 상태를 되돌린다
+  function scanTorchReset() {
+    if (scanState.torch) {
+      try {
+        var qr = scanState.html5;
+        var track = scanVideoTrack();
+        var p = null;
+        if (scanState.tier === 'html5' && qr && typeof qr.applyVideoConstraints === 'function') {
+          p = qr.applyVideoConstraints({ advanced: [{ torch: false }] });
+        } else if (track && typeof track.applyConstraints === 'function') {
+          p = track.applyConstraints({ advanced: [{ torch: false }] });
+        }
+        if (p && p.catch) p.catch(function () {});
+      } catch (e) { /* 무시 */ }
+    }
+    scanState.torch = false;
+    scanState.torchOk = '';
+    var btn = scanTorchBtn();
+    if (btn) {
+      btn.hidden = true;
+      btn.textContent = '🔦 플래시';
+      if (btn.classList) btn.classList.remove('on');
+    }
   }
 
   function closeScanner() {
     scanState.open = false;
+    scanTorchReset();   // 카메라를 끄기 전에 손전등부터 끈다
     scanLoopStop();
     scanStopCamera();
     var qr = scanState.html5;
@@ -2370,6 +2499,7 @@
   var PHOTO_TIP = '아래 📷 사진 찍어 스캔을 누르면 카메라 없이도 바코드를 읽을 수 있어요.';
 
   function scanFail(err) {
+    scanTorchReset();
     scanStopCamera();
     var name = errText(err);
     var denied = cameraBlocked(err);
@@ -2380,13 +2510,14 @@
       : missing || insecure
         ? '이 브라우저에서는 카메라를 바로 열 수 없어요. ' + PHOTO_TIP
         : '카메라를 열지 못했어요. ' + PHOTO_TIP, 'warn');
-    var sw = $('#scanSwitch');
-    if (sw) sw.hidden = true;
+    scanState.tier = '';
+    scanTorchRefresh();
   }
 
   /* html5-qrcode 로 카메라를 한 번 열어 본다.
-     cameraIdOrConfig 는 'environment'/'user' 문자열이나 카메라 deviceId 문자열이어야 한다.
-     (2.3.8 의 createVideoConstraints 는 { ideal: … } 를 받으면 무조건 던진다) */
+     cameraIdOrConfig 는 카메라 deviceId 문자열이거나 { facingMode: 'environment' | { exact: … } } 객체.
+     문자열은 라이브러리에서 { deviceId: { exact: … } } 로 쓰인다 — facingMode 로 쓰려면 객체로 넘겨야 한다.
+     ({ facingMode: { ideal: … } } 는 2.3.8 의 createVideoConstraints 가 던진다) */
   function html5Try(cameraIdOrConfig) {
     var box = $('#scanReader');
     if (!box || typeof window.Html5Qrcode === 'undefined') return Promise.reject(new Error('sdk'));
@@ -2423,17 +2554,53 @@
     });
   }
 
-  // 백·후면 카메라를 이름으로 못 잡는 기기에서 한 번 더 시도할 카메라 목록
-  function html5Cameras() {
+  // 카메라 목록 — 아이폰은 [전면, 후면] 순서로 오고, 권한을 허용해야 이름이 붙는다
+  function scanLoadCameras() {
     if (typeof window.Html5Qrcode === 'undefined' || typeof window.Html5Qrcode.getCameras !== 'function') {
-      return Promise.resolve([]);
+      return Promise.resolve(scanState.cameras || []);
     }
     return Promise.resolve()
       .then(function () { return window.Html5Qrcode.getCameras(); })
       .then(function (list) {
-        return (list || []).map(function (c) { return c && c.id; }).filter(function (id) { return !!id; });
+        var cams = (list || []).filter(function (c) { return c && c.id; })
+          .map(function (c) { return { id: c.id, label: String(c.label || '') }; });
+        if (cams.length) scanState.cameras = cams;
+        return scanState.cameras || [];
       })
-      .catch(function () { return []; });
+      .catch(function () { return scanState.cameras || []; });
+  }
+
+  var SCAN_BACK_LABEL = /(back|rear|environment|world|후면|뒷면|뒤쪽)/i;
+  var SCAN_FRONT_LABEL = /(front|user|facetime|selfie|전면|앞면|셀카)/i;
+
+  /* 후면(기본) 카메라 고르기 —
+     ① 이름에 back/rear/environment/후면이 든 카메라 ② 목록의 마지막(아이폰은 후면이 마지막)
+     ③ 전면이 아닌 카메라 ④ 그래도 없으면 마지막 카메라 */
+  function pickBackCamera(cams) {
+    var list = cams || [];
+    var i;
+    for (i = 0; i < list.length; i++) {
+      if (SCAN_BACK_LABEL.test(list[i].label || '')) return list[i];
+    }
+    for (i = list.length - 1; i >= 0; i--) {
+      if (!SCAN_FRONT_LABEL.test(list[i].label || '')) return list[i];
+    }
+    return list.length ? list[list.length - 1] : null;
+  }
+
+  // 열렸는데 전면이면(트랙 설정 facingMode=user) 후면 deviceId 로 한 번 더 열어 본다
+  function scanEnsureBack() {
+    if (scanTrackFacing() !== 'user') return Promise.resolve(false);
+    return scanLoadCameras().then(function (cams) {
+      var pick = pickBackCamera(cams);
+      if (!pick || !pick.id || SCAN_FRONT_LABEL.test(pick.label || '')) return false;
+      return scanStopHtml5().then(function () { return html5Try(pick.id); }).then(function () {
+        scanState.cameraId = pick.id;
+        return true;
+      }, function (err) {
+        return Promise.reject(err);
+      });
+    });
   }
 
   // 돌고 있는 html5 스캔을 멈추고 화면을 비운다 (사진 스캔은 카메라 스캔과 함께 못 돌린다)
@@ -2459,9 +2626,16 @@
     if (box) box.hidden = true;
     if (video) video.hidden = false;
     scanMsg('카메라를 여는 중…');
-    return navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { facingMode: { ideal: scanState.facing } }
+    // 후면(기본) 카메라로만 연다 — exact 로 먼저, 후면이 없는 기기(데스크톱)면 느슨하게
+    var grab = function (v) {
+      return navigator.mediaDevices.getUserMedia({ audio: false, video: v });
+    };
+    return grab({ facingMode: { exact: scanState.facing } }).catch(function (err) {
+      if (cameraBlocked(err)) throw err;
+      return grab({ facingMode: { ideal: scanState.facing } });
+    }).catch(function (err) {
+      if (cameraBlocked(err)) throw err;
+      return grab({ facingMode: scanState.facing });
     }).then(function (stream) {
       scanState.stream = stream;
       if (!video) throw new Error('video');
@@ -2478,8 +2652,7 @@
         try { scanState.detector = new window.BarcodeDetector(); } catch (e2) { throw new Error('detector'); }
       }
       scanMsg('책 뒤쪽 ISBN 바코드를 네모 안에 맞춰 주세요');
-      var sw = $('#scanSwitch');
-      if (sw) sw.hidden = false;
+      scanTorchRefresh();
       scanNativeLoop();
     }).catch(function (err) {
       // BarcodeDetector가 실제로는 동작하지 않는 브라우저면 라이브러리로 한 번 더
@@ -2539,19 +2712,29 @@
 
   function runHtml5Scan() {
     scanMsg('카메라를 여는 중…');
-    // facingMode 는 'environment'/'user' 문자열로 넘긴다.
-    // ({ ideal: … } 로 넘기면 html5-qrcode 가 예외를 던져 카메라가 아예 열리지 않는다 — 아이폰 Safari)
-    return html5Try(scanState.facing).catch(function (err) {
+    /* 후면(기본) 카메라로만 연다.
+       ① { facingMode: { exact: 'environment' } } — 아이폰 Safari 에서 확실히 후면
+          (문자열 'environment' 는 라이브러리가 deviceId 로 읽어 실패하고, 그 폴백이 전면 카메라였다)
+       ② getCameras() 에서 back/rear/environment/후면 이름이거나 마지막 카메라의 deviceId
+       ③ 후면이 없는 기기(데스크톱 웹캠)에서는 느슨한 facingMode */
+    scanState.cameraId = '';
+    return html5Try({ facingMode: { exact: scanState.facing } }).catch(function (err) {
       if (cameraBlocked(err)) throw err;      // 권한 거부면 다른 카메라로도 안 되니 바로 안내
-      return html5Cameras().then(function (ids) {
-        var id = ids && ids[0];
-        if (!id || id === scanState.facing) throw err;
-        return html5Try(id);
+      return scanLoadCameras().then(function (cams) {
+        var pick = pickBackCamera(cams);
+        if (!pick || !pick.id) throw err;
+        return html5Try(pick.id).then(function () {
+          scanState.cameraId = pick.id;
+        }, function (err2) {
+          if (cameraBlocked(err2)) throw err2;
+          return html5Try({ facingMode: scanState.facing });
+        });
       });
     }).then(function () {
+      return scanEnsureBack();   // 열린 화면이 전면이면 후면으로 한 번 더
+    }).then(function () {
       scanMsg('책 뒤쪽 ISBN 바코드를 네모 안에 맞춰 주세요');
-      var sw = $('#scanSwitch');
-      if (sw) sw.hidden = false;
+      scanTorchRefresh();
       return true;
     }, function (err) {
       scanFail(err);
@@ -2570,28 +2753,13 @@
     if (!cameraAvailable()) {
       scanState.tier = 'file';
       scanMsg('이 브라우저에서는 카메라를 바로 열 수 없어요. ' + PHOTO_TIP, 'warn');
-      var sw0 = $('#scanSwitch');
-      if (sw0) sw0.hidden = true;
+      scanTorchReset();
       return;
     }
     scanMsg('카메라를 여는 중… 권한을 물으면 허용을 눌러 주세요');
     var native = typeof window !== 'undefined' && 'BarcodeDetector' in window && typeof window.BarcodeDetector === 'function';
     if (native) startNativeScan();
     else startHtml5Scan();
-  }
-
-  function switchScannerCamera() {
-    if (!scanState.open) return;
-    scanState.facing = scanState.facing === 'environment' ? 'user' : 'environment';
-    scanMsg('카메라를 바꾸는 중…');
-    var tier = scanState.tier;
-    if (tier === 'native') {
-      scanStopCamera();
-      startNativeScan();
-      return;
-    }
-    if (tier === 'file') { scanFail(new Error('camera')); return; }
-    scanStopHtml5().then(function () { if (scanState.open) runHtml5Scan(); });
   }
 
   /* 인앱 브라우저·카메라 권한 거부에서도 되는 길 — 찍어 둔 사진에서 바코드를 읽는다.
@@ -6979,8 +7147,8 @@
     if (scanCloseBtn) scanCloseBtn.addEventListener('click', closeScanner);
     var scanCancelBtn = $('#scanCancel');
     if (scanCancelBtn) scanCancelBtn.addEventListener('click', closeScanner);
-    var scanSwitchBtn = $('#scanSwitch');
-    if (scanSwitchBtn) scanSwitchBtn.addEventListener('click', switchScannerCamera);
+    var scanTorchClick = $('#scanTorch');
+    if (scanTorchClick) scanTorchClick.addEventListener('click', function () { toggleScannerTorch(); });
     var scanPhotoBtn = $('#scanPhoto');
     if (scanPhotoBtn) scanPhotoBtn.addEventListener('click', function () {
       var input = $('#scanPhotoInput');
@@ -7188,8 +7356,8 @@
       state: function () { return isbnState; }
     },
     scan: {
-      open: openScanner, close: closeScanner, switchCamera: switchScannerCamera,
-      state: function () { return scanState; },
+      open: openScanner, close: closeScanner, torch: toggleScannerTorch, torchSet: scanTorchSet,
+      state: function () { return scanState; }, pickBack: pickBackCamera, cameras: scanLoadCameras,
       fromCode: isbnFromCode, pick: pickScannedIsbn, found: scanFound,
       photo: scanPhoto, runHtml5: runHtml5Scan, message: function () {
         var el = $('#scanMsg'); return el ? el.textContent : '';

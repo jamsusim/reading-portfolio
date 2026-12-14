@@ -606,10 +606,15 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
 /* 카메라가 안 열리는 브라우저(인앱 브라우저·권한 거부)에서도 되는 길 — 사진으로 찍어 읽기 */
 .scan-photo-row { padding-top: 12px; }
 .scan-actions .btn.scan-photo {
-  flex: 1; padding: 11px 12px; font-size: 14px; font-weight: 600;
+  flex: 2; padding: 11px 12px; font-size: 14px; font-weight: 600;
   background: rgba(127, 209, 164, .18); border-color: rgba(127, 209, 164, .55); color: #EAFBF1;
 }
 .scan-actions .btn.scan-photo:hover { background: rgba(127, 209, 164, .3); }
+/* 🔦 플래시(손전등) — 사진 단추 왼쪽에 나란히, 켜지면 노란 빛으로 */
+.scan-actions .btn.scan-torch { flex: 1; padding: 11px 8px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.scan-actions .btn.scan-torch.on {
+  background: rgba(255, 214, 102, .3); border-color: rgba(255, 214, 102, .7); color: #FFF6D8;
+}
 /* Html5Qrcode.scanFile 이 쓰는 숨은 칸 — 화면에는 보이지 않지만 자리는 차지한다 */
 .scan-file-reader {
   position: absolute; left: 0; bottom: 0; width: 1px; height: 1px;

@@ -131,10 +131,10 @@
     </div>
     <p class="scan-msg" id="scanMsg" aria-live="polite">카메라를 준비하고 있어요…</p>
     <div class="scan-actions scan-photo-row">
+      <button type="button" class="btn scan-torch" id="scanTorch" hidden>🔦 플래시</button>
       <button type="button" class="btn scan-photo" id="scanPhoto">📷 사진 찍어 스캔</button>
     </div>
     <div class="scan-actions">
-      <button type="button" class="btn" id="scanSwitch" hidden>🔄 카메라 전환</button>
       <button type="button" class="btn" id="scanCancel">닫기</button>
     </div>
     <input type="file" id="scanPhotoInput" accept="image/*" capture="environment" hidden>
