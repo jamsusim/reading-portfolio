@@ -28,6 +28,11 @@
     bwListQ: '',                     // 읽은책목록 검색어
     bwListLevel: '',                 // 읽은책목록 단계 필터
     bwTake: 20,                      // 한 번에 보여 줄 줄 수 (100개씩보기)
+    bwWhen: 'all',                   // 읽은책목록 기간: all · today · d1 · d2 · d3 · week · range
+    bwFrom: '',                      // 기간 직접 고르기 — 시작일
+    bwTo: '',                        // 기간 직접 고르기 — 끝일
+    bwTodayOpen: false,              // 입력 화면 '오늘 입력 내용보기' 펼침
+    bwTipOpen: false,                // 입력 화면 '바코드가 안 찍혀요~' 도움말 펼침
     bwListen: { minutes: 20 },       // 듣기 입력에서 고른 들린 시간
     quickQ: '',                      // (예전) 빠른 책 검색어
     studyDate: R.todayStr(),
@@ -344,12 +349,13 @@
 
   function viewBooks() {
     var area = bwArea();
-    var sub = ['input', 'list', 'my', 'goal'].indexOf(ui.bwSub) >= 0 ? ui.bwSub : 'input';
+    var sub = ['input', 'list', 'my', 'treasure', 'goal'].indexOf(ui.bwSub) >= 0 ? ui.bwSub : 'input';
     var body = sub === 'input' ? bwInputHtml(area)
       : sub === 'list' ? bwListHtml(area)
         : sub === 'my' ? bwMyHtml(area)
-          : bwGoalHtml(area);
-    return '<div class="bw">' + bwAreaBar() + bwSubBar(area, sub) + '<div class="bw-body">' + body + '</div></div>';
+          : sub === 'treasure' ? bwTreasureHtml(area)
+            : bwGoalHtml(area);
+    return '<div class="bw" data-area="' + area + '">' + bwAreaBar() + bwSubBar(area, sub) + '<div class="bw-body">' + body + '</div></div>';
   }
 
   function bwAreaBar() {
@@ -366,9 +372,10 @@
 
   function bwSubBar(area, sub) {
     var listLabel = (area === 'focus' || area === 'passive') ? '들은목록' : '읽은책목록';
-    var labels = { input: '입력', list: listLabel, my: 'My기록', goal: '도전!' };
+    var goalLabel = area === 'ko' ? '도전! 한글책' : area === 'en' ? '도전! 영어책' : '도전!';
+    var labels = { input: '입력', list: listLabel, my: 'My기록', treasure: 'My보물', goal: goalLabel };
     return '<div class="bw-sbar" role="tablist" aria-label="책벌레 화면">' +
-      ['input', 'list', 'my', 'goal'].map(function (k) {
+      ['input', 'list', 'my', 'treasure', 'goal'].map(function (k) {
         var on = k === sub;
         return '<button type="button" role="tab" class="bw-stab' + (on ? ' on' : '') + '"' +
           ' aria-selected="' + on + '" data-act="bw-sub" data-val="' + k + '">' + labels[k] + '</button>';
@@ -425,9 +432,126 @@
     }
 
     return head + drow + search + timeRow +
+      bwReadingNowHtml(area) +
+      (book ? bwTipHtml() : '') +
       (book ? '<div class="bw-direct"><button type="button" class="link-btn" data-act="bw-direct">＋ 목록에 없는 책은 직접 추가</button></div>' : '') +
       (ui.bwFindOpen ? bwFindPanelHtml(area) : '') +
-      '<div class="bw-results" id="bwResults">' + bwResultsHtml(area) + '</div>';
+      '<div class="bw-results" id="bwResults">' + bwResultsHtml(area) + '</div>' +
+      bwTodayHtml(area) +
+      bwGoalBanner(area);
+  }
+
+  /* ── 입력 화면 가운데: 읽는 중 · 바코드 도움말 · 오늘 입력 내용 · 도전 배너 ── */
+
+  // 잠수네처럼 '읽는 중'인 책을 검색칸 바로 아래에 모아 두고 한 번에 마무리한다
+  function bwReadingNowHtml(area) {
+    if (area !== 'ko' && area !== 'en') return '';
+    var list = R.state.books.filter(function (b) { return b.lang === area && b.status === 'reading'; })
+      .sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
+    if (!list.length) return '';
+    return '<div class="bw-reading">' +
+        '<div class="bw-reading-h"><span class="chip">읽는 중</span>' +
+          '<span class="tiny">〈읽는 중〉인 책은 다 읽어야 쪽수·권수에 잡혀요.</span></div>' +
+        list.map(function (b) {
+          return '<div class="bw-reading-row">' +
+            '<div class="bw-row-main">' +
+              '<div class="bw-row-t">' +
+                (b.level ? '<span class="bw-lv ' + (b.lang === 'en' ? 'en' : 'ko') + '">' + R.esc(b.level) + '</span>' : '') +
+                R.esc(b.title) +
+                (b.series ? ' <span class="bw-series">(' + R.esc(b.series) + ')</span>' : '') +
+              '</div>' +
+              '<div class="bw-row-m">' +
+                R.esc([b.author, b.publisher, '담은날 ' + bwDateShort(b.date), b.pages ? b.pages + '쪽' : ''].filter(Boolean).join(' | ')) +
+              '</div>' +
+            '</div>' +
+            '<button type="button" class="bw-add" data-act="bw-finish" data-id="' + b.id + '">다 읽었어요</button>' +
+          '</div>';
+        }).join('') +
+      '</div>';
+  }
+
+  // 바코드가 안 읽힐 때의 안내 (잠수네와 같은 내용)
+  function bwTipHtml() {
+    var open = !!ui.bwTipOpen;
+    return '<div class="bw-tip' + (open ? ' open' : '') + '">' +
+        '<button type="button" class="bw-tip-h" data-act="bw-tip" aria-expanded="' + open + '">' +
+          '<span>책에 바코드가 있는데 스마트폰으로 안 찍혀요~</span>' +
+          '<i aria-hidden="true">' + (open ? '⌃' : '⌄') + '</i>' +
+        '</button>' +
+        (open ? '<div class="bw-tip-b">' +
+          '<p><b>1.</b> UPC 표시가 있는 경우, 바코드 검색이 안 됩니다. <b>[ISBN]</b> 숫자로 검색해 주세요.</p>' +
+          '<p><b>2.</b> 그래도 안 되면 책 뒤쪽 ISBN 13자리를 검색칸에 그대로 적으면 같은 책을 찾아요.</p>' +
+          '<p><b>3.</b> 국내 책은 국립중앙도서관 ISBN으로, 영어책은 Google Books·Open Library로 찾아요.</p>' +
+        '</div>' : '') +
+      '</div>';
+  }
+
+  // 오늘 담은 내용을 그 자리에서 확인 (잠수네 '오늘 입력 내용보기 + My 책등록목록')
+  function bwTodayHtml(area) {
+    var book = (area === 'ko' || area === 'en');
+    var t = R.todayStr();
+    var rows = book
+      ? R.state.books.filter(function (b) { return b.lang === area && b.date === t; })
+      : R.state.listening.filter(function (l) { return l.type === area && l.date === t; });
+    var n = rows.length;
+    var open = !!ui.bwTodayOpen;
+    var body = '';
+    if (open) {
+      if (!n) {
+        body = '<p class="bw-hint">오늘 담은 ' + BW_LABEL[area] + '이 아직 없어요. 위에서 찾아 <b>' + (book ? '오늘 읽기' : '오늘 듣기') + '</b>를 누르면 여기에 쌓여요.</p>';
+      } else {
+        body = '<div class="bw-today-list">' + rows.map(function (r) {
+          if (book) {
+            return '<div class="bw-today-row">' +
+                '<div class="bw-today-t">' +
+                  (r.level ? '<span class="bw-lv ' + (r.lang === 'en' ? 'en' : 'ko') + '">' + R.esc(r.level) + '</span>' : '') +
+                  R.esc(r.title || '제목 없음') +
+                  (r.status === 'reading' ? ' <span class="bw-reading-tag">읽는중</span>' : '') +
+                '</div>' +
+                '<div class="bw-today-m">' + R.esc([r.pages ? r.pages + '쪽' : '', r.author].filter(Boolean).join(' | ')) + '</div>' +
+              '</div>';
+          }
+          return '<div class="bw-today-row">' +
+              '<div class="bw-today-t">' + R.esc(r.title || '제목 없음') + '</div>' +
+              '<div class="bw-today-m">' + R.fmtMin(r.minutes) + '</div>' +
+            '</div>';
+        }).join('') + '</div>' +
+        '<button type="button" class="btn small block" data-act="bw-goto-list">' + (book ? '읽은책목록' : '들은목록') + '에서 전체 보기</button>';
+      }
+    }
+    return '<div class="bw-today">' +
+        '<button type="button" class="bw-today-h" data-act="bw-today" aria-expanded="' + open + '">' +
+          '<span>오늘 입력 내용보기' + (n ? ' <b>' + n + '건</b>' : '') + ' + My ' + (book ? '책' : '듣기') + '등록목록' + (n ? '<i class="dot" aria-hidden="true"></i>' : '') + '</span>' +
+          '<i aria-hidden="true">' + (open ? '⌃' : '⌄') + '</i>' +
+        '</button>' +
+        body +
+      '</div>';
+  }
+
+  // 화면 맨 아래 도전 진행 배너 (누르면 도전! 화면으로)
+  function bwGoalBanner(area) {
+    var S = R.state;
+    var prof = R.activeProfile();
+    var name = (prof && prof.name) || R.DEFAULT_PROFILE_NAME || '우리 아이';
+    var line, sub;
+    if (area === 'ko' || area === 'en') {
+      var goal = Math.max(1, area === 'ko' ? S.settings.goalKo : S.settings.goalEn);
+      var st = R.bookStats();
+      var done = area === 'ko' ? st.koBooks : st.enBooks;
+      var pct = Math.min(100, Math.round(done / goal * 100));
+      line = '도전! ' + BW_LABEL[area] + ' ' + goal.toLocaleString() + '권 읽기';
+      sub = done.toLocaleString() + '권 읽음 · ' + pct + '%' + (pct >= 100 ? ' 🎉' : ' 진행중입니다');
+    } else {
+      var m = R.monthKey(R.todayStr());
+      var rows = S.listening.filter(function (l) { return l.type === area && R.monthKey(l.date) === m; });
+      line = BW_LABEL[area] + ' 기록';
+      sub = '이번 달 ' + rows.length + '건 · ' + R.fmtMinShort(R.sum(rows, function (l) { return l.minutes; }));
+    }
+    return '<button type="button" class="bw-gbanner" data-act="bw-go-goal">' +
+        '<span class="n">' + R.esc(name) + '</span>' +
+        '<span class="l">' + R.esc(line) + '</span>' +
+        '<span class="s">' + R.esc(sub) + '</span>' +
+      '</button>';
   }
 
   // 입력 화면 맨 위 '오늘 읽기' 한 번으로 담을 수 있는 후보 — 내 기록·책장·책 목록·공용 사전·베스트
@@ -873,12 +997,57 @@
     return (area === 'ko' || area === 'en') ? bwBookListHtml(area) : bwListenListHtml(area);
   }
 
+  // 잠수네 읽은책목록 위의 기간 칩 — 오늘 · D-1 · D-2 · D-3 · 1주일 · 직접 고른 기간
+  function bwWhenRange() {
+    var t = R.todayStr();
+    var w = ui.bwWhen || 'all';
+    if (w === 'today') return [t, t];
+    if (w === 'd1') return [R.shiftDays(t, -1), R.shiftDays(t, -1)];
+    if (w === 'd2') return [R.shiftDays(t, -2), R.shiftDays(t, -2)];
+    if (w === 'd3') return [R.shiftDays(t, -3), R.shiftDays(t, -3)];
+    if (w === 'week') return [R.shiftDays(t, -6), t];
+    if (w === 'range') {
+      var a = R.isValidIso(ui.bwFrom) ? ui.bwFrom : '';
+      var b = R.isValidIso(ui.bwTo) ? ui.bwTo : '';
+      if (a && b && a > b) { var tmp = a; a = b; b = tmp; }
+      return [a, b];
+    }
+    return ['', ''];
+  }
+
+  function bwInRange(iso, range) {
+    var d = String(iso || '');
+    if (!range[0] && !range[1]) return true;
+    if (range[0] && d < range[0]) return false;
+    if (range[1] && d > range[1]) return false;
+    return true;
+  }
+
+  function bwWhenChips() {
+    var w = ui.bwWhen || 'all';
+    var items = [['all', '전체'], ['today', '오늘'], ['d1', 'D-1'], ['d2', 'D-2'], ['d3', 'D-3'], ['week', '1주일'], ['range', '기간']];
+    return '<div class="bw-when">' +
+        items.map(function (it) {
+          return '<button type="button" class="bw-dchip' + (w === it[0] ? ' on' : '') + '" data-act="bw-when" data-val="' + it[0] + '">' + it[1] + '</button>';
+        }).join('') +
+        (w === 'range'
+          ? '<span class="bw-range">' +
+            '<input type="date" id="bwFrom" value="' + R.esc(R.isValidIso(ui.bwFrom) ? ui.bwFrom : '') + '" aria-label="기간 시작일">' +
+            '<span>~</span>' +
+            '<input type="date" id="bwTo" value="' + R.esc(R.isValidIso(ui.bwTo) ? ui.bwTo : '') + '" aria-label="기간 끝일">' +
+          '</span>'
+          : '') +
+      '</div>';
+  }
+
   function bwBookPack(lang) {
     var q = String(ui.bwListQ || '').trim().toLowerCase();
     var lv = ui.bwListLevel || '';
+    var range = bwWhenRange();
     var all = R.state.books.filter(function (b) { return b.lang === lang; });
     var list = all.filter(function (b) {
       if (lv && b.level !== lv) return false;
+      if (!bwInRange(b.date, range)) return false;
       if (!q) return true;
       return [b.title, b.series, b.author, b.publisher, b.isbn, b.level].join(' ').toLowerCase().indexOf(q) >= 0;
     }).sort(bookSorter());
@@ -902,7 +1071,8 @@
     var levelOpts = '<option value="">단계 전체</option>' + R.LEVELS[lang].map(function (v) {
       return '<option value="' + R.esc(v) + '"' + (v === lv ? ' selected' : '') + '>' + R.esc(v) + '</option>';
     }).join('');
-    return '<div class="bw-lbar">' +
+    return bwWhenChips() +
+      '<div class="bw-lbar">' +
         '<div class="search-wrap">' +
           '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>' +
           '<input type="search" id="bwListQ" value="' + R.esc(ui.bwListQ) + '" placeholder="제목·지은이·출판사 검색" aria-label="읽은책 검색">' +
@@ -925,9 +1095,22 @@
       '<div class="bw-list" id="bwListWrap">' + pack.rows + '</div>';
   }
 
+  function bwDateShort(iso) {
+    if (!R.isValidIso(iso)) return '';
+    var p = iso.split('-');
+    return p[0].slice(2) + '-' + p[1] + '-' + p[2];
+  }
+
+  function bwRateFace(v) {
+    var r = R.RATES.filter(function (x) { return x.v === Number(v); })[0];
+    if (!r) return '';
+    return '<span class="bw-rate" aria-label="별점 ' + Number(v) + '점" title="' + R.esc(r.label) + '">' + r.face + '<b>' + Number(v) + '</b></span>';
+  }
+
   function bwBookRow(b) {
     var hl = b.highlight === true;
-    var meta = [b.author, b.publisher, b.pages ? b.pages + '쪽' : ''].filter(Boolean).join(' | ');
+    var meta = [b.author, b.publisher].filter(Boolean).join(' | ');
+    var reading = b.status === 'reading';
     return '<div class="bw-row">' +
       '<div class="bw-row-main">' +
         '<div class="bw-row-t">' +
@@ -935,11 +1118,12 @@
           '<span class="bw-tt' + (hl ? ' marked' : '') + '">' + R.esc(b.title || '제목 없음') + '</span>' +
           (b.series ? ' <span class="bw-series">(' + R.esc(b.series) + ')</span>' : '') +
         '</div>' +
-        '<div class="bw-row-m">' +
-          (meta ? R.esc(meta) + ' | ' : '') + R.esc(R.fmtDateShort(b.date)) +
-          (b.status === 'reading' ? ' · 읽는중' : '') +
-          (b.rating ? ' · ' + starsHtml(b.rating) : '') +
-        '</div>' +
+        (meta ? '<div class="bw-row-m">' + R.esc(meta) + '</div>' : '') +
+      '</div>' +
+      '<div class="bw-row-side">' +
+        (reading ? '<span class="bw-reading-tag">읽는중</span>' : '<span class="d">' + R.esc(bwDateShort(b.date)) + '</span>') +
+        '<span class="p">' + (b.pages ? b.pages + '쪽' : '&nbsp;') + '</span>' +
+        (b.rating ? bwRateFace(b.rating) : '<span class="r empty" aria-hidden="true">&nbsp;</span>') +
       '</div>' +
       '<div class="bw-row-acts">' +
         '<button type="button" class="bw-ibtn hlbtn' + (hl ? ' on' : '') + '" data-act="bw-hl" data-id="' + b.id + '"' +
@@ -953,8 +1137,10 @@
   function bwListenPack(area) {
     var type = area === 'passive' ? 'passive' : 'focus';
     var q = String(ui.bwListQ || '').trim().toLowerCase();
+    var range = bwWhenRange();
     var all = R.state.listening.filter(function (l) { return l.type === type; });
     var list = all.filter(function (l) {
+      if (!bwInRange(l.date, range)) return false;
       if (!q) return true;
       return [l.title, l.memo, l.date].join(' ').toLowerCase().indexOf(q) >= 0;
     }).sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || b.minutes - a.minutes; });
@@ -967,8 +1153,12 @@
           '<div class="bw-row-main">' +
             '<div class="bw-row-t"><span class="bw-lv ls" aria-hidden="true">' + (l.type === 'passive' ? '🎵' : '🎧') + '</span>' +
               '<span class="bw-tt">' + R.esc(l.title || '제목 없음') + '</span></div>' +
-            '<div class="bw-row-m">' + R.fmtMin(l.minutes) + ' | ' + R.esc(R.fmtDateShort(l.date)) +
-              (l.memo ? ' · ' + R.esc(l.memo) : '') + '</div>' +
+            (l.memo ? '<div class="bw-row-m">' + R.esc(l.memo) + '</div>' : '') +
+          '</div>' +
+          '<div class="bw-row-side">' +
+            '<span class="d">' + R.esc(bwDateShort(l.date)) + '</span>' +
+            '<span class="p">' + R.esc(R.fmtMin(l.minutes)) + '</span>' +
+            (l.rating ? bwRateFace(l.rating) : '<span class="r empty" aria-hidden="true">&nbsp;</span>') +
           '</div>' +
           '<div class="bw-row-acts">' +
             '<button type="button" class="bw-ibtn" data-act="edit-listen" data-id="' + l.id + '" aria-label="수정" title="수정">✎</button>' +
@@ -990,7 +1180,8 @@
 
   function bwListenListHtml(area) {
     var pack = bwListenPack(area);
-    return '<div class="bw-lbar">' +
+    return bwWhenChips() +
+      '<div class="bw-lbar">' +
         '<div class="search-wrap">' +
           '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>' +
           '<input type="search" id="bwListQ" value="' + R.esc(ui.bwListQ) + '" placeholder="제목·메모 검색" aria-label="들은 기록 검색">' +
@@ -1053,14 +1244,170 @@
 
   /* ── 도전! ─────────────────────────── */
 
-  function bwGoalHtml() {
+  function bwGoalHtml(area) {
     var S = R.state;
     var st = R.bookStats();
+    var lang = area === 'en' ? 'en' : 'ko';
     return '<div class="bw-goals">' +
+      bwGoalHead(lang) +
       bwGoalCard('ko', '한글책', st.koBooks, Math.max(1, S.settings.goalKo), st.koPages) +
       bwGoalCard('en', '영어책', st.enBooks, Math.max(1, S.settings.goalEn), st.enPages) +
-      '<p class="bw-hint">목표 권수는 <b>설정·백업</b>에서 바꿀 수 있어요.</p>' +
+      bwGoalTable(lang) +
+      '<p class="bw-hint">목표 권수는 <b>설정·백업</b>에서 바꿀 수 있어요. 위 표는 ' + R.LANGS[lang] + ' 읽은 책 전체를 단계·영역으로 나눠 센 거예요.</p>' +
     '</div>';
+  }
+
+  function bwDotDate(iso) {
+    if (!R.isValidIso(iso)) return '';
+    var p = iso.split('-');
+    return "'" + p[0].slice(2) + '.' + Number(p[1]) + '.' + Number(p[2]);
+  }
+
+  function bwDaysBetween(a, b) {
+    var d1 = Date.parse(a + 'T00:00:00');
+    var d2 = Date.parse(b + 'T00:00:00');
+    if (isNaN(d1) || isNaN(d2)) return 0;
+    return Math.round((d2 - d1) / 86400000);
+  }
+
+  // 잠수네 '도전! 한글책' 맨 위 — 목표·기간·남은 날짜·진행률
+  function bwGoalHead(lang) {
+    var S = R.state;
+    var st = R.bookStats();
+    var goal = Math.max(1, lang === 'ko' ? S.settings.goalKo : S.settings.goalEn);
+    var done = lang === 'ko' ? st.koBooks : st.enBooks;
+    var rg = R.academicYearRange(R.academicYearOf(R.todayStr()));
+    var totalDays = bwDaysBetween(rg.from, rg.to) + 1;
+    var left = Math.max(0, bwDaysBetween(R.todayStr(), rg.to));
+    var pct = Math.min(999, Math.round(done / goal * 1000) / 10);
+    return '<div class="card bw-ghead">' +
+        '<div class="g1">도전! ' + R.LANGS[lang] + ' ' + goal.toLocaleString() + '권 읽기</div>' +
+        '<div class="g2">' + bwDotDate(rg.from) + ' ~ ' + bwDotDate(rg.to) +
+          ' <span class="muted">(총' + totalDays + '일/' + left + '일 남음)</span></div>' +
+        '<div class="g3">' + done.toLocaleString() + '권 읽음 <b>(' + pct + '%)</b></div>' +
+        '<p class="g4">스스로 세운 목표 달성하자! ' + (pct >= 100 ? '🎉 이미 채웠어요' : '남은 ' + Math.max(0, goal - done).toLocaleString() + '권') + '</p>' +
+      '</div>';
+  }
+
+  // 잠수네 '도전! 읽기 분석' — 단계 × 영역 표
+  function bwGoalTable(lang) {
+    var cats = R.CATEGORIES;
+    var done = R.state.books.filter(function (b) { return b.lang === lang && b.status === 'done'; });
+    if (!done.length) {
+      return '<div class="card"><div class="card-title"><h3>도전! ' + R.LANGS[lang] + ' 읽기 분석</h3></div>' +
+        '<p class="bw-hint">아직 ' + R.LANGS[lang] + ' 읽은 기록이 없어요. <b>입력</b>에서 한 권 담으면 여기에 단계·영역이 쌓여요.</p></div>';
+    }
+    var order = R.LEVELS[lang].slice().reverse();
+    var levels = order.filter(function (lv) { return done.some(function (b) { return b.level === lv; }); });
+    var noLv = done.filter(function (b) { return order.indexOf(b.level) < 0; });
+    var total = done.length;
+    var catTotals = {};
+    cats.forEach(function (c) { catTotals[c] = done.filter(function (b) { return b.category === c; }).length; });
+    function cell(n, colTotal) {
+      if (!n) return '<td class="z">-</td>';
+      var p = colTotal ? Math.round(n / colTotal * 100) : 0;
+      return '<td class="n"><b>' + n + '</b><i>' + p + '%</i></td>';
+    }
+    function row(label, list) {
+      return '<tr><th>' + R.esc(label) + '</th>' + cell(list.length, total) +
+        cats.map(function (c) {
+          return cell(list.filter(function (b) { return b.category === c; }).length, catTotals[c]);
+        }).join('') +
+        '</tr>';
+    }
+    var body = levels.map(function (lv) {
+      return row(lv, done.filter(function (b) { return b.level === lv; }));
+    }).join('');
+    if (noLv.length) body += row('단계없음', noLv);
+    var legend = cats.filter(function (c) { return catTotals[c]; }).map(function (c) {
+      return '<b>' + R.esc(c) + '</b> ' + catTotals[c] + '권(' + Math.round(catTotals[c] / total * 100) + '%)';
+    }).join(' · ');
+    return '<div class="card bw-gtable">' +
+        '<div class="card-title"><h3>■ 도전! ' + R.LANGS[lang] + ' 읽기 분석</h3><span class="hint">(단위:권수)</span></div>' +
+        '<div class="bw-tblwrap"><table>' +
+          '<thead><tr><th>단계</th><th>계(권)</th>' +
+            cats.map(function (c) { return '<th>' + R.esc(c) + '</th>'; }).join('') +
+          '</tr></thead>' +
+          '<tbody>' + body +
+            '<tr class="sum"><th>계</th>' + cell(total, total) +
+              cats.map(function (c) { return cell(catTotals[c], catTotals[c]); }).join('') +
+            '</tr>' +
+          '</tbody>' +
+        '</table></div>' +
+        '<p class="bw-glegend">※ 총 ' + total + '권 : ' + legend + '</p>' +
+      '</div>';
+  }
+
+  /* ── My보물 (쪽수 1만점마다 보물 · 상장 인쇄) ──────── */
+
+  var BW_TREASURE_ICONS = ['🧰', '💎', '🏆', '🛡️', '🗝️', '👑', '🧪', '📜', '🔮', '🎖️'];
+
+  function bwTreasureHtml() {
+    var S = R.state;
+    var done = S.books.filter(function (b) { return b.status === 'done'; });
+    var pages = R.sum(done, function (b) { return b.pages; });
+    var got = Math.floor(pages / 10000);
+    var rest = got * 10000 + 10000 - pages;
+    var cells = BW_TREASURE_ICONS.map(function (ico, i) {
+      var on = pages >= (i + 1) * 10000;
+      var lb = (i * 10 + 1) + '~' + (i + 1) * 10 + '만점';
+      return '<div class="bw-tre' + (on ? ' on' : '') + '">' +
+          '<span class="ico" aria-hidden="true">' + (on ? ico : '🔒') + '</span>' +
+          '<span class="lb">' + lb + '</span>' +
+        '</div>';
+    }).join('');
+    return '<div class="bw-treasure">' +
+        '<div class="bw-ihead"><h3><i class="mk" aria-hidden="true"></i>My 보물</h3>' +
+          '<span class="tiny muted">읽은 쪽수 1만점마다 보물 하나</span></div>' +
+        '<div class="card bw-tre-card">' +
+          '<div class="bw-tre-top">' +
+            '<div class="big">' + pages.toLocaleString() + '<span>점</span></div>' +
+            '<div class="sub">모은 보물 <b>' + got + '개</b></div>' +
+          '</div>' +
+          '<div class="bw-tre-bar"><i style="width:' + Math.round((pages % 10000) / 100) + '%"></i></div>' +
+          '<p class="bw-hint">' + (rest > 0 ? '다음 보물까지 <b>' + rest.toLocaleString() + '점</b> 남았어요.' : '딱 맞춰 채웠어요!') + '</p>' +
+          (got
+            ? '<button type="button" class="btn block" data-act="bw-cert" data-n="' + (got * 10000) + '">🏅 ' + got + '만점 상장 인쇄</button>'
+            : '') +
+        '</div>' +
+        '<div class="bw-tre-grid">' + cells + '</div>' +
+        '<p class="bw-hint">보물은 읽은 책의 쪽수로 채워져요. 쪽수가 비어 있는 책은 <b>수정</b>에서 채우면 보물이 더 빨리 늘어요.</p>' +
+      '</div>';
+  }
+
+  // 상장 — 인쇄 창으로 띄울 종이 한 장을 만들어 body 에 붙였다가 지운다
+  function bwPrintCert(points) {
+    var prof = R.activeProfile();
+    var name = (prof && prof.name) || R.DEFAULT_PROFILE_NAME || '우리 아이';
+    var man = Math.max(1, Math.round((Number(points) || 10000) / 10000));
+    var d = new Date();
+    var host = document.createElement('div');
+    host.className = 'cert-host';
+    host.innerHTML = '<div class="cert">' +
+        '<div class="cert-in">' +
+          '<div class="cert-t">상 장</div>' +
+          '<div class="cert-ico" aria-hidden="true">🧰</div>' +
+          '<table class="cert-meta"><tr><th>이 름</th><td>' + R.esc(name) + '</td></tr>' +
+            '<tr><th>기 록</th><td>책벌레 ' + man + '만점</td></tr>' +
+            '<tr><th>날 짜</th><td>' + d.getFullYear() + '년 ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일</td></tr>' +
+          '</table>' +
+          '<p class="cert-body">위의 어린이는 책벌레 ' + man + '만점에 도달하여<br>위의 상장을 드립니다.</p>' +
+          '<div class="cert-sign">독서·학습 포트폴리오</div>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(host);
+    document.body.classList.add('printing-cert');
+    var done = function () {
+      document.body.classList.remove('printing-cert');
+      if (host.parentNode) host.parentNode.removeChild(host);
+      window.removeEventListener('afterprint', done);
+    };
+    window.addEventListener('afterprint', done);
+    setTimeout(function () {
+      try { window.print(); } catch (e) { /* 인쇄 창을 못 열어도 상장은 화면에 남지 않게 지운다 */ }
+      setTimeout(done, 1500);
+    }, 100);
+    toast('상장을 인쇄 창으로 띄웠어요');
   }
 
   function bwGoalCard(lang, label, count, goal, pages) {
@@ -5184,6 +5531,11 @@
         ui.bwListQ = '';
         ui.bwListLevel = '';
         ui.bwTake = 20;
+        ui.bwWhen = 'all';
+        ui.bwFrom = '';
+        ui.bwTo = '';
+        ui.bwTodayOpen = false;
+        ui.bwTipOpen = false;
         bwState.items = []; bwState.local = []; bwState.remote = []; bwState.loading = false; bwState.seq += 1;
         render();
       }
@@ -5192,7 +5544,7 @@
     if (act === 'bw-shelf') { setTab('shelf'); return; }
     if (act === 'bw-sub') {
       var bws = btn.getAttribute('data-val');
-      if (['input', 'list', 'my', 'goal'].indexOf(bws) >= 0 && bws !== ui.bwSub) {
+      if (['input', 'list', 'my', 'treasure', 'goal'].indexOf(bws) >= 0 && bws !== ui.bwSub) {
         ui.bwSub = bws;
         bwPrefSave('sub', bws);
         ui.bwFindOpen = false;
@@ -5205,6 +5557,30 @@
     if (act === 'bw-goto-list') {
       ui.bwSub = 'list'; bwPrefSave('sub', 'list'); render(); return;
     }
+    if (act === 'bw-when') {
+      ui.bwWhen = btn.getAttribute('data-val') || 'all';
+      if (ui.bwWhen === 'range' && !ui.bwFrom && !ui.bwTo) {
+        ui.bwFrom = R.shiftDays(R.todayStr(), -6);
+        ui.bwTo = R.todayStr();
+      }
+      render();
+      return;
+    }
+    if (act === 'bw-today') { ui.bwTodayOpen = !ui.bwTodayOpen; render(); return; }
+    if (act === 'bw-tip') { ui.bwTipOpen = !ui.bwTipOpen; render(); return; }
+    if (act === 'bw-go-goal') { ui.bwSub = 'goal'; bwPrefSave('sub', 'goal'); render(); return; }
+    if (act === 'bw-finish') {
+      var fid = btn.getAttribute('data-id');
+      var fb = R.state.books.filter(function (b) { return b.id === fid; })[0];
+      if (!fb) return;
+      fb.status = 'done';
+      fb.date = R.todayStr();
+      if (!saveOrWarn()) return;
+      render();
+      toast('다 읽은 책으로 옮겼어요! 이제 쪽수·권수에 잡혀요');
+      return;
+    }
+    if (act === 'bw-cert') { bwPrintCert(btn.getAttribute('data-n')); return; }
     if (act === 'bw-date') {
       var dv = btn.getAttribute('data-val');
       ui.bwDate = dv === 'yesterday' ? R.shiftDays(R.todayStr(), -1) : R.todayStr();
@@ -6087,6 +6463,12 @@
     if (t.id === 'bwLimit100') {
       ui.bwTake = t.checked ? 100 : 20;
       render();
+      return;
+    }
+    if (t.id === 'bwFrom' || t.id === 'bwTo') {
+      if (t.id === 'bwFrom') ui.bwFrom = R.isValidIso(t.value) ? t.value : '';
+      else ui.bwTo = R.isValidIso(t.value) ? t.value : '';
+      refreshBwList();
       return;
     }
     if (t.id === 'bwListLevel') {
