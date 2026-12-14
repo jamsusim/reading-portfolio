@@ -1141,8 +1141,10 @@ table.lv-table tr.total th, table.lv-table tr.total td {
 }
 .bw-add:hover { background: #DCEEF0; }
 .bw-add:active { transform: scale(.97); }
-/* 검색 결과 줄: 단계(레벨) 고르는 칸 + 담기 버튼 */
-.bw-res-acts { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
+/* 검색 결과 줄: 단계(레벨) 고르는 칸 + 담기 버튼
+   좁은 폰(390px)에서도 글자에 밀려 잘리지 않도록 폭을 내용만큼 잡고, 제목만 줄어들게 한다 */
+.bw-res-main { flex: 1 1 auto; min-width: 0; }
+.bw-res-acts { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; width: max-content; }
 .bw-lvsel {
   flex: 0 0 auto; max-width: 72px; min-height: 34px; border: 1px solid var(--mint-line);
   border-radius: 7px; background: #fff; color: var(--mint-dark); font-size: 11.5px; font-weight: 800;
@@ -1151,6 +1153,7 @@ table.lv-table tr.total th, table.lv-table tr.total td {
 .bw-lvsel.needs { border-color: #E0B24B; background: #FFF8E6; color: #9A6B00; }
 @media (max-width: 380px) {
   .bw-lvsel { max-width: 62px; font-size: 11px; }
+  .bw-res-acts { gap: 4px; }
   .bw-res-acts .bw-add { padding: 7px 8px; }
 }
 .bw-add.wide { width: 100%; margin-top: 6px; }
