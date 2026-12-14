@@ -2352,21 +2352,104 @@
     scanMsg('');
   }
 
+  // 라이브러리·브라우저가 Error가 아닌 문자열을 던지는 경우도 있어 한 줄로 맞춘다
+  function errText(err) {
+    if (!err) return '';
+    return String((err.name || err.message) || err);
+  }
+
+  function cameraBlocked(err) {
+    return /NotAllowed|Permission|Denied|Security/i.test(errText(err));
+  }
+
+  function cameraAvailable() {
+    return typeof navigator !== 'undefined' && !!navigator.mediaDevices &&
+      typeof navigator.mediaDevices.getUserMedia === 'function';
+  }
+
+  var PHOTO_TIP = '아래 📷 사진 찍어 스캔을 누르면 카메라 없이도 바코드를 읽을 수 있어요.';
+
   function scanFail(err) {
     scanStopCamera();
-    var name = String((err && (err.name || err.message)) || '');
-    var denied = /NotAllowed|Permission|Denied|Security/i.test(name);
-    var missing = /NotFound|DevicesNotFound|Overconstrained/i.test(name);
+    var name = errText(err);
+    var denied = cameraBlocked(err);
+    var missing = /NotFound|DevicesNotFound|SourceUnavailable/i.test(name);
     var insecure = /secure|https/i.test(name);
     scanMsg(denied
-      ? '카메라 권한이 꺼져 있어요. 사파리 주소창의 ⓐ/🔒 를 눌러 카메라를 허용하고 다시 열어 주세요.'
-      : missing
-        ? '카메라를 찾지 못했어요. ISBN을 직접 적어 주세요.'
-        : insecure
-          ? '카메라를 쓰려면 https 주소로 열어야 해요. ISBN을 직접 적어 주세요.'
-          : '카메라를 열지 못했어요. ISBN을 직접 적어 주세요.', 'warn');
+      ? '카메라 권한이 꺼져 있어요. 주소창의 ⓐ/🔒 를 눌러 카메라를 허용한 뒤 다시 열어 주세요. ' + PHOTO_TIP
+      : missing || insecure
+        ? '이 브라우저에서는 카메라를 바로 열 수 없어요. ' + PHOTO_TIP
+        : '카메라를 열지 못했어요. ' + PHOTO_TIP, 'warn');
     var sw = $('#scanSwitch');
     if (sw) sw.hidden = true;
+  }
+
+  /* html5-qrcode 로 카메라를 한 번 열어 본다.
+     cameraIdOrConfig 는 'environment'/'user' 문자열이나 카메라 deviceId 문자열이어야 한다.
+     (2.3.8 의 createVideoConstraints 는 { ideal: … } 를 받으면 무조건 던진다) */
+  function html5Try(cameraIdOrConfig) {
+    var box = $('#scanReader');
+    if (!box || typeof window.Html5Qrcode === 'undefined') return Promise.reject(new Error('sdk'));
+    box.innerHTML = '';
+    box.hidden = false;
+    var reader;
+    try {
+      reader = new window.Html5Qrcode('scanReader', { verbose: false });
+    } catch (e) {
+      return Promise.reject(new Error('sdk'));
+    }
+    scanState.html5 = reader;
+    var config = {
+      fps: 10,
+      aspectRatio: 1.5,
+      qrbox: function (w, h) {
+        return { width: Math.max(160, Math.round(w * 0.86)), height: Math.max(110, Math.round(h * 0.5)) };
+      }
+    };
+    var started;
+    try {
+      started = reader.start(cameraIdOrConfig, config, function (text) {
+        var isbn = isbnFromCode(text);
+        if (isbn) scanFound(isbn);
+      }, function () { /* 아직 안 읽힘 */ });
+    } catch (e) {
+      scanState.html5 = null;
+      return Promise.reject(e);
+    }
+    return Promise.resolve(started).catch(function (err) {
+      if (scanState.html5 === reader) scanState.html5 = null;
+      try { reader.clear(); } catch (e) { /* 무시 */ }
+      throw err;
+    });
+  }
+
+  // 백·후면 카메라를 이름으로 못 잡는 기기에서 한 번 더 시도할 카메라 목록
+  function html5Cameras() {
+    if (typeof window.Html5Qrcode === 'undefined' || typeof window.Html5Qrcode.getCameras !== 'function') {
+      return Promise.resolve([]);
+    }
+    return Promise.resolve()
+      .then(function () { return window.Html5Qrcode.getCameras(); })
+      .then(function (list) {
+        return (list || []).map(function (c) { return c && c.id; }).filter(function (id) { return !!id; });
+      })
+      .catch(function () { return []; });
+  }
+
+  // 돌고 있는 html5 스캔을 멈추고 화면을 비운다 (사진 스캔은 카메라 스캔과 함께 못 돌린다)
+  function scanStopHtml5() {
+    var qr = scanState.html5;
+    scanState.html5 = null;
+    if (!qr) return Promise.resolve(false);
+    var stopped = null;
+    try { stopped = qr.stop ? qr.stop() : null; } catch (e) { stopped = null; }
+    return Promise.resolve(stopped === undefined ? null : stopped).then(function () {
+      try { qr.clear(); } catch (e) { /* 무시 */ }
+      return true;
+    }, function () {
+      try { qr.clear(); } catch (e) { /* 무시 */ }
+      return false;
+    });
   }
 
   function startNativeScan() {
@@ -2455,56 +2538,42 @@
   }
 
   function runHtml5Scan() {
-    var box = $('#scanReader');
-    if (!box) return Promise.resolve(false);
-    box.innerHTML = '';
-    box.hidden = false;
     scanMsg('카메라를 여는 중…');
-    var reader;
-    try {
-      reader = new window.Html5Qrcode('scanReader', { verbose: false });
-    } catch (e) {
-      scanFail(new Error('sdk'));
-      return Promise.resolve(false);
-    }
-    scanState.html5 = reader;
-    var config = {
-      fps: 10,
-      aspectRatio: 1.5,
-      qrbox: function (w, h) {
-        return { width: Math.max(160, Math.round(w * 0.86)), height: Math.max(110, Math.round(h * 0.5)) };
-      }
-    };
-    var camera = { facingMode: { ideal: scanState.facing } };
-    return reader.start(camera, config, function (text) {
-      var isbn = isbnFromCode(text);
-      if (isbn) scanFound(isbn);
-    }, function () { /* 아직 안 읽힘 */ }).then(function () {
+    // facingMode 는 'environment'/'user' 문자열로 넘긴다.
+    // ({ ideal: … } 로 넘기면 html5-qrcode 가 예외를 던져 카메라가 아예 열리지 않는다 — 아이폰 Safari)
+    return html5Try(scanState.facing).catch(function (err) {
+      if (cameraBlocked(err)) throw err;      // 권한 거부면 다른 카메라로도 안 되니 바로 안내
+      return html5Cameras().then(function (ids) {
+        var id = ids && ids[0];
+        if (!id || id === scanState.facing) throw err;
+        return html5Try(id);
+      });
+    }).then(function () {
       scanMsg('책 뒤쪽 ISBN 바코드를 네모 안에 맞춰 주세요');
       var sw = $('#scanSwitch');
       if (sw) sw.hidden = false;
       return true;
-    }).catch(function (err) {
-      scanState.html5 = null;
-      try { reader.clear(); } catch (e) {}
+    }, function (err) {
       scanFail(err);
       return false;
     });
   }
 
   function openScanner() {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      toast('이 브라우저에서는 카메라를 쓸 수 없어요. ISBN을 직접 적어 주세요');
-      var el = isbnInputEl();
-      if (el) el.focus();
-      return;
-    }
     var bd = $('#scanBackdrop');
     if (!bd) return;
     scanState.open = true;
     scanState.starting = true;
     scanResetStage();
     bd.hidden = false;
+    // 카메라를 못 쓰는 브라우저(인앱 브라우저 등)여도 사진으로는 찍을 수 있게 창을 열어 둔다
+    if (!cameraAvailable()) {
+      scanState.tier = 'file';
+      scanMsg('이 브라우저에서는 카메라를 바로 열 수 없어요. ' + PHOTO_TIP, 'warn');
+      var sw0 = $('#scanSwitch');
+      if (sw0) sw0.hidden = true;
+      return;
+    }
     scanMsg('카메라를 여는 중… 권한을 물으면 허용을 눌러 주세요');
     var native = typeof window !== 'undefined' && 'BarcodeDetector' in window && typeof window.BarcodeDetector === 'function';
     if (native) startNativeScan();
@@ -2521,13 +2590,56 @@
       startNativeScan();
       return;
     }
-    var qr = scanState.html5;
-    scanState.html5 = null;
-    var done = function () { if (scanState.open) runHtml5Scan(); };
-    if (qr && qr.stop) {
-      qr.stop().then(function () { try { qr.clear(); } catch (e) {} done(); })
-        .catch(function () { done(); });
-    } else done();
+    if (tier === 'file') { scanFail(new Error('camera')); return; }
+    scanStopHtml5().then(function () { if (scanState.open) runHtml5Scan(); });
+  }
+
+  /* 인앱 브라우저·카메라 권한 거부에서도 되는 길 — 찍어 둔 사진에서 바코드를 읽는다.
+     Html5Qrcode.scanFile 은 <input type="file" accept="image/*" capture="environment"> 로 받은
+     파일을 카메라 스캔과 똑같이 ISBN 으로 바꿔 준다. */
+  function scanPhoto(file) {
+    if (!file) return Promise.resolve(false);
+    scanMsg('사진에서 바코드를 읽는 중…');
+    scanStopCamera();
+    return scanStopHtml5().then(function () {
+      if (typeof window.Html5Qrcode !== 'undefined') return true;
+      scanMsg('바코드 읽기 도구를 불러오는 중…');
+      return loadScriptOnce(SCAN_CDN);
+    }).then(function () {
+      if (typeof window.Html5Qrcode === 'undefined') throw new Error('sdk');
+      var box = $('#scanFileReader');
+      if (!box) throw new Error('sdk');
+      box.innerHTML = '';
+      var reader;
+      try {
+        reader = new window.Html5Qrcode('scanFileReader', { verbose: false });
+      } catch (e) {
+        throw new Error('sdk');
+      }
+      if (!reader || typeof reader.scanFile !== 'function') throw new Error('sdk');
+      var done = function () { try { reader.clear(); } catch (e) { /* 무시 */ } };
+      return Promise.resolve(reader.scanFile(file, false)).then(function (text) {
+        done();
+        return text;
+      }, function (err) {
+        done();
+        throw err;
+      });
+    }).then(function (text) {
+      var isbn = isbnFromCode(text);
+      if (!isbn) {
+        scanMsg('사진에서 ISBN 바코드를 찾지 못했어요. 바코드가 크게 보이게 다시 찍어 주세요.', 'warn');
+        return false;
+      }
+      scanFound(isbn);
+      return true;
+    }, function (err) {
+      if (typeof window.Html5Qrcode === 'undefined') scanState.libPromise = null;  // 다음에 다시 받아 온다
+      scanMsg(/sdk|cannot load|cdn/i.test(errText(err))
+        ? '바코드 읽기 도구를 불러오지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.'
+        : '사진에서 바코드를 읽지 못했어요. 바코드가 크게 보이게 다시 찍어 주세요.', 'warn');
+      return false;
+    });
   }
 
   function scanFound(isbn) {
@@ -6857,6 +6969,7 @@
     document.addEventListener('change', function (e) {
       if (e.target && e.target.id === 'importFile') { importFile(e.target.files && e.target.files[0]); e.target.value = ''; return; }
       if (e.target && e.target.id === 'catalogFile') { importCatalogFile(e.target.files && e.target.files[0]); e.target.value = ''; return; }
+      if (e.target && e.target.id === 'scanPhotoInput') { scanPhoto(e.target.files && e.target.files[0]); e.target.value = ''; return; }
       onChange(e);
     });
     document.addEventListener('input', onInput);
@@ -6868,6 +6981,11 @@
     if (scanCancelBtn) scanCancelBtn.addEventListener('click', closeScanner);
     var scanSwitchBtn = $('#scanSwitch');
     if (scanSwitchBtn) scanSwitchBtn.addEventListener('click', switchScannerCamera);
+    var scanPhotoBtn = $('#scanPhoto');
+    if (scanPhotoBtn) scanPhotoBtn.addEventListener('click', function () {
+      var input = $('#scanPhotoInput');
+      if (input) input.click();
+    });
     $('#sheetBackdrop').addEventListener('click', function (e) {
       if (e.target === $('#sheetBackdrop')) closeSheet();
     });
@@ -7072,7 +7190,10 @@
     scan: {
       open: openScanner, close: closeScanner, switchCamera: switchScannerCamera,
       state: function () { return scanState; },
-      fromCode: isbnFromCode, pick: pickScannedIsbn, found: scanFound
+      fromCode: isbnFromCode, pick: pickScannedIsbn, found: scanFound,
+      photo: scanPhoto, runHtml5: runHtml5Scan, message: function () {
+        var el = $('#scanMsg'); return el ? el.textContent : '';
+      }
     },
     sync: {
       state: function () { return syncState; },
