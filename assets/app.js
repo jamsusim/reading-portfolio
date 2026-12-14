@@ -1123,7 +1123,7 @@
       '<div class="bw-row-side">' +
         (reading ? '<span class="bw-reading-tag">읽는중</span>' : '<span class="d">' + R.esc(bwDateShort(b.date)) + '</span>') +
         '<span class="p">' + (b.pages ? b.pages + '쪽' : '&nbsp;') + '</span>' +
-        (b.rating ? bwRateFace(b.rating) : '<span class="r empty" aria-hidden="true">&nbsp;</span>') +
+        (b.rating ? bwRateFace(b.rating) : '') +
       '</div>' +
       '<div class="bw-row-acts">' +
         '<button type="button" class="bw-ibtn hlbtn' + (hl ? ' on' : '') + '" data-act="bw-hl" data-id="' + b.id + '"' +
@@ -1158,7 +1158,7 @@
           '<div class="bw-row-side">' +
             '<span class="d">' + R.esc(bwDateShort(l.date)) + '</span>' +
             '<span class="p">' + R.esc(R.fmtMin(l.minutes)) + '</span>' +
-            (l.rating ? bwRateFace(l.rating) : '<span class="r empty" aria-hidden="true">&nbsp;</span>') +
+            (l.rating ? bwRateFace(l.rating) : '') +
           '</div>' +
           '<div class="bw-row-acts">' +
             '<button type="button" class="bw-ibtn" data-act="edit-listen" data-id="' + l.id + '" aria-label="수정" title="수정">✎</button>' +

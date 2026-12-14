@@ -1245,6 +1245,7 @@ table.lv-table tr.total th, table.lv-table tr.total td {
 .bw-row-side { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; flex: 0 0 auto; min-width: 56px; }
 .bw-row-side .d, .bw-row-side .p { font-size: 11px; color: var(--muted); line-height: 1.4; }
 .bw-row-side .r { font-size: 13px; line-height: 1.3; }
+.bw-row-side:empty { display: none; }
 .bw-rate b { font-size: 9.5px; color: #C0392B; font-weight: 800; margin-left: 1px; vertical-align: 3px; }
 .bw-reading-tag { font-size: 10.5px; font-weight: 800; color: #2F6FB2; background: #E9F0FA; border-radius: 5px; padding: 1px 5px; }
 
