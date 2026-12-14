@@ -344,8 +344,9 @@
   function bwIsBook() { var a = bwArea(); return a === 'ko' || a === 'en'; }
   function bwDate() { return R.isValidIso(ui.bwDate) ? ui.bwDate : R.todayStr(); }
 
-  var bwState = { items: [], local: [], remote: [], loading: false, seq: 0, q: '', err: '' };
+  var bwState = { items: [], local: [], remote: [], focusRemote: [], loading: false, seq: 0, q: '', err: '', levels: {} };
   var bwImport = { items: [], q: '', added: {} };
+  var bwPick = { src: null, lang: 'ko' };   // 담기 직전에 단계를 고르는 창
 
   function viewBooks() {
     var area = bwArea();
@@ -387,6 +388,8 @@
 
   function bwInputHtml(area) {
     var book = area === 'ko' || area === 'en';
+    // 집중듣기도 책으로 듣는 경우가 많아 바코드를 찍어 제목을 찾을 수 있게 한다
+    var scan = book || area === 'focus';
     var label = BW_LABEL[area];
     var date = bwDate();
     var head = '<div class="bw-ihead">' +
@@ -408,18 +411,22 @@
         '<span class="bw-dtext">' + R.fmtDate(date) + '</span>' +
       '</div>';
 
-    var ph = book ? 'ISBN·제목·지은이 검색 (예: 9781406394252)' : '영상·오디오 제목 검색 (예: Peppa Pig)';
+    var ph = book ? 'ISBN·제목·지은이 검색 (예: 9781406394252)'
+      : area === 'focus' ? '책·오디오 제목 또는 ISBN (📷 바코드도 돼요)'
+        : '영상·오디오 제목 검색 (예: Peppa Pig)';
     var search = '<div class="bw-search">' +
         '<input type="search" id="bwQ" value="' + R.esc(ui.bwQ) + '" placeholder="' + R.esc(ph) + '"' +
           ' aria-label="' + R.esc(ph) + '" autocomplete="off" enterkeyhint="search">' +
         '<button type="button" class="bw-go" data-act="bw-search" aria-label="검색">' + BW_ICON_SEARCH + '</button>' +
-        (book ? '<button type="button" class="bw-scanbtn" data-act="bw-scan" aria-label="바코드 스캔">📷</button>' : '') +
+        (scan ? '<button type="button" class="bw-scanbtn" data-act="bw-scan" aria-label="바코드 스캔">📷</button>' : '') +
       '</div>';
 
     var timeRow = '';
     if (!book) {
       var m = Math.max(0, Math.round(Number(ui.bwListen.minutes) || 0));
-      timeRow = '<div class="bw-timerow">' +
+      // 바코드를 찍어 책을 찾은 뒤에는 들린 시간을 먼저 넣어야 담긴다 — 그 칸을 눈에 띄게
+      var needTime = area === 'focus' && !m && !!R.normIsbn(ui.bwQ);
+      timeRow = '<div class="bw-timerow' + (needTime ? ' need' : '') + '">' +
           '<span class="k">들린 시간</span>' +
           '<span class="bw-minwrap"><input type="number" id="bwMinutes" inputmode="numeric" min="0" max="1440"' +
             ' value="' + (m || '') + '" aria-label="들린 시간(분)"><span>분</span></span>' +
@@ -433,7 +440,7 @@
 
     return head + drow + search + timeRow +
       bwReadingNowHtml(area) +
-      (book ? bwTipHtml() : '') +
+      (scan ? bwTipHtml() : '') +
       (book ? '<div class="bw-direct"><button type="button" class="link-btn" data-act="bw-direct">＋ 목록에 없는 책은 직접 추가</button></div>' : '') +
       (ui.bwFindOpen ? bwFindPanelHtml(area) : '') +
       '<div class="bw-results" id="bwResults">' + bwResultsHtml(area) + '</div>' +
@@ -470,7 +477,7 @@
       '</div>';
   }
 
-  // 바코드가 안 읽힐 때의 안내 (잠수네와 같은 내용)
+  // 바코드가 안 읽힐 때의 안내 (잠수네와 같은 내용) — 책 입력·집중듣기에서 함께 쓴다
   function bwTipHtml() {
     var open = !!ui.bwTipOpen;
     return '<div class="bw-tip' + (open ? ' open' : '') + '">' +
@@ -627,7 +634,7 @@
       if (!s.audio || !s.title) return;
       var k = R.titleKey(s.title);
       if (!k || seen[k]) return;
-      var row = { title: s.title, minutes: 0, date: '', n: 0, shelf: true };
+      var row = { title: s.title, minutes: 0, date: '', n: 0, shelf: true, fromShelf: true };
       seen[k] = row;
       out.push(row);
     });
@@ -651,24 +658,87 @@
     bwState.items = out;
   }
 
+  // 검색 결과에서 고른 단계는 잠시 기억해 둔다 — 화면을 다시 그려도 고른 값이 남아 있게
+  function bwLevelKey(e) {
+    if (!e) return '';
+    var k = R.titleKey(e.title);
+    return k ? k + '|' + (e.lang === 'en' ? 'en' : 'ko') : '';
+  }
+  function bwPickedLevel(e) {
+    var k = bwLevelKey(e);
+    if (k && bwState.levels[k] != null) return bwState.levels[k];
+    return (e && e.level) ? R.normLevel(e.level, e.lang) : '';
+  }
+  function bwSetPickedLevel(e, val) {
+    var k = bwLevelKey(e);
+    if (k) bwState.levels[k] = String(val || '');
+  }
+
   function bwResRow(e, i) {
     var meta = [e.author, e.publisher, e.pages ? e.pages + '쪽' : ''].filter(Boolean).join(' | ');
     var bits = [];
     if (e.readCount) bits.push(e.readCount + '번 읽음');
     if (e.fromShelf) bits.push('내 책장');
     if (e.source) bits.push(e.source + '에서 찾음');
+    var lang = e.lang === 'en' ? 'en' : 'ko';
+    var lv = bwPickedLevel(e);
+    // 단계는 여기서 바로 고른다. 비어 있으면 노란 테두리로 '아직 안 골랐다'를 보여 준다
+    var lvSel = '<select class="bw-lvsel' + (lv ? '' : ' needs') + '" data-act="bw-lv" data-i="' + i + '"' +
+        ' aria-label="' + R.esc(R.LANGS[lang]) + ' 단계">' +
+        '<option value=""' + (lv ? '' : ' selected') + '>단계</option>' +
+        R.LEVELS[lang].map(function (v) {
+          return '<option value="' + R.esc(v) + '"' + (v === lv ? ' selected' : '') + '>' + R.esc(v) + '</option>';
+        }).join('') +
+      '</select>';
     return '<div class="bw-res">' +
       '<div class="bw-res-main">' +
         '<div class="bw-res-t">' +
-          (e.level ? '<span class="bw-lv ' + (e.lang === 'en' ? 'en' : 'ko') + '">' + R.esc(e.level) + '</span>' : '') +
           R.esc(e.title) +
           (e.series ? ' <span class="bw-series">(' + R.esc(e.series) + ')</span>' : '') +
         '</div>' +
         (meta ? '<div class="bw-res-m">' + R.esc(meta) + '</div>' : '') +
         (bits.length ? '<div class="bw-res-s">' + R.esc(bits.join(' · ')) + '</div>' : '') +
       '</div>' +
-      '<button type="button" class="bw-add" data-act="bw-add" data-i="' + i + '">오늘 읽기</button>' +
+      '<div class="bw-res-acts">' + lvSel +
+        '<button type="button" class="bw-add" data-act="bw-add" data-i="' + i + '">오늘 읽기</button>' +
+      '</div>' +
     '</div>';
+  }
+
+  // 단계를 모른 채로 담지 않게, 담기 직전에 한 번만 고르게 한다 (모르면 '그냥 담기'도 있다)
+  function bwLevelPickHtml() {
+    var src = bwPick.src || {};
+    var lang = bwPick.lang === 'en' ? 'en' : 'ko';
+    return '<div class="bw-lvp">' +
+      '<p class="bw-lvp-t">' + R.esc(src.title || '책 제목 없음') + '</p>' +
+      '<p class="bw-lvp-h">단계(레벨)를 골라 주세요</p>' +
+      '<p class="tiny muted">' + (lang === 'en' ? '영어책은 J1~J10' : '한글책은 JK0~JK10') +
+        ' 단계로 담겨요. 모르면 그냥 담아도 돼요 — 나중에 수정할 수 있어요.</p>' +
+      '<div class="bw-lvp-grid">' + R.LEVELS[lang].map(function (lv) {
+        return '<button type="button" class="bw-lvp-btn" data-act="bw-level-pick" data-val="' + R.esc(lv) + '">' + R.esc(lv) + '</button>';
+      }).join('') + '</div>' +
+      '<div class="sheet-actions">' +
+        '<button type="button" class="btn" data-act="close-sheet">취소</button>' +
+        '<button type="button" class="btn primary" data-act="bw-level-pick" data-val="">단계 모름 · 그냥 담기</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function bwAskLevel(src, lang) {
+    bwPick.src = src || {};
+    bwPick.lang = lang === 'en' ? 'en' : 'ko';
+    openSheet('단계 고르기', bwLevelPickHtml(), 'bw-level');
+  }
+
+  function bwPickLevel(val) {
+    var src = bwPick.src || {};
+    var lang = bwPick.lang === 'en' ? 'en' : 'ko';
+    var level = String(val || '');
+    bwPick.src = null;
+    var next = Object.assign({}, src, { lang: lang, level: level });
+    bwSetPickedLevel(next, level);
+    closeSheet();
+    bwSaveBook(next);
   }
 
   function bwListenRow(e, i) {
@@ -676,8 +746,12 @@
     if (e.n) bits.push(e.n + '번 들음');
     if (e.minutes) bits.push('최근 ' + R.fmtMin(e.minutes));
     if (e.date) bits.push(R.fmtDateShort(e.date));
-    if (e.shelf) bits.push('내 책장');
-    var icon = bwArea() === 'passive' ? '🎵' : '🎧';
+    if (e.level) bits.push(R.normLevel(e.level, e.lang));
+    if (e.pages) bits.push(e.pages + '쪽');
+    if (e.author) bits.push(e.author);
+    if (e.fromShelf) bits.push('내 책장');
+    if (e.source) bits.push(e.source + '에서 찾음');
+    var icon = e.book ? '📖' : (bwArea() === 'passive' ? '🎵' : '🎧');
     return '<div class="bw-res">' +
       '<div class="bw-res-main">' +
         '<div class="bw-res-t"><span class="bw-lv ls" aria-hidden="true">' + icon + '</span>' + R.esc(e.title) + '</div>' +
@@ -687,26 +761,137 @@
     '</div>';
   }
 
+  /* 집중듣기는 기록이 '제목'으로 남는다. 바코드를 찍거나 ISBN을 넣으면
+     내 기록·책장·책 목록에서 그 책의 제목을 찾아 준다 (없으면 인터넷에 한 번 더 묻는다). */
+  function bwFocusBookHits(q, isbn) {
+    var key = String(q || '').trim().toLowerCase();
+    if (!key) return [];
+    var seen = {}, out = [];
+    R.catalogAll().forEach(function (e) {
+      var title = String(e.title || '').trim();
+      if (!title) return;
+      var hit = isbn ? (R.normIsbn(e.isbn) === isbn) : (title.toLowerCase().indexOf(key) >= 0);
+      if (!hit) return;
+      var k = R.titleKey(title);
+      if (!k || seen[k]) return;
+      seen[k] = 1;
+      out.push({
+        title: title, lang: e.lang, level: e.level, author: e.author, pages: e.pages,
+        isbn: R.normIsbn(e.isbn), book: true, n: 0, minutes: 0,
+        fromShelf: !!e.shelf, readCount: e.readCount || 0
+      });
+    });
+    out.sort(function (a, b) {
+      var ai = isbn && a.isbn === isbn ? 0 : 1, bi = isbn && b.isbn === isbn ? 0 : 1;
+      return ai - bi || (b.fromShelf ? 1 : 0) - (a.fromShelf ? 1 : 0) || (b.readCount || 0) - (a.readCount || 0);
+    });
+    return out.slice(0, 8);
+  }
+
+  // 집중듣기 검색 결과 = 전에 들은 제목 + 그 책을 찾은 결과 + 인터넷에서 찾은 책
+  function bwFocusItems(q) {
+    var key = String(q || '').trim();
+    var out = bwListenLocal(key);
+    if (!key) return out;
+    var isbn = R.normIsbn(key);
+    var seen = {};
+    out.forEach(function (r) { var k = R.titleKey(r.title); if (k) seen[k] = 1; });
+    var books = bwFocusBookHits(key, isbn).concat((bwState.focusRemote || []).map(function (r) {
+      return {
+        title: r.title, lang: r.lang, level: '', author: r.author, pages: r.pages,
+        isbn: R.normIsbn(r.isbn), source: r.source, book: true, n: 0, minutes: 0
+      };
+    }));
+    var fresh = [];
+    books.forEach(function (b) {
+      var k = R.titleKey(b.title);
+      if (!k || seen[k]) return;
+      seen[k] = 1;
+      fresh.push(b);
+    });
+    var list = isbn ? fresh.concat(out) : out.concat(fresh);
+    return list.slice(0, 16);
+  }
+
+  // 인터넷(국립중앙도서관·Open Library)에서 그 책을 한 번 더 찾아본다
+  function bwFocusRemote(q) {
+    var isbn = R.normIsbn(q);
+    var nlKey = R.loadNlCert();
+    var jobs = [];
+    function grab(key, url) {
+      if (!url) return;
+      jobs.push(fetchJson(url).then(function (data) {
+        if (key === 'nl') return R.parseNlSeoji(data, q);
+        if (key === 'nls') return R.parseNlSearch(data, q);
+        return R.parseOpenLibrary(data);
+      }).catch(function () { return []; }));
+    }
+    if (isbn) {
+      grab('openlibrary', R.openLibraryIsbnUrl(isbn));
+      if (nlKey) grab('nl', R.nlSeojiUrl(nlKey, { isbn: isbn }));
+    } else {
+      grab('openlibrary', R.openLibraryUrl(q));
+      if (nlKey) grab('nls', R.nlSearchUrl(nlKey, q));
+    }
+    if (!jobs.length) return;
+    var seq = ++bwState.seq;
+    bwState.loading = true;
+    bwRenderResults();
+    Promise.all(jobs).then(function (groups) {
+      if (seq !== bwState.seq) return;
+      bwState.focusRemote = isbn
+        ? R.mergeIsbnResults({ openlibrary: groups[0] || [], nl: groups[1] || [] }, isbn, 6)
+        : R.mergeSearchResults({ openlibrary: groups[0] || [], nls: groups[1] || [] }, q, 6);
+      bwState.loading = false;
+      bwRenderResults();
+    }).catch(function () {
+      if (seq !== bwState.seq) return;
+      bwState.loading = false;
+      bwState.err = '인터넷에서 책 정보를 받지 못했어요. 내 기록·책장에서 찾은 것만 보여 드려요.';
+      bwRenderResults();
+    });
+  }
+
   function bwResultsHtml(area) {
     var book = area === 'ko' || area === 'en';
     var q = String(ui.bwQ || '').trim();
     if (!book) {
       var lq = String(ui.bwQ || '').trim();
-      var litems = bwListenLocal(lq);
+      var litems = bwFocusItems(lq);
       bwState.items = litems;
       var lout = '';
+      var bookHit = litems.filter(function (r) { return r.book; }).length;
       if (litems.length) {
-        lout += '<div class="bw-rsec-h">' + (lq ? '내 기록·책장에서 찾은 제목 ' + litems.length + '개' : '자주 듣는 제목') + '</div>' +
-          litems.map(bwListenRow).join('');
+        var head = !lq ? '자주 듣는 제목'
+          : bookHit ? '책·내 기록에서 찾은 제목 ' + litems.length + '개'
+            : '내 기록·책장에서 찾은 제목 ' + litems.length + '개';
+        lout += '<div class="bw-rsec-h">' + head + '</div>' + litems.map(bwListenRow).join('');
+      }
+      if (bwState.loading) {
+        lout += '<div class="bw-loading"><span class="dots"><i></i><i></i><i></i></span>인터넷에서 책 정보를 찾는 중입니다.</div>';
       }
       if (lq) {
-        lout += '<div class="bw-nobook">' +
-          '<p>“' + R.esc(lq) + '” — 목록에 없어도 바로 담을 수 있어요.</p>' +
-          '<button type="button" class="bw-add wide" data-act="bw-add" data-i="-1">＋ 이 제목으로 ' + BW_LABEL[area] + ' 기록</button>' +
-        '</div>';
+        var isbnQ = R.normIsbn(lq);
+        if (litems.length) {
+          var mNow = Math.max(0, Math.round(Number(ui.bwListen.minutes) || 0));
+          lout += '<p class="bw-hint">' + (mNow
+            ? '위에서 고른 <b>' + R.fmtMin(mNow) + '</b>으로 담겨요. 다른 시간이면 위에서 바꿔 주세요.'
+            : '먼저 위에서 <b>들린 시간</b>을 고르면 제목을 한 번에 담을 수 있어요.') + '</p>';
+        } else if (!bwState.loading) {
+          lout += '<div class="bw-nobook">' +
+            '<p>' + (isbnQ
+              ? '“' + R.esc(lq) + '” — 이 ISBN으로는 책을 찾지 못했어요. 제목 일부로 다시 찾아보거나 📷로 한 번 더 찍어 주세요.'
+              : '“' + R.esc(lq) + '” — 목록에 없어도 바로 담을 수 있어요.') + '</p>' +
+            (isbnQ ? '' : '<button type="button" class="bw-add wide" data-act="bw-add" data-i="-1">＋ 이 제목으로 ' + BW_LABEL[area] + ' 기록</button>') +
+            (isbnQ && !R.loadNlCert()
+              ? '<p class="bw-hint">한글책은 설정 → 🇰🇷 국립중앙도서관 책 정보에 인증키를 넣으면 ISBN만으로도 제목을 찾아요.</p>'
+              : '') +
+          '</div>';
+        }
       } else if (!litems.length) {
-        lout += '<p class="bw-hint">아직 들은 기록이 없어요. 위에 제목을 적고 <b>오늘 듣기</b>를 누르면 한 줄로 담겨요.</p>';
+        lout += '<p class="bw-hint">아직 들은 기록이 없어요. 위에 제목을 적고 <b>오늘 듣기</b>를 누르면 한 줄로 담기고, 📷로 책 바코드를 찍으면 그 책 제목을 찾아 줘요.</p>';
       }
+      if (bwState.err) lout += '<p class="bw-hint">' + R.esc(bwState.err) + '</p>';
       lout += '<p class="bw-hint">' + (bwArea() === 'passive' ? '🎵' : '🎧') + ' 제목은 나중에 학습노트·통계에서 그대로 보여요.</p>';
       return lout;
     }
@@ -771,7 +956,8 @@
     bwState.loading = false;
     bwState.err = '';
     if (area === 'focus' || area === 'passive') {
-      bwState.items = bwListenLocal(ui.bwQ);
+      bwState.focusRemote = [];
+      bwState.items = bwFocusItems(ui.bwQ);
       bwRenderResults();
       return;
     }
@@ -788,8 +974,11 @@
     bwState.q = q;
     bwState.err = '';
     if (area === 'focus' || area === 'passive') {
-      bwState.items = bwListenLocal(q);
+      bwState.focusRemote = [];
+      bwState.items = bwFocusItems(q);
       bwRenderResults();
+      // 집중듣기는 책 제목이 필요하니, 바코드·ISBN이면 인터넷에 한 번 더 묻는다
+      if (area === 'focus' && q) bwFocusRemote(q);
       return;
     }
     bwState.local = bwLocal(q);
@@ -881,7 +1070,15 @@
     var area = bwArea();
     var minutes = Math.round(Number(ui.bwListen.minutes) || 0);
     var t = String(title == null ? ui.bwQ : title || '').trim();
-    if (!minutes) { toast('들린 시간을 먼저 골라 주세요'); return; }
+    if (!minutes) {
+      // 제목을 먼저 골랐어도 시간이 없으면 담기지 않는다 — 어느 칸을 채워야 하는지 보여 준다
+      toast('들린 시간(분)을 먼저 골라 주세요');
+      var mEl = $('#bwMinutes');
+      if (mEl && mEl.focus) { try { mEl.focus(); } catch (e) { /* 무시 */ } }
+      var mRow = document.querySelector('.bw-timerow');
+      if (mRow && mRow.classList) mRow.classList.add('need');
+      return;
+    }
     if (!t) { toast('영상·오디오 제목을 적어 주세요'); return; }
     R.state.listening.push(R.normListening({
       type: area === 'passive' ? 'passive' : 'focus',
@@ -891,6 +1088,12 @@
       rating: 0, memo: ''
     }));
     if (!saveOrWarn()) return;
+    // 바코드(ISBN)로 찾은 책이면 찾은 제목을 검색칸에 남긴다 — 방금 담은 책을 그대로 보여 준다
+    if (String(ui.bwQ || '').trim() !== t) {
+      ui.bwQ = t;
+      bwState.focusRemote = [];
+      bwState.seq += 1;
+    }
     render();
     toast('저장됨! 학습노트에서 불러올 수 있어요');
   }
@@ -5604,12 +5807,20 @@
       var bwd = bwi >= 0 ? bwState.items[bwi] : null;
       if (bwIsBook()) {
         if (!bwd && !String(ui.bwQ || '').trim()) return;
-        bwSaveBook(bwd || { title: String(ui.bwQ || '').trim() });
+        var srcA = bwd || { title: String(ui.bwQ || '').trim(), lang: bwArea() };
+        var langA = srcA.lang === 'en' ? 'en' : (srcA.lang === 'ko' ? 'ko' : bwArea());
+        var levelA = bwPickedLevel(srcA);
+        var nextA = Object.assign({}, srcA, { lang: langA, level: levelA });
+        // 단계를 모르는 책은 담기 직전에 한 번만 묻는다 (모르면 '그냥 담기')
+        var metaA = R.matchCatalogMeta(srcA.title, langA) || {};
+        if (!levelA && !metaA.level) { bwAskLevel(nextA, langA); return; }
+        bwSaveBook(nextA);
       } else {
         bwSaveListen(bwd ? bwd.title : String(ui.bwQ || '').trim());
       }
       return;
     }
+    if (act === 'bw-level-pick') { bwPickLevel(btn.getAttribute('data-val') || ''); return; }
     if (act === 'bw-fast-add') {
       var ft = $('#bwFastTitle'), fl = $('#bwFastLevel'), fp = $('#bwFastPages');
       var ftitle = ft ? String(ft.value || '').trim() : '';
@@ -6455,6 +6666,18 @@
       render();
       return;
     }
+    if (t && t.getAttribute && t.getAttribute('data-act') === 'bw-lv') {
+      // 검색 결과 줄에서 단계를 바로 고른다 — 다시 그리지 않고 고른 값만 기억해 둔다
+      var lvi = Number(t.getAttribute('data-i'));
+      var lvItem = bwState.items[lvi];
+      var lvVal = String(t.value || '');
+      bwSetPickedLevel(lvItem, lvVal);
+      if (lvItem) lvItem.level = lvVal;
+      if (t.classList && t.classList.toggle) {
+        try { t.classList.toggle('needs', !lvVal); } catch (e) { /* 무시 */ }
+      }
+      return;
+    }
     if (t.id === 'bwDate') {
       ui.bwDate = R.isValidIso(t.value) ? t.value : R.todayStr();
       render();
@@ -6770,8 +6993,11 @@
       view: viewBooks, area: bwArea, areaBar: bwAreaBar, subBar: bwSubBar,
       input: bwInputHtml, list: bwListHtml, my: bwMyHtml, goal: bwGoalHtml,
       local: bwLocal, listenLocal: bwListenLocal, search: bwSearch, results: bwResultsHtml,
+      focusItems: bwFocusItems, focusHits: bwFocusBookHits, focusRemote: bwFocusRemote,
       addBook: bwNewBook, addListen: bwSaveListen, state: function () { return bwState; },
       importSheet: bwImportSheetHtml, findPanel: bwFindPanelHtml, row: bwBookRow,
+      pickedLevel: bwPickedLevel, setLevel: bwSetPickedLevel, levelPick: bwLevelPickHtml,
+      pick: function () { return bwPick; }, pickLevel: bwPickLevel,
       take: function () { return ui.bwTake; }
     },
     trigger: function (act, attrs) {
@@ -6786,6 +7012,19 @@
         classList: { add: function () {}, remove: function () {}, toggle: function () {}, contains: function () { return false; } }
       };
       onClick({ target: { closest: function () { return btn; } }, preventDefault: function () {} });
+      return act;
+    },
+    triggerChange: function (act, attrs) {
+      var el = {
+        value: attrs && attrs.value,
+        getAttribute: function (k) {
+          if (k === 'data-act') return act;
+          var key = String(k == null ? '' : k).replace(/^data-/, '');
+          return attrs && Object.prototype.hasOwnProperty.call(attrs, key) ? String(attrs[key]) : null;
+        },
+        classList: { add: function () {}, remove: function () {}, toggle: function () {}, contains: function () { return false; } }
+      };
+      onChange({ target: el });
       return act;
     },
     profiles: {

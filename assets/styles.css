@@ -1105,6 +1105,9 @@ table.lv-table tr.total th, table.lv-table tr.total td {
 
 .bw-timerow { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
 .bw-timerow .k { font-weight: 700; color: #5C6E70; }
+/* 바코드로 책을 찾은 뒤 들린 시간을 아직 안 넣었을 때 */
+.bw-timerow.need .bw-minwrap input { border-color: #E0B24B; background: #FFF8E6; box-shadow: 0 0 0 2px #FFF1CC; }
+.bw-timerow.need .k { color: #9A6B00; }
 .bw-mchips { display: flex; align-items: center; gap: 4px; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
 .bw-mchips::-webkit-scrollbar { display: none; }
 .bw-mchip {
@@ -1138,6 +1141,18 @@ table.lv-table tr.total th, table.lv-table tr.total td {
 }
 .bw-add:hover { background: #DCEEF0; }
 .bw-add:active { transform: scale(.97); }
+/* 검색 결과 줄: 단계(레벨) 고르는 칸 + 담기 버튼 */
+.bw-res-acts { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
+.bw-lvsel {
+  flex: 0 0 auto; max-width: 72px; min-height: 34px; border: 1px solid var(--mint-line);
+  border-radius: 7px; background: #fff; color: var(--mint-dark); font-size: 11.5px; font-weight: 800;
+  padding: 2px 3px; cursor: pointer;
+}
+.bw-lvsel.needs { border-color: #E0B24B; background: #FFF8E6; color: #9A6B00; }
+@media (max-width: 380px) {
+  .bw-lvsel { max-width: 62px; font-size: 11px; }
+  .bw-res-acts .bw-add { padding: 7px 8px; }
+}
 .bw-add.wide { width: 100%; margin-top: 6px; }
 .bw-nobook { border: 1px dashed var(--mint-line); border-radius: 9px; padding: 10px; background: #fff; font-size: 12.5px; color: var(--ink-soft); display: grid; gap: 4px; }
 .bw-nobook-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
@@ -1338,4 +1353,20 @@ table.lv-table tr.total th, table.lv-table tr.total td {
 @media print {
   body.printing-cert > *:not(.cert-host) { display: none !important; }
   body.printing-cert .cert-host { display: block !important; }
+}
+
+/* 담기 직전 단계(레벨) 고르기 창 */
+.bw-lvp { display: grid; gap: 4px; }
+.bw-lvp-t { font-size: 13.5px; font-weight: 800; color: var(--ink); line-height: 1.35; overflow-wrap: anywhere; }
+.bw-lvp-h { font-size: 12.5px; font-weight: 800; color: var(--mint-dark); margin-top: 2px; }
+.bw-lvp-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 8px 0 2px; }
+.bw-lvp-btn {
+  min-height: 44px; border: 1px solid var(--mint-line); background: #fff; color: var(--mint-dark);
+  border-radius: 8px; font-size: 13px; font-weight: 800; cursor: pointer;
+}
+.bw-lvp-btn:hover { background: var(--mint-soft); }
+.bw-lvp-btn:active { transform: scale(.97); }
+@media (max-width: 360px) {
+  .bw-lvp-grid { gap: 5px; }
+  .bw-lvp-btn { min-height: 40px; font-size: 12px; }
 }
