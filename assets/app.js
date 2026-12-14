@@ -6749,7 +6749,14 @@
       var lf = $('#sheetForm');
       if (lf && lf.setAttribute) lf.setAttribute('data-lang-touched', '1');
       var lvSel = $('#bkLevel') || $('#shLevel');
-      if (lvSel) lvSel.innerHTML = levelOptions(t.value, '');
+      if (lvSel) {
+        // 목록만 갈아 끼우면 '선택 안 함'이 사라져 저절로 JK0처럼 첫 단계가 골라진다.
+        // 빈 칸을 다시 넣고, 전에 고른 단계가 새 목록에 있으면 그대로 둔다.
+        var prevLv = String(lvSel.value || '');
+        var langs = R.LEVELS[t.value === 'en' ? 'en' : 'ko'];
+        var keepLv = prevLv && langs.indexOf(prevLv) >= 0 ? prevLv : '';
+        lvSel.innerHTML = '<option value="">선택 안 함</option>' + levelOptions(t.value, keepLv);
+      }
       return;
     }
   }
@@ -7017,6 +7024,7 @@
     triggerChange: function (act, attrs) {
       var el = {
         value: attrs && attrs.value,
+        name: attrs && attrs.name,
         getAttribute: function (k) {
           if (k === 'data-act') return act;
           var key = String(k == null ? '' : k).replace(/^data-/, '');
