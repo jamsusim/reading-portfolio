@@ -2768,6 +2768,7 @@
   function scanPhoto(file) {
     if (!file) return Promise.resolve(false);
     scanMsg('사진에서 바코드를 읽는 중…');
+    scanTorchReset();
     scanStopCamera();
     return scanStopHtml5().then(function () {
       if (typeof window.Html5Qrcode !== 'undefined') return true;
