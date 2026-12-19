@@ -15,7 +15,18 @@
     listLimit: 60,
     listenDraft: { type: 'focus', minutes: 0, date: R.todayStr(), rating: 0 },
     studyMode: 'day',
-    studyPane: 'write',              // 학습노트: 쓰기(write) · 보기(view)
+    studyPane: 'write',              // 학습노트: 쓰기(write) · 보기(view) · 학습계획(plan) · 결과분석(result) · 포트폴리오 분석(analysis) · 항목 관리(cats)
+    planDraft: null,                 // 작성·수정 중인 학습계획 (이 기기 메모리에만)
+    planSel: '',                     // 결과분석에서 고른 계획 id
+    planView: 'report',              // 결과분석 보기: report · plan(계획표)
+    pfTab: 'area',                   // 포트폴리오 분석 탭: area · month · avg · graph · levels
+    pfPeriod: 'recent',              // 영역별 기간: recent · lastMonth · thisMonth · custom
+    pfFrom: '', pfTo: '',
+    pfFilter: '',                    // 영역 필터: '' 전체 · 'en' 영어 · 항목 id
+    pfMonth: R.monthKey(R.todayStr()),
+    pfYear: R.academicYearOf(R.todayStr()),
+    pfGraphHiddenEn: {},
+    pfGraphHiddenAll: {},
     noteCollapsed: false,            // 쓰기 화면에서 달력·책벌레 상태를 접기
     noteExtraOpen: false,            // 영어책·흘듣·집듣·한글책·연산·음미체·엄마공부·MEMO 밖의 예전 영역 펼치기
     bookSort: 'recent',              // 책벌레 목록 정렬: recent · level · title · series · author
@@ -4196,19 +4207,30 @@
 
   /* ══ 학습노트 ════════════════════════ */
 
+  var STUDY_PANES = [
+    ['write', '학습노트 쓰기'], ['view', '학습노트 보기'], ['plan', '학습계획'],
+    ['result', '결과분석'], ['analysis', '포트폴리오 분석'], ['cats', '항목 관리']
+  ];
+
   function viewStudy() {
-    var pane = ui.studyPane === 'view' ? 'view' : 'write';
-    var panes = '<div class="seg pane">' +
-      [['write', '학습노트 쓰기'], ['view', '학습노트 보기']].map(function (p) {
-        return '<label><input type="radio" name="studyPane" value="' + p[0] + '"' +
-          (pane === p[0] ? ' checked' : '') + ' data-act="note-pane"><span>' + p[1] + '</span></label>';
+    var pane = ui.studyPane;
+    if (!STUDY_PANES.some(function (p) { return p[0] === pane; })) pane = 'write';
+    var tabs = '<div class="pf-tabs" role="tablist" aria-label="학습노트 메뉴">' +
+      STUDY_PANES.map(function (p) {
+        var on = pane === p[0];
+        return '<button type="button" role="tab" class="pf-tab' + (on ? ' on' : '') + '" aria-selected="' + on +
+          '" data-act="note-pane" data-val="' + p[0] + '">' + p[1] + '</button>';
       }).join('') + '</div>';
 
     if (pane === 'write') {
       return '' +
-        '<div class="page-head"><div><h2>학습노트</h2><p>책벌레에 담은 책·듣기를 불러와 사진과 글자 모양까지 그날의 학습노트로 남겨요.</p></div>' + panes + '</div>' +
-        studyWriteView();
+        '<div class="page-head"><div><h2>학습노트</h2><p>책벌레에 담은 책·듣기를 불러와 사진과 글자 모양까지 그날의 학습노트로 남겨요.</p></div></div>' +
+        tabs + studyWriteView();
     }
+    if (pane === 'plan') return '<div class="page-head"><div><h2>📅 학습계획</h2><p>기간과 항목을 정하고 요일별 목표 시간을 적어 계획을 세워요.</p></div></div>' + tabs + viewPlan();
+    if (pane === 'result') return '<div class="page-head"><div><h2>📈 학습계획 결과분석</h2><p>계획 기간의 실제 기록을 모아 항목별 달성률을 봐요.</p></div></div>' + tabs + viewPlanResult();
+    if (pane === 'analysis') return '<div class="page-head"><div><h2>📊 포트폴리오 분석</h2><p>영역별·월간·일 평균·그래프·책 단계별로 학습 기록을 살펴봐요.</p></div></div>' + tabs + viewPortfolio();
+    if (pane === 'cats') return '<div class="page-head"><div><h2>⚙ 항목 관리</h2><p>학습노트·학습계획·분석에 쓰는 항목을 직접 바꿀 수 있어요.</p></div></div>' + tabs + viewCatManager();
 
     var seg = '<div class="seg period">' +
       [['day', '일'], ['week', '주'], ['month', '월'], ['year', '년']].map(function (m) {
@@ -4225,8 +4247,8 @@
           : '달력에서 하루를 눌러 그날의 독서·듣기·공부를 한눈에 봐요.';
 
     return '' +
-      '<div class="page-head"><div><h2>학습노트</h2><p>' + desc + '</p></div>' +
-        '<div class="row" style="gap:8px">' + panes + seg + '</div></div>' +
+      '<div class="page-head"><div><h2>학습노트</h2><p>' + desc + '</p></div>' + seg + '</div>' +
+      tabs +
       (ui.studyMode === 'week' ? studyWeekView()
         : ui.studyMode === 'month' ? studyMonthView()
           : ui.studyMode === 'year' ? studyYearView()
@@ -4243,6 +4265,78 @@
       '<span><i style="background:#8A6A4F"></i>한자</span>' +
       '<span><i style="background:#A79B8F"></i>메모</span>' +
     '</div>';
+  }
+
+  // 결과분석 표에 쓰는 항목 — 켜 둔 항목 중 시간을 재는 것 (그날 기록이 있는 꺼진 항목도 함께)
+  function resultCatItems(byDay) {
+    var cats = R.planCatItems();
+    var seen = {};
+    cats.forEach(function (it) { seen[it.id] = 1; });
+    Object.keys(byDay || {}).forEach(function (iso) {
+      Object.keys(byDay[iso] || {}).forEach(function (id) {
+        if (seen[id]) return;
+        var it = R.catById(id);
+        if (it) { cats = cats.concat([it]); seen[id] = 1; }
+      });
+    });
+    return cats;
+  }
+
+  function todayResultHtml(iso) {
+    var byDay = R.recordMinutesByCatDay(iso, iso);
+    var dmap = byDay[iso] || {};
+    var cats = resultCatItems(byDay);
+    var plan = R.planOnDate(iso);
+    var rows = cats.map(function (it) {
+      var actual = dmap[it.id] || 0;
+      var planned = plan && plan.cells[iso] ? (plan.cells[iso][it.id] || 0) : 0;
+      if (!actual && !planned) return '';
+      var pct = planned > 0 ? Math.round(actual / planned * 100) + '%' : '–';
+      return '<tr><th scope="row" class="ps-l"><i style="background:' + it.color + '"></i>' + R.esc(it.label) + '</th>' +
+        '<td' + (planned ? '' : ' class="z"') + '>' + (planned ? planDurationText(planned) : '–') + '</td>' +
+        '<td' + (actual ? '' : ' class="z"') + '>' + (actual ? planDurationText(actual) : '–') + '</td>' +
+        '<td class="ps-pct">' + (planned ? pct : '–') + '</td></tr>';
+    }).join('');
+    return '<div class="res-block"><h4>Today 결과분석 <span class="tiny muted">' + R.fmtDateShort(iso) + ' (' + R.weekdayName(iso) + ')</span></h4>' +
+      '<div class="table-scroll"><table class="matrix plan-table"><thead><tr><th scope="col">구분</th><th scope="col">계획</th><th scope="col">진행시간</th><th scope="col">달성률</th></tr></thead><tbody>' +
+      (rows || '<tr><td colspan="4" class="z">이 날은 진행 기록이 없어요</td></tr>') + '</tbody></table></div></div>';
+  }
+
+  function weekResultHtml(w) {
+    var byDay = R.recordMinutesByCatDay(w.start, w.end);
+    var cats = resultCatItems(byDay);
+    var days = w.days.map(function (d) { return d.iso; });
+    var anyPlan = false;
+    function planOf(iso, catId) {
+      var pl = R.planOnDate(iso);
+      if (!pl || !pl.cells[iso]) return 0;
+      return pl.cells[iso][catId] || 0;
+    }
+    var rows = cats.map(function (it) {
+      var daily = days.map(function (iso) { return (byDay[iso] && byDay[iso][it.id]) || 0; });
+      var actual = daily.reduce(function (a, b) { return a + b; }, 0);
+      var planned = days.reduce(function (a, iso) { return a + planOf(iso, it.id); }, 0);
+      if (!actual && !planned) return '';
+      if (planned) anyPlan = true;
+      return { it: it, daily: daily, actual: actual, planned: planned };
+    }).filter(Boolean);
+    if (!rows.length) return '';
+    // 계획이 있는 날이 있으면 계획·달성률 칸을 함께 보여 준다
+    anyPlan = false;
+    rows.forEach(function (r) { if (r.planned) anyPlan = true; });
+    var pct = function (r) { return r.planned > 0 ? Math.round(r.actual / r.planned * 100) + '%' : '–'; };
+    var head = '<thead><tr><th scope="col" class="ps-l">구분</th>' +
+      days.map(function (iso) { return '<th scope="col">' + R.fmtDateShort(iso) + '<small>(' + R.weekdayName(iso) + ')</small></th>'; }).join('') +
+      '<th scope="col">주간 합계</th><th scope="col">일평균</th>' + (anyPlan ? '<th scope="col">계획</th><th scope="col">달성률</th>' : '') + '</tr></thead>';
+    var body = rows.map(function (r) {
+      var avg = Math.floor(r.actual / (days.length || 1));
+      return '<tr><th scope="row" class="ps-l"><i style="background:' + r.it.color + '"></i>' + R.esc(r.it.label) + '</th>' +
+        r.daily.map(function (v) { return '<td' + (v ? '' : ' class="z"') + '>' + (v ? planDurationText(v) : '–') + '</td>'; }).join('') +
+        '<td>' + (r.actual ? planDurationText(r.actual) : '–') + '</td><td>' + (r.actual ? (avg ? avg + 'm' : '0m') : '–') + '</td>' +
+        (anyPlan ? '<td' + (r.planned ? '' : ' class="z"') + '>' + (r.planned ? planDurationText(r.planned) : '–') + '</td><td class="ps-pct">' + pct(r) + '</td>' : '') + '</tr>';
+    }).join('');
+    return '<div class="res-block"><h4>Weekly 결과분석 <span class="tiny muted">' + R.fmtDateShort(w.start) + ' ~ ' + R.fmtDateShort(w.end) + '</span></h4>' +
+      '<div class="table-scroll"><table class="matrix plan-table wk-table">' + head + '<tbody>' + body + '</tbody></table></div></div>';
   }
 
   function studyDayView() {
@@ -4267,6 +4361,7 @@
           '<div class="sum-box"><div class="k">듣기</div><div class="v">' + R.fmtMinShort(day.listenTotal) + '</div></div>' +
         '</div>' +
         englishBlockHtml(day.englishCats, { listen: day.listenTotal }) +
+        todayResultHtml(ui.studyDate) +
 
         (day.books.length ? '<div class="log-group"><h4>📚 읽은 책</h4><div class="log-list">' + day.books.map(function (b) {
           return '<div class="log-row"><div style="min-width:0"><div class="t"><button type="button" class="link-title" data-act="edit-book" data-id="' + b.id + '">' + R.esc(b.title) + '</button></div>' +
@@ -4381,6 +4476,7 @@
           '<div class="mini-stat"><div class="k">기록한 날</div><div class="v">' + w.daysPracticed + '/7일</div></div>' +
         '</div>' +
         '<div class="week-list">' + rows + '</div>' +
+        weekResultHtml(w) +
         '<div class="row" style="gap:8px;margin-top:12px">' +
           '<button class="btn primary" style="flex:1;min-width:120px" data-act="batch-study">📝 한 번에 입력</button>' +
           '<button class="btn" style="flex:1;min-width:120px" data-act="week-today">이번 주로</button>' +
@@ -4472,6 +4568,537 @@
       levelCardHtml(s.levels, '학년도 단계별 독서', '완료한 책 기준');
   }
 
+  /* ══ 📅 학습계획 세우기 · 결과분석 ══════════════ */
+
+  function planDefaultDraft() {
+    var t = R.todayStr();
+    var rg = R.planPresetRange('7', t);
+    return {
+      id: '', title: '', from: rg.from, to: rg.to,
+      cats: R.planCatItems().filter(function (it) { return !it.legacy; }).map(function (it) { return it.id; }),
+      cells: {}, detail: '', evalText: ''
+    };
+  }
+
+  function planDraft() {
+    if (!ui.planDraft) ui.planDraft = planDefaultDraft();
+    return ui.planDraft;
+  }
+
+  function planDurationText(min) {
+    var m = Math.max(0, Math.round(Number(min) || 0));
+    var h = Math.floor(m / 60), mm = m % 60;
+    if (!m) return '';
+    if (h && mm) return h + 'h ' + (mm < 10 ? '0' : '') + mm + 'm';
+    if (h) return h + 'h';
+    return mm + 'm';
+  }
+
+  // 화면의 입력값을 초안(ui.planDraft)으로 담는다
+  function planCapture() {
+    var form = $('#planForm');
+    var d = planDraft();
+    if (!form || !form.isConnected) return;
+    var ti = $('#planTitle');
+    if (ti) d.title = String(ti.value || '');
+    var fr = $('#planFrom'), to = $('#planTo');
+    if (fr && R.isValidIso(fr.value)) d.from = fr.value;
+    if (to && R.isValidIso(to.value)) d.to = to.value;
+    if (d.to < d.from) { var sw = d.from; d.from = d.to; d.to = sw; }
+    var det = $('#planDetail');
+    if (det) d.detail = String(det.value || '');
+    var cells = {};
+    $$('.pc', form).forEach(function (pc) {
+      var iso = pc.getAttribute('data-date');
+      var cat = pc.getAttribute('data-cat');
+      if (!iso || !cat) return;
+      var hin = $('.ph', pc), min = $('.pm', pc);
+      var m = R.clamp((Number(hin && hin.value) || 0) * 60 + (Number(min && min.value) || 0), 0, 1440);
+      if (m > 0) {
+        var row = cells[iso] || (cells[iso] = {});
+        row[cat] = m;
+      }
+    });
+    d.cells = cells;
+  }
+
+  function planCellHtml(iso, cat, minutes) {
+    var m = Math.max(0, Math.round(Number(minutes) || 0));
+    var h = Math.floor(m / 60), mm = m % 60;
+    return '<div class="pc" data-date="' + iso + '" data-cat="' + R.esc(cat) + '">' +
+      '<span class="pc-in"><input type="number" class="ph" inputmode="numeric" min="0" max="24" value="' + (h || '') + '" aria-label="시간"><i>h</i></span>' +
+      '<span class="pc-in"><input type="number" class="pm" inputmode="numeric" min="0" max="59" value="' + (mm || '') + '" aria-label="분"><i>m</i></span>' +
+      '<span class="pc-q">' +
+        '<button type="button" data-act="plan-q" data-n="30">30m</button>' +
+        '<button type="button" data-act="plan-q" data-n="60">1h</button>' +
+        '<button type="button" data-act="plan-q" data-n="0">안함</button>' +
+      '</span>' +
+    '</div>';
+  }
+
+  function planGridHtml(d, week, catItems, readOnly) {
+    var head = '<thead><tr><th scope="col" class="pg-l">구분</th>' +
+      week.days.map(function (iso) {
+        return '<th scope="col">' + R.fmtDateShort(iso) + '<small>(' + R.weekdayName(iso) + ')</small></th>';
+      }).join('') + '</tr></thead>';
+    var rows = catItems.map(function (it) {
+      return '<tr><th scope="row" class="pg-cat"><i style="background:' + it.color + '"></i>' + R.esc(it.label) + '</th>' +
+        week.days.map(function (iso) {
+          var m = (d.cells[iso] && d.cells[iso][it.id]) || 0;
+          if (readOnly) {
+            return '<td class="pg-plan"' + (m ? '' : ' class="z"') + '>' + (m ? planDurationText(m) : '–') + '</td>';
+          }
+          return '<td>' + planCellHtml(iso, it.id, m) + '</td>';
+        }).join('') + '</tr>';
+    }).join('');
+    return '<div class="table-scroll pg-scroll"><table class="matrix pg-table">' + head + '<tbody>' + rows + '</tbody></table></div>';
+  }
+
+  function viewPlan() {
+    planCapture();
+    var d = planDraft();
+    var days = R.planDays(d.from, d.to);
+    var weeks = R.planWeeks(d.from, d.to);
+    var all = R.studyCats().filter(function (it) { return !it.noTime && it.group !== 'memo'; });
+    var chips = all.filter(function (it) { return it.on || d.cats.indexOf(it.id) >= 0; }).map(function (it) {
+      var on = d.cats.indexOf(it.id) >= 0;
+      return '<button type="button" class="pf-chip' + (on ? ' on' : '') + '" data-act="plan-cat" data-id="' + R.esc(it.id) + '" aria-pressed="' + on + '">' +
+        '<i style="background:' + it.color + '"></i>' + R.esc(it.label) + '</button>';
+    }).join('');
+    var catItems = d.cats.map(function (id) { return R.catById(id); }).filter(Boolean);
+    var presets = [['7', '7일'], ['30', '30일'], ['60', '60일'], ['90', '90일'], ['month', '이번달'], ['nextMonth', '다음달']];
+    var weekHtml = weeks.map(function (w, wi) {
+      var btns = '<span class="pw-btns">' +
+        '<button type="button" class="btn small" data-act="plan-copy-day1" data-week="' + wi + '">1일차와 동일</button>' +
+        (wi > 0 ? '<button type="button" class="btn small" data-act="plan-copy-week1" data-week="' + wi + '">1주차와 동일</button>' : '') +
+        '</span>';
+      return '<div class="pw">' +
+        '<div class="pw-head"><b>' + w.index + '주차</b> <span class="tiny muted">(' + R.fmtDateShort(w.from) + ' ~ ' + R.fmtDateShort(w.to) + ')</span>' + btns + '</div>' +
+        (catItems.length ? planGridHtml(d, w, catItems, false) : emptyBox('📝', '사용할 항목을 먼저 위에서 골라 주세요.')) +
+      '</div>';
+    }).join('');
+
+    return '<div class="card" id="planForm">' +
+      '<div class="plan-top">' +
+        '<div class="field"><label for="planTitle">제목</label>' +
+          '<input type="text" id="planTitle" maxlength="60" placeholder="예: 방학 영어·수학 습관 만들기" value="' + R.esc(d.title) + '"></div>' +
+        '<div class="field"><span class="field-label">기간</span>' +
+          '<div class="chips">' + presets.map(function (p) {
+            return '<button type="button" class="btn small" data-act="plan-preset" data-val="' + p[0] + '">' + p[1] + '</button>';
+          }).join('') + '</div>' +
+          '<div class="plan-range">' +
+            '<input type="date" id="planFrom" value="' + d.from + '" aria-label="시작일">' +
+            '<span>~</span>' +
+            '<input type="date" id="planTo" value="' + d.to + '" aria-label="종료일">' +
+            '<span class="tiny muted">총 ' + days.length + '일</span>' +
+          '</div></div>' +
+        '<div class="field"><span class="field-label">사용할 카테고리 <button type="button" class="link-btn" data-act="note-pane" data-val="cats">항목 관리</button></span>' +
+          '<div class="pf-chips">' + chips + '</div></div>' +
+      '</div>' +
+      '<p class="tiny muted" style="margin:10px 0 2px">※ 체크하지 않으면 “안함”으로 자동 설정됩니다. 각 칸에 시간을 적거나 30m · 1h · 안함을 눌러 보세요.</p>' +
+      '<div class="plan-weeks">' + weekHtml + '</div>' +
+      '<div class="field plan-detail"><label for="planDetail">세부계획 <span class="tiny muted">(선택)</span></label>' +
+        '<textarea id="planDetail" rows="3" placeholder="예: 매일 저녁 8시, 주말은 오전 위주로">' + R.esc(d.detail) + '</textarea></div>' +
+      '<div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">' +
+        '<button type="button" class="btn primary" style="flex:1;min-width:140px" data-act="plan-save">' + (d.id ? '계획 수정 저장' : '계획 저장') + '</button>' +
+        (d.id ? '<button type="button" class="btn danger" data-act="plan-del" data-id="' + R.esc(d.id) + '">계획 삭제</button>' : '') +
+        '<button type="button" class="btn" data-act="plan-reset">새로 쓰기</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  /* ══ 📈 학습계획 결과분석 ══════════════════════ */
+
+  function planSummaryTableHtml(rep) {
+    var rows = rep.rows.map(function (r) {
+      return '<tr class="' + (r.id === '_total' ? 'total' : (r.isSub ? 'sub' : '')) + '">' +
+        '<th scope="row" class="ps-l">' + R.esc(r.label) + '</th>' +
+        '<td>' + (r.actual ? planDurationText(r.actual) : '–') + '</td>' +
+        '<td>' + (r.actual ? (r.avg ? r.avg + 'm' : '0m') : '–') + '</td>' +
+        '<td>' + (r.planned ? planDurationText(r.planned) : '–') + '</td>' +
+        '<td class="ps-pct">' + (r.pct == null ? '–' : r.pct + '%') + '</td></tr>';
+    }).join('');
+    return '<div class="table-scroll"><table class="matrix plan-table">' +
+      '<thead><tr><th scope="col">구분</th><th scope="col">합계</th><th scope="col">일평균</th><th scope="col">계획</th><th scope="col">달성률</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table></div>';
+  }
+
+  function planWeekTableHtml(w) {
+    var head = '<thead><tr><th scope="col" class="ps-l">구분</th>' +
+      w.days.map(function (iso) {
+        return '<th scope="col">' + R.fmtDateShort(iso) + '<small>(' + R.weekdayName(iso) + ')</small></th>';
+      }).join('') +
+      '<th scope="col">주간 합계</th><th scope="col">일평균</th><th scope="col">계획</th><th scope="col">달성률</th></tr></thead>';
+    var rows = w.rows.map(function (r) {
+      return '<tr class="' + (r.id === '_total' ? 'total' : (r.isSub ? 'sub' : '')) + '">' +
+        '<th scope="row" class="ps-l">' + R.esc(r.label) + '</th>' +
+        w.days.map(function (iso) {
+          var v = r.daily[iso] || 0;
+          return '<td' + (v ? '' : ' class="z"') + '>' + (v ? planDurationText(v) : '–') + '</td>';
+        }).join('') +
+        '<td>' + (r.actual ? planDurationText(r.actual) : '–') + '</td>' +
+        '<td>' + (r.actual ? (r.avg ? r.avg + 'm' : '0m') : '–') + '</td>' +
+        '<td>' + (r.planned ? planDurationText(r.planned) : '–') + '</td>' +
+        '<td class="ps-pct">' + (r.pct == null ? '–' : r.pct + '%') + '</td></tr>';
+    }).join('');
+    return '<div class="table-scroll"><table class="matrix plan-table wk-table">' + head + '<tbody>' + rows + '</tbody></table></div>';
+  }
+
+  function viewPlanResult() {
+    var plans = R.state.plans || [];
+    if (!plans.length) {
+      return '<div class="card">' + emptyBox('📅', '아직 만든 학습계획이 없어요. 먼저 학습계획을 세워 보세요.') +
+        '<button type="button" class="btn primary block" data-act="note-pane" data-val="plan">＋ 학습계획 세우기</button></div>';
+    }
+    var selId = ui.planSel;
+    if (!selId || !plans.some(function (p) { return p.id === selId; })) {
+      selId = plans.slice().sort(function (a, b) { return String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')); })[0].id;
+      ui.planSel = selId;
+    }
+    var listHtml = '<div class="card"><div class="card-title"><h3>📅 저장된 학습계획</h3>' +
+        '<button type="button" class="btn small primary" data-act="plan-new">＋ 새 계획 세우기</button></div>' +
+      '<div class="plan-list">' + plans.slice().sort(function (a, b) { return String(b.from).localeCompare(String(a.from)) || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')); }).map(function (p) {
+        var a = R.planAchievement(p);
+        return '<button type="button" class="plan-item' + (p.id === selId ? ' on' : '') + '" data-act="plan-open" data-id="' + R.esc(p.id) + '">' +
+          '<span class="pi-main"><b>' + R.esc(p.title || '학습계획') + '</b>' +
+            '<small>' + p.from + ' ~ ' + p.to + ' · ' + (a.days || 0) + '일</small></span>' +
+          '<span class="pi-pct">달성률 <b>' + (a.pct == null ? '–' : a.pct + '%') + '</b></span>' +
+        '</button>';
+      }).join('') + '</div></div>';
+
+    var plan = plans.filter(function (p) { return p.id === selId; })[0];
+    var rep = R.planReport(plan);
+    var pct = rep.total.pct;
+    var planView = ui.planView === 'plan' ? 'plan' : 'report';
+
+    var seg = '<div class="pf-subtabs" role="tablist">' +
+      '<button type="button" role="tab" class="pf-subtab' + (planView === 'report' ? ' on' : '') + '" data-act="plan-view" data-val="report">결과분석</button>' +
+      '<button type="button" role="tab" class="pf-subtab' + (planView === 'plan' ? ' on' : '') + '" data-act="plan-view" data-val="plan">계획표 보기</button>' +
+      '<button type="button" class="btn small" data-act="plan-edit" data-id="' + R.esc(plan.id) + '">계획 수정</button></div>';
+
+    var body = '';
+    if (planView === 'plan') {
+      var dd = { cells: plan.cells };
+      var catItems = plan.cats.map(function (id) { return R.catById(id); }).filter(Boolean);
+      body = '<h4 class="pr-h">' + R.esc(plan.title || '학습계획') + ' <small>' + plan.from + ' ~ ' + plan.to + ' (총 ' + rep.totalDays + '일)</small></h4>' +
+        R.planWeeks(plan.from, plan.to).map(function (w) {
+          return '<div class="pw"><div class="pw-head"><b>' + w.index + '주차</b> <span class="tiny muted">(' + R.fmtDateShort(w.from) + ' ~ ' + R.fmtDateShort(w.to) + ')</span></div>' +
+            planGridHtml(dd, w, catItems, true) + '</div>';
+        }).join('');
+    } else {
+      body = '<h4 class="pr-h">' + R.esc(plan.title || '학습계획') + ' <small>' + plan.from + ' ~ ' + plan.to + ' (총 ' + rep.totalDays + '일)</small></h4>' +
+        '<div class="pr-sum"><span class="pr-pct">' + (pct == null ? '–' : pct + '%') + '</span>' +
+          '<span class="tiny muted">실제 ' + (rep.total.actual ? planDurationText(rep.total.actual) : '0m') +
+          ' / 계획 ' + (rep.total.planned ? planDurationText(rep.total.planned) : '0m') + '</span></div>' +
+        '<h5 class="pr-h2">전체 요약</h5>' + planSummaryTableHtml(rep) +
+        '<h5 class="pr-h2">주간별 결과분석</h5>' +
+        rep.weekReports.map(function (w) {
+          return '<div class="pw"><div class="pw-head"><b>' + w.index + '주차</b> <span class="tiny muted">(' + R.fmtDateShort(w.from) + ' ~ ' + R.fmtDateShort(w.to) + ')</span></div>' +
+            planWeekTableHtml(w) + '</div>';
+        }).join('') +
+        (rep.detail ? '<div class="plan-detail-box"><h5 class="pr-h2">세부계획</h5><p>' + R.esc(rep.detail).replace(/\n/g, '<br>') + '</p></div>' : '') +
+        '<div class="plan-eval"><label for="planEval">스스로 평가</label>' +
+          '<textarea id="planEval" rows="3" placeholder="이번 계획에서 잘한 점, 다음에 바꿀 점을 적어 보세요">' + R.esc(plan.evalText || '') + '</textarea>' +
+          '<button type="button" class="btn small primary" data-act="plan-eval-save" data-id="' + R.esc(plan.id) + '">입력</button></div>' +
+        '<p class="tiny muted" style="margin-top:8px">※ 실제 시간은 책벌레 듣기와 학습노트 기록을 기간에 맞춰 모은 값이에요. 계획이 없는 항목의 달성률은 ‘–’로 표시돼요.</p>';
+    }
+
+    return listHtml + '<div class="card">' + seg + body + '</div>';
+  }
+
+  /* ══ 📊 포트폴리오 분석 (영상의 다섯 탭) ═══════════════ */
+
+  function pfRange() {
+    if (ui.pfPeriod === 'custom' && R.isValidIso(ui.pfFrom) && R.isValidIso(ui.pfTo)) {
+      var f = ui.pfFrom, t = ui.pfTo;
+      if (t < f) { var sw = f; f = t; t = sw; }
+      return { from: f, to: t };
+    }
+    return R.pfPeriodRange(ui.pfPeriod === 'custom' ? 'recent' : ui.pfPeriod, R.todayStr());
+  }
+
+  function pfFilterChips() {
+    var items = R.planCatItems().filter(function (it) { return !it.legacy; });
+    var f = ui.pfFilter || '';
+    var chips = '<button type="button" class="pf-chip' + (f === '' ? ' on' : '') + '" data-act="pf-filter" data-val="">전체</button>' +
+      '<button type="button" class="pf-chip' + (f === 'en' ? ' on' : '') + '" data-act="pf-filter" data-val="en">영어</button>' +
+      items.filter(function (it) { return it.group !== 'en'; }).map(function (it) {
+        return '<button type="button" class="pf-chip' + (f === it.id ? ' on' : '') + '" data-act="pf-filter" data-val="' + R.esc(it.id) + '"><i style="background:' + it.color + '"></i>' + R.esc(it.label) + '</button>';
+      }).join('');
+    return '<div class="pf-chips">' + chips + '</div>';
+  }
+
+  function pfYearNav() {
+    var y = ui.pfYear;
+    var nowY = R.academicYearOf(R.todayStr());
+    return '<div class="month-nav">' +
+      '<button class="icon-btn" data-act="pf-year-prev" aria-label="이전 학년도">‹</button>' +
+      '<div class="label">' + y + '학년도<small>' + y + '.03 ~ ' + (y + 1) + '.02' + (y === nowY ? ' · 지금' : '') + '</small></div>' +
+      '<button class="icon-btn" data-act="pf-year-next" aria-label="다음 학년도">›</button></div>';
+  }
+
+  function viewPortfolio() {
+    var tab = ['area', 'month', 'avg', 'graph', 'levels'].indexOf(ui.pfTab) >= 0 ? ui.pfTab : 'area';
+    var tabs = '<div class="pf-subtabs pf-subtabs-main" role="tablist" aria-label="포트폴리오 분석">' +
+      [['area', '영역별'], ['month', '월간'], ['avg', '일 평균'], ['graph', '그래프'], ['levels', '책단계분석']].map(function (t) {
+        return '<button type="button" role="tab" class="pf-subtab' + (tab === t[0] ? ' on' : '') + '" data-act="pf-tab" data-val="' + t[0] + '">' + t[1] + '</button>';
+      }).join('') + '</div>';
+    var body = tab === 'month' ? pfMonthTab() : tab === 'avg' ? pfAvgTab() : tab === 'graph' ? pfGraphTab() : tab === 'levels' ? pfLevelsTab() : pfAreaTab();
+    return '<div class="card">' + tabs + body + '</div>';
+  }
+
+  function pfAreaTab() {
+    var rg = pfRange();
+    var periodBtns = [['recent', '최근기록'], ['lastMonth', '지난달'], ['thisMonth', '이번달']].map(function (p) {
+      return '<button type="button" class="pf-chip' + (ui.pfPeriod === p[0] ? ' on' : '') + '" data-act="pf-period" data-val="' + p[0] + '">' + p[1] + '</button>';
+    }).join('');
+    var days = R.pfTimeline(rg.from, rg.to, ui.pfFilter || '');
+    var html = days.length ? days.map(function (d) {
+      var groups = d.groups.map(function (g) {
+        var head = '<div class="pf-grp-head"><span class="pf-grp-name"><i style="background:' + g.color + '"></i>' + R.esc(g.label) + '</span>' +
+          (g.minutes ? '<span class="pf-grp-min">' + planDurationText(g.minutes) + '</span>' : '') +
+          (g.books.length ? '<span class="pf-grp-cnt">총 ' + g.books.length + '권</span>' : '') + '</div>';
+        var lines = '';
+        g.books.forEach(function (b) {
+          lines += '<div class="pf-line"><span class="pf-tag">' + R.esc(b.level || R.LANGS[b.lang]) + '</span> ' + R.esc(b.title) +
+            (b.pages ? ' <span class="nl">' + b.pages + '쪽</span>' : '') + '</div>';
+        });
+        g.listens.forEach(function (l) {
+          lines += '<div class="pf-line"><span class="pf-tag">' + (l.type === 'passive' ? '🎵' : '🎧') + '</span> ' + R.esc(l.title || '제목 없음') +
+            (l.minutes ? ' <span class="nl">' + R.fmtMinShort(l.minutes) + '</span>' : '') + '</div>';
+        });
+        g.notes.forEach(function (n) {
+          if (n.memo) lines += '<div class="pf-line pf-memo">' + R.esc(n.memo).replace(/\n/g, '<br>') + '</div>';
+        });
+        return '<div class="pf-grp">' + head + (lines ? '<div class="pf-lines">' + lines + '</div>' : '') + '</div>';
+      }).join('');
+      return '<div class="pf-day"><div class="pf-day-head">' + d.iso.slice(0, 4) + '년 ' + R.fmtDate(d.iso) + '</div>' + groups + '</div>';
+    }).join('') : emptyBox('📭', '이 기간·영역에는 기록이 없어요.');
+
+    return '<div class="pf-period-row"><div class="pf-chips">' + periodBtns + '</div>' +
+        '<div class="plan-range"><input type="date" id="pfFrom" value="' + rg.from + '" aria-label="시작일"><span>~</span>' +
+        '<input type="date" id="pfTo" value="' + rg.to + '" aria-label="종료일"></div></div>' +
+      pfFilterChips() +
+      '<div class="pf-timeline">' + html + '</div>';
+  }
+
+  function pfMonthTab() {
+    var ym = ui.pfMonth || R.monthKey(R.todayStr());
+    var b = R.pfMonthBounds(ym);
+    var ch = R.practiceChart(b.from, b.to);
+    var mNum = Number(ym.slice(5, 7));
+    var f = ui.pfFilter || '';
+    var days = R.pfTimeline(b.from, b.to, f);
+    var byIso = {};
+    days.forEach(function (d) { byIso[d.iso] = d.groups; });
+
+    // 달력 (일~토)
+    var y = Number(ym.slice(0, 4));
+    var first = new Date(y, mNum - 1, 1);
+    var start = new Date(y, mNum - 1, 1 - first.getDay());
+    var cells = [];
+    for (var i = 0; i < 42; i++) {
+      var d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      cells.push(d);
+      if (i >= 34 && i % 7 === 6 && d.getMonth() === mNum - 1) break;
+    }
+    var calRows = '';
+    for (var w = 0; w < cells.length / 7; w++) {
+      calRows += '<tr>';
+      for (var j = 0; j < 7; j++) {
+        var dt = cells[w * 7 + j];
+        var iso = R.toDateStr(dt);
+        var other = dt.getMonth() !== mNum - 1;
+        var gs = byIso[iso] || [];
+        var labels = gs.map(function (g) {
+          var nm = g.group === 'en' && g.id !== '흘듣' && g.id !== '집듣' ? g.label : g.label;
+          return '<span class="pfc-cat" style="color:' + g.color + '">' + R.esc(nm) + '</span>';
+        }).join('');
+        calRows += '<td class="' + (other ? 'other ' : '') + (iso === R.todayStr() ? 'today' : '') + '">' +
+          (other ? '<span class="pfc-d">' + dt.getDate() + '</span>' :
+            '<button type="button" class="pfc-day" data-act="pf-day" data-date="' + iso + '"><span class="pfc-d">' + dt.getDate() + '</span>' + labels + '</button>') + '</td>';
+      }
+      calRows += '</tr>';
+    }
+    var cal = '<div class="table-scroll"><table class="pfc"><thead><tr><th class="sun">일</th><th>월</th><th>화</th><th>수</th><th>목</th><th>금</th><th class="sat">토</th></tr></thead><tbody>' + calRows + '</tbody></table></div>';
+
+    return '<div class="month-nav">' +
+        '<button class="icon-btn" data-act="pf-month-prev" aria-label="이전 달">‹</button>' +
+        '<div class="label">' + R.monthLabel(ym) + '<small>' + (ym === R.monthKey(R.todayStr()) ? '이번 달' : '') + '</small></div>' +
+        '<button class="icon-btn" data-act="pf-month-next" aria-label="다음 달">›</button></div>' +
+      '<div class="pf-pill">' + mNum + '월 학습 진행률</div>' +
+      (ch.rows.length ? pvChartHtml(ch) : emptyBox('📊', mNum + '월에는 아직 진행률이 없어요.')) +
+      '<div class="pf-pill" style="margin-top:16px">' + mNum + '월 학습시간</div>' +
+      pfFilterChips() + cal +
+      '<p class="tiny muted" style="margin-top:8px">날짜를 누르면 그날 학습노트로 넘어가요. 분홍 막대가 진행일수, 회색이 안 한 날이에요.</p>';
+  }
+
+  function pfAvgTab() {
+    var data = R.pfMonthRows(ui.pfYear);
+    var cats = data.cats;
+    var head = '<thead><tr><th scope="col" class="pa-l">구분</th>' +
+      data.months.map(function (m) { return '<th scope="col">' + m.label + '</th>'; }).join('') + '</tr></thead>';
+    var recRow = '<tr class="rec"><th scope="row" class="pa-l">기록일수</th>' +
+      data.months.map(function (m) { return '<td>' + (m.recordDays ? m.recordDays + '일' : '–') + '</td>'; }).join('') + '</tr>';
+    var catRows = cats.map(function (it) {
+      return '<tr><th scope="row" class="pa-l"><i style="background:' + it.color + '"></i>' + R.esc(it.label) + '</th>' +
+        data.months.map(function (m) {
+          var v = m.values[it.id] || 0;
+          return '<td' + (v ? '' : ' class="z"') + '>' + (v ? planDurationText(v) : '–') + '</td>';
+        }).join('') + '</tr>';
+    }).join('');
+    var enRow = '<tr class="sub"><th scope="row" class="pa-l">영어 소계</th>' +
+      data.months.map(function (m) { return '<td' + (m.en ? '' : ' class="z"') + '>' + (m.en ? planDurationText(m.en) : '–') + '</td>'; }).join('') + '</tr>';
+    var totRow = '<tr class="total"><th scope="row" class="pa-l">총시간</th>' +
+      data.months.map(function (m) { return '<td' + (m.total ? '' : ' class="z"') + '>' + (m.total ? planDurationText(m.total) : '–') + '</td>'; }).join('') + '</tr>';
+    return pfYearNav() +
+      '<p class="tiny muted" style="margin:6px 0 8px">달마다 영역별로 기록한 시간(분) 합계와 기록일수예요. 기록일수는 그 달에 학습노트·듣기 시간을 남긴 날 수예요.</p>' +
+      '<div class="table-scroll"><table class="matrix pa-table">' + head + '<tbody>' + recRow + catRows + enRow + totRow + '</tbody></table></div>';
+  }
+
+  function pfGraphSeries() {
+    var items = R.planCatItems().filter(function (it) { return !it.legacy; });
+    var en3 = items.filter(function (it) { return it.id === '흘듣' || it.id === '집듣' || it.id === '영어책'; });
+    var others = items.filter(function (it) { return it.id !== '흘듣' && it.id !== '집듣' && it.id !== '영어책'; });
+    return { en3: en3, others: others };
+  }
+
+  function pfStackChartHtml(months, series, hidden) {
+    var shown = series.filter(function (s) { return !hidden[s.key]; });
+    var rows = months.map(function (m) {
+      var each = {}, total = 0;
+      shown.forEach(function (s) {
+        var v = s.sum ? sumKeys(m.values, s.keys) : (m.values[s.key] || 0);
+        each[s.key] = v / 60;
+        total += each[s.key];
+      });
+      return { m: m, each: each, total: total };
+    });
+    var max = Math.max.apply(null, rows.map(function (r) { return r.total; }).concat([0]));
+    var top = max > 0 ? Math.ceil(max * 2) / 2 : 1;
+    var cols = rows.map(function (r) {
+      var segs = shown.map(function (s) {
+        var v = r.each[s.key];
+        return v > 0 ? '<i style="height:' + (v / top * 100) + '%;background:' + s.color + '"></i>' : '';
+      }).join('');
+      var tip = r.m.label + ' · ' + (r.total > 0 ? r.total.toFixed(1) + '시간' : '기록 없음');
+      return '<div class="sc" title="' + R.esc(tip) + '">' +
+        '<div class="sc-val">' + (r.total > 0 ? (r.total >= 10 ? Math.round(r.total) : r.total.toFixed(1)) : '') + '</div>' +
+        '<div class="sc-bar">' + segs + '</div><div class="sc-k">' + r.m.label + '</div></div>';
+    }).join('');
+    return '<div class="pv-wrap"><div class="pv-axis sc-axis"><span>' + top + '</span><span>' + (top / 2) + '</span><span>0</span></div>' +
+      '<div class="pv-scroll"><div class="sc-grid">' + cols + '</div></div></div>';
+  }
+  function sumKeys(values, keys) {
+    var n = 0;
+    (keys || []).forEach(function (k) { n += Number(values[k]) || 0; });
+    return n;
+  }
+
+  function pfSeriesToggle(s, group, hidden) {
+    return '<label class="srs"><input type="checkbox" data-act="pf-series" data-group="' + group + '" data-key="' + R.esc(s.key) + '"' +
+      (hidden[s.key] ? '' : ' checked') + '><i style="background:' + s.color + '"></i>' + R.esc(s.label) + '</label>';
+  }
+
+  function pfGraphTab() {
+    var data = R.pfMonthRows(ui.pfYear);
+    var months = data.months.filter(function (m) { return m.elapsed; });
+    if (!months.length) months = data.months;
+    var ser = pfGraphSeries();
+    var en3 = ser.en3.map(function (it) { return { key: it.id, label: it.label, color: it.color }; });
+    var allSeries = [];
+    if (ser.en3.length) allSeries.push({ key: 'en3', label: '영어3종', color: '#5B7DB1', sum: true, keys: ser.en3.map(function (it) { return it.id; }) });
+    ser.others.forEach(function (it) {
+      if (it.id === '리딩') allSeries.push({ key: it.id, label: it.label, color: it.color, sum: true, keys: it.keys || [it.id] });
+      else allSeries.push({ key: it.id, label: it.label, color: it.color });
+    });
+    var hiddenAll = ui.pfGraphHiddenAll || {};
+    // 기본으로 보고 싶은 것만 켜 둔다 (영어3종 · 한글책읽기 · 수학)
+    var hiddenAllEff = {};
+    allSeries.forEach(function (s) {
+      var defOn = (s.key === 'en3' || s.key === '한글책읽기' || s.key === '수학');
+      var h = hiddenAll[s.key];
+      if (h == null) h = defOn ? 0 : 1;
+      if (h) hiddenAllEff[s.key] = 1;
+    });
+    var hiddenEn = ui.pfGraphHiddenEn || {};
+    return pfYearNav() +
+      '<h4 class="sc-title"><span class="pf-pill small">영어3종</span></h4>' +
+      '<div class="srs-wrap">' + en3.map(function (s) { return pfSeriesToggle(s, 'en3', hiddenEn); }).join('') + '</div>' +
+      pfStackChartHtml(months, en3, hiddenEn) +
+      '<h4 class="sc-title" style="margin-top:18px"><span class="pf-pill small green">전체</span></h4>' +
+      '<div class="srs-wrap">' + allSeries.map(function (s) { return pfSeriesToggle(s, 'all', hiddenAllEff); }).join('') + '</div>' +
+      pfStackChartHtml(months, allSeries, hiddenAllEff) +
+      '<p class="tiny muted" style="margin-top:8px">가로는 학년도 달, 세로는 시간이에요. 동그라미를 눌러 보고 싶은 영역만 켜 두세요.</p>';
+  }
+
+  function pfLevelsTab() {
+    var y = ui.pfYear;
+    var metric = ui.levelMetric === 'books' ? 'books' : 'pages';
+    var isYear = ui.levelView === 'year';
+    var ranges = [];
+    if (isYear) {
+      for (var i = y - 2; i <= y; i++) {
+        var rg = R.academicYearRange(i);
+        ranges.push({ key: 'y' + i, label: String(i), from: rg.from, to: rg.to });
+      }
+    } else {
+      ranges = R.academicQuarters(y);
+    }
+    var ko = R.levelTable('ko', ranges);
+    var en = R.levelTable('en', ranges);
+    var empty = !ko.totals.books && !en.totals.books;
+    return pfYearNav() +
+      '<div class="seg-wrap" style="margin:8px 0 10px">' +
+        '<div class="seg">' + [['quarter', '분기별'], ['year', '연도별']].map(function (o) {
+          return '<label><input type="radio" name="levelView" value="' + o[0] + '" data-act="level-view"' + ((isYear ? 'year' : 'quarter') === o[0] ? ' checked' : '') + '><span>' + o[1] + '</span></label>';
+        }).join('') + '</div>' +
+        '<div class="seg">' + [['pages', '쪽수'], ['books', '권수']].map(function (o) {
+          return '<label><input type="radio" name="levelMetric" value="' + o[0] + '" data-act="level-metric"' + (metric === o[0] ? ' checked' : '') + '><span>' + o[1] + '</span></label>';
+        }).join('') + '</div>' +
+      '</div>' +
+      (empty ? emptyBox('📊', '이 학년도에는 완료한 책이 아직 없어요.') :
+        '<div class="lv-caption"><span class="pill ko">한글책</span><span class="pill en">영어책</span>' +
+          '<span class="tiny muted">' + (metric === 'books' ? '권수' : '쪽수') + ' · 비중은 그 기간 합계 대비</span></div>' +
+        '<div class="lv-tables"><div>' + levelTableHtml(ko, metric) + '</div><div>' + levelTableHtml(en, metric) + '</div></div>' +
+        ratioLineHtml(ko, en, metric));
+  }
+
+  /* ══ ⚙ 항목 관리 ══════════════════════ */
+
+  function viewCatManager() {
+    var cats = R.studyCats();
+    var rows = cats.map(function (c) {
+      var used = R.studyCatUsage(c.id);
+      return '<div class="cat-row' + (c.on ? '' : ' off') + '">' +
+        '<span class="cat-dot" style="background:' + c.color + '"></span>' +
+        '<input type="text" class="cat-label" data-id="' + R.esc(c.id) + '" value="' + R.esc(c.label) + '" maxlength="20" aria-label="항목 이름">' +
+        '<input type="color" class="cat-color" data-id="' + R.esc(c.id) + '" value="' + c.color + '" aria-label="항목 색">' +
+        '<button type="button" class="btn small' + (c.on ? ' primary' : '') + '" data-act="cat-toggle" data-id="' + R.esc(c.id) + '" aria-pressed="' + c.on + '">' + (c.on ? '켜짐' : '꺼짐') + '</button>' +
+        '<button type="button" class="btn small danger" data-act="cat-del" data-id="' + R.esc(c.id) + '" aria-label="' + (c.builtin ? '숨김' : '삭제') + '">' + (c.builtin ? '숨김' : '삭제') + '</button>' +
+        '<span class="cat-meta">' + (c.builtin ? '기본' : '내 항목') + (c.group === 'en' ? ' · 영어' : (c.noTime ? ' · 메모' : ' · 영어 외')) + (used ? ' · 기록 ' + used + '건' : '') + '</span>' +
+      '</div>';
+    }).join('');
+    return '<div class="card">' +
+      '<div class="card-title"><h3>⚙ 항목 관리</h3><span class="hint">학습노트 · 학습계획 · 분석에 쓰는 항목</span></div>' +
+      '<p class="tiny muted" style="margin-bottom:10px">이름을 바꾸면 앞으로 보이는 이름만 바뀌고 예전 기록은 그대로 남아요. 끄면 쓰기 화면과 계획에서 숨겨지고 기록은 지워지지 않아요.</p>' +
+      '<div class="cat-list">' + rows + '</div>' +
+      '<div class="cat-add">' +
+        '<label class="tiny muted" for="newCatLabel">새 항목 추가</label>' +
+        '<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:4px">' +
+          '<input type="text" id="newCatLabel" placeholder="예: 코딩, 논술" maxlength="20" autocomplete="off">' +
+          '<select id="newCatGroup"><option value="other">영어 외</option><option value="en">영어</option></select>' +
+          '<input type="color" id="newCatColor" value="#5E8C74" aria-label="새 항목 색">' +
+          '<button type="button" class="btn small primary" data-act="cat-add">＋ 추가</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">' +
+        '<button type="button" class="btn small" data-act="cat-reset">기본 항목으로 되돌리기</button>' +
+        '<button type="button" class="btn small" data-act="note-pane" data-val="plan">📅 학습계획 세우기</button>' +
+      '</div>' +
+    '</div>';
+  }
+
   /* ══ 📝 학습노트 쓰기 ═══════════════════
      달력에서 날짜를 고르고 → 책벌레(읽은 책·듣기)를 불러오고 →
      영역별 카드에 사진·글자 모양·시간을 적어 그날의 학습노트를 만든다.
@@ -4497,6 +5124,24 @@
     { cat: '한자', label: '한자' },
     { cat: R.LEGACY_ENGLISH, label: '영어 (예전 기록)' }
   ];
+
+  // 항목 관리에서 끈 항목은 쓰기 화면에서 숨기고, 내가 추가한 항목은 카드로 보여 준다
+  function noteCatOn(cat) {
+    var it = R.catById(cat);
+    return !it || it.on;
+  }
+  function customNoteDefs() {
+    return R.studyCats().filter(function (it) { return it.custom && it.on && !it.noTime; }).map(function (it) {
+      return { cat: it.id, label: R.esc(it.label), ph: R.esc(it.label) + ' 내용을 입력해 주세요' };
+    });
+  }
+  function noteMainDefs() {
+    var main = NOTE_CATS.filter(function (def) { return def.noTime || noteCatOn(def.cat); });
+    return main.concat(customNoteDefs());
+  }
+  function noteExtraDefs() {
+    return NOTE_EXTRA_CATS.filter(function (def) { return noteCatOn(def.cat); });
+  }
 
   var NOTE_COLORS = [
     ['#38302A', '기본'], ['#C0392B', '빨강'], ['#D9704F', '주황'], ['#D9A441', '노랑'],
@@ -4711,10 +5356,10 @@
         (box.draftAt && box.dirty
           ? '<p class="note-tip warn">임시저장해 둔 내용을 불러왔어요 (' + fmtDraftAt(box.draftAt) + '). <b>입력</b>을 누르면 기록으로 저장돼요.</p>'
           : '') +
-        NOTE_CATS.map(function (def) { return noteCardHtml(iso, def); }).join('') +
+        noteMainDefs().map(function (def) { return noteCardHtml(iso, def); }).join('') +
         '<details class="note-extra"' + (ui.noteExtraOpen || extraHas ? ' open' : '') + '>' +
-          '<summary>그 밖의 영역 (리딩 · 보카 · 교과 · 수학 · 한자)</summary>' +
-          NOTE_EXTRA_CATS.map(function (def) { return noteCardHtml(iso, def); }).join('') +
+          '<summary>그 밖의 영역 (' + noteExtraDefs().map(function (def) { return def.label.replace(/^영어 &gt; /, ''); }).join(' · ') + ')</summary>' +
+          noteExtraDefs().map(function (def) { return noteCardHtml(iso, def); }).join('') +
         '</details>' +
         '<p class="note-tip">사진과 글자 모양은 이 기기에 저장돼요. 구글 시트에는 글자만 들어가요.</p>' +
         '<div class="note-actions">' +
@@ -5529,8 +6174,8 @@
   function studyFormHtml(entry, date) {
     var v = entry || { date: date || ui.studyDate, category: '교과', minutes: '', memo: '' };
     var noTime = R.isNoTimeCat(v.category);
-    var catOpts = R.STUDY_CATS.map(function (c) {
-      return '<option value="' + c + '"' + (c === v.category ? ' selected' : '') + '>' + c + '</option>';
+    var catOpts = inputCatKeys().map(function (c) {
+      return '<option value="' + R.esc(c) + '"' + (c === v.category ? ' selected' : '') + '>' + R.esc(R.catLabelOf(c)) + '</option>';
     }).join('');
     if (v.category === R.LEGACY_ENGLISH) {
       catOpts = '<option value="' + R.LEGACY_ENGLISH + '" selected>' + R.LEGACY_ENGLISH + ' (예전 기록)</option>' + catOpts;
@@ -5563,7 +6208,7 @@
     var bars = list.map(function (r) {
       var color = R.STUDY_COLORS[r.category] || '#A79B8F';
       var pct = total > 0 ? Math.round(r.minutes / total * 100) : 0;
-      var label = r.legacy ? '예전 영어' : r.category;
+      var label = r.legacy ? '예전 영어' : (r.label || r.category);
       var val = !r.minutes ? '·'
         : (o.showDays && r.days ? r.days + '일 · ' : '') + R.fmtMinShort(r.minutes) + ' · ' + pct + '%';
       return '<div class="cat-bar">' +
@@ -5596,12 +6241,18 @@
           '</div>' +
         '</div>' +
         '<p class="tiny muted" style="margin:8px 0 4px">시간이 있거나 메모를 적은 줄만 저장돼요. <b>한글책읽기·영어책</b> 줄에서는 읽은 책도 함께 담을 수 있어요.</p>' +
-        '<div class="batch-list">' + R.STUDY_CATS.map(batchRowHtml).join('') + '</div>' +
+        '<div class="batch-list">' + inputCatKeys().map(batchRowHtml).join('') + '</div>' +
       '</div>' +
       '<div class="batch-save">' +
         '<button type="button" class="btn" data-act="close-sheet">취소</button>' +
         '<button type="submit" class="btn primary">한 번에 저장</button>' +
       '</div>';
+  }
+
+  // 한 번에 입력·하나씩 추가 창의 항목 목록: 기본 13개 + 내가 추가해 켜 둔 항목
+  function inputCatKeys() {
+    var extra = R.studyCats().filter(function (it) { return it.custom && it.on && !it.noTime; }).map(function (it) { return it.id; });
+    return R.STUDY_CATS.concat(extra);
   }
 
   function batchRowHtml(c) {
@@ -6326,6 +6977,17 @@
             '</form>' +
           '</div>' +
 
+          '<div class="card">' +
+            '<div class="card-title"><h3>✏️ 학습 항목·학습계획</h3>' +
+              '<button type="button" class="link-btn" data-act="goto-study" data-val="cats">항목 관리</button></div>' +
+            '<p class="desc tiny muted">학습노트·학습계획·분석에 쓰는 항목(과목)의 이름·색을 바꾸거나 직접 추가·삭제할 수 있어요.</p>' +
+            '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+              '<button type="button" class="btn small" data-act="goto-study" data-val="plan">📅 학습계획 세우기</button>' +
+              '<button type="button" class="btn small" data-act="goto-study" data-val="result">📈 결과분석</button>' +
+              '<button type="button" class="btn small" data-act="goto-study" data-val="analysis">📊 포트폴리오 분석</button>' +
+            '</div>' +
+          '</div>' +
+
           syncCardHtml() +
 
           sharedCardHtml() +
@@ -6869,6 +7531,12 @@
       return;
     }
     if (act === 'goto-stats') { setTab('stats'); return; }
+    if (act === 'goto-study') {
+      var gv = btn.getAttribute('data-val') || 'write';
+      ui.studyPane = STUDY_PANES.some(function (p) { return p[0] === gv; }) ? gv : 'write';
+      setTab('study');
+      return;
+    }
     /* ── 정렬 (읽은책목록) ── */
     if (act === 'book-sort') {
       ui.bookSort = btn.getAttribute('data-val') || 'recent';
@@ -7008,7 +7676,9 @@
     /* ── 📝 학습노트 쓰기 ── */
     if (act === 'note-pane') {
       noteCapture();
-      ui.studyPane = btn.value === 'view' ? 'view' : 'write';
+      if (ui.studyPane === 'plan') planCapture();
+      var paneVal = btn.getAttribute('data-val') || btn.value || 'write';
+      ui.studyPane = STUDY_PANES.some(function (p) { return p[0] === paneVal; }) ? paneVal : 'write';
       noteSkipCapture = true;
       render();
       return;
@@ -7098,6 +7768,188 @@
       return;
     }
     if (act === 'note-find-pick') { noteInsertBook(btn); return; }
+
+    /* ── ⚙ 항목 관리 ── */
+    if (act === 'cat-add') {
+      var nLabel = $('#newCatLabel'), nGroup = $('#newCatGroup'), nColor = $('#newCatColor');
+      var resAdd = R.addStudyCat({
+        label: nLabel ? nLabel.value : '',
+        group: nGroup ? nGroup.value : 'other',
+        color: nColor ? nColor.value : ''
+      });
+      if (!resAdd.ok) { toast(resAdd.message || '항목을 추가하지 못했어요'); return; }
+      saveOrWarn(); render();
+      toast('‘' + resAdd.item.label + '’ 항목을 추가했어요');
+      return;
+    }
+    if (act === 'cat-toggle') {
+      var tid = btn.getAttribute('data-id');
+      var curCat = R.catById(tid);
+      if (!curCat) return;
+      R.updateStudyCat(tid, { on: !curCat.on });
+      saveOrWarn(); render();
+      toast((curCat.on ? '‘' + curCat.label + '’ 항목을 껐어요' : '‘' + curCat.label + '’ 항목을 켰어요'));
+      return;
+    }
+    if (act === 'cat-del') {
+      var did = btn.getAttribute('data-id');
+      var dItem = R.catById(did);
+      if (!dItem) return;
+      if (!dItem.builtin && !confirm('‘' + dItem.label + '’ 항목을 지울까요?')) return;
+      var resDel = R.deleteStudyCat(did);
+      if (!resDel.ok) { toast(resDel.message || '지우지 못했어요'); return; }
+      saveOrWarn(); render();
+      toast(resDel.message || '항목을 지웠어요');
+      return;
+    }
+    if (act === 'cat-reset') {
+      if (!confirm('항목 이름·색·추가한 항목을 모두 기본값으로 되돌릴까요? (저장된 기록은 그대로 남아요)')) return;
+      R.resetStudyCats();
+      saveOrWarn(); render();
+      toast('항목을 기본값으로 되돌렸어요');
+      return;
+    }
+
+    /* ── 📅 학습계획 ── */
+    if (act === 'plan-new') {
+      ui.planDraft = planDefaultDraft();
+      ui.studyPane = 'plan';
+      render(); return;
+    }
+    if (act === 'plan-edit') {
+      var editId = btn.getAttribute('data-id');
+      var ep = R.getPlan(editId);
+      if (!ep) { toast('계획을 찾지 못했어요'); return; }
+      ui.planDraft = { id: ep.id, title: ep.title, from: ep.from, to: ep.to, cats: ep.cats.slice(), cells: JSON.parse(JSON.stringify(ep.cells || {})), detail: ep.detail || '', evalText: ep.evalText || '' };
+      ui.studyPane = 'plan';
+      render(); return;
+    }
+    if (act === 'plan-reset') {
+      if (!confirm('쓰던 계획 내용을 버리고 새로 쓸까요?')) return;
+      ui.planDraft = planDefaultDraft();
+      render(); return;
+    }
+    if (act === 'plan-preset') {
+      planCapture();
+      var rgP = R.planPresetRange(btn.getAttribute('data-val'), R.todayStr());
+      ui.planDraft.from = rgP.from; ui.planDraft.to = rgP.to;
+      render();
+      toast(R.fmtDateShort(rgP.from) + ' ~ ' + R.fmtDateShort(rgP.to) + ' · ' + R.daysBetween(rgP.from, rgP.to) + '일');
+      return;
+    }
+    if (act === 'plan-cat') {
+      planCapture();
+      var pcid = btn.getAttribute('data-id');
+      var d0 = planDraft();
+      var at = d0.cats.indexOf(pcid);
+      if (at >= 0) d0.cats.splice(at, 1); else d0.cats.push(pcid);
+      render(); return;
+    }
+    if (act === 'plan-q') {
+      var pcEl = btn.closest('.pc');
+      if (!pcEl) return;
+      var hIn = $('.ph', pcEl), mIn = $('.pm', pcEl);
+      var curM = (Number(hIn && hIn.value) || 0) * 60 + (Number(mIn && mIn.value) || 0);
+      var addN = Number(btn.getAttribute('data-n')) || 0;
+      var nextM = R.clamp(addN === 0 ? 0 : curM + addN, 0, 1440);
+      if (hIn) hIn.value = Math.floor(nextM / 60) || '';
+      if (mIn) mIn.value = (nextM % 60) || '';
+      var dIso = pcEl.getAttribute('data-date'), dCat = pcEl.getAttribute('data-cat');
+      var dd = planDraft();
+      var rowC = dd.cells[dIso] || (dd.cells[dIso] = {});
+      if (nextM > 0) rowC[dCat] = nextM; else delete rowC[dCat];
+      return;
+    }
+    if (act === 'plan-copy-day1' || act === 'plan-copy-week1') {
+      planCapture();
+      var wkIdx = Number(btn.getAttribute('data-week')) || 0;
+      var dCopy = planDraft();
+      dCopy.cells = act === 'plan-copy-day1' ? R.planFillWeekDay1(dCopy, wkIdx) : R.planFillWeek1(dCopy, wkIdx);
+      render();
+      toast(act === 'plan-copy-day1' ? '1일차 계획을 이번 주에 똑같이 채웠어요' : '1주차 계획을 같은 요일끼리 똑같이 채웠어요');
+      return;
+    }
+    if (act === 'plan-save') {
+      planCapture();
+      var dSave = planDraft();
+      if (!String(dSave.title || '').trim()) { toast('계획 제목을 적어 주세요'); return; }
+      if (!dSave.cats.length) { toast('사용할 카테고리를 하나 이상 골라 주세요'); return; }
+      var saved = R.savePlan(dSave);
+      if (!saved.ok) { toast(saved.message || '계획을 저장하지 못했어요'); return; }
+      saveOrWarn();
+      ui.planSel = saved.id;
+      ui.planDraft = null;
+      ui.studyPane = 'result';
+      ui.planView = 'report';
+      render();
+      toast('학습계획을 저장했어요 · 결과분석으로 넘어갔어요');
+      return;
+    }
+    if (act === 'plan-del') {
+      var delId = btn.getAttribute('data-id');
+      if (!confirm('이 학습계획을 지울까요? 되돌릴 수 없어요.')) return;
+      R.deletePlan(delId);
+      saveOrWarn();
+      ui.planDraft = null; ui.planSel = ''; ui.studyPane = 'result';
+      render();
+      toast('학습계획을 지웠어요');
+      return;
+    }
+    if (act === 'plan-open') {
+      ui.planSel = btn.getAttribute('data-id') || '';
+      ui.planView = 'report';
+      render(); return;
+    }
+    if (act === 'plan-view') {
+      ui.planView = btn.getAttribute('data-val') === 'plan' ? 'plan' : 'report';
+      render(); return;
+    }
+    if (act === 'plan-eval-save') {
+      var evId = btn.getAttribute('data-id') || ui.planSel;
+      var evIn = $('#planEval');
+      var evRes = R.savePlanEval(evId, evIn ? evIn.value : '');
+      if (!evRes.ok) { toast(evRes.message || '저장하지 못했어요'); return; }
+      saveOrWarn(); render();
+      toast('스스로 평가를 저장했어요');
+      return;
+    }
+
+    /* ── 📊 포트폴리오 분석 ── */
+    if (act === 'pf-tab') {
+      var pft = btn.getAttribute('data-val');
+      ui.pfTab = ['area', 'month', 'avg', 'graph', 'levels'].indexOf(pft) >= 0 ? pft : 'area';
+      render(); return;
+    }
+    if (act === 'pf-period') {
+      var pfp = btn.getAttribute('data-val');
+      ui.pfPeriod = ['recent', 'lastMonth', 'thisMonth'].indexOf(pfp) >= 0 ? pfp : 'recent';
+      ui.pfFrom = ''; ui.pfTo = '';
+      render(); return;
+    }
+    if (act === 'pf-filter') {
+      ui.pfFilter = btn.getAttribute('data-val') || '';
+      render(); return;
+    }
+    if (act === 'pf-month-prev' || act === 'pf-month-next') {
+      ui.pfMonth = shiftMonth(ui.pfMonth || R.monthKey(R.todayStr()), act === 'pf-month-prev' ? -1 : 1);
+      render(); return;
+    }
+    if (act === 'pf-year-prev' || act === 'pf-year-next') {
+      ui.pfYear = (ui.pfYear || R.academicYearOf(R.todayStr())) + (act === 'pf-year-prev' ? -1 : 1);
+      render(); return;
+    }
+    if (act === 'pf-day') {
+      noteCapture();
+      var pfd = btn.getAttribute('data-date');
+      if (!R.isValidIso(pfd)) return;
+      ui.studyDate = pfd;
+      ui.studyMonth = R.monthKey(pfd);
+      ui.studyPane = 'view';
+      ui.studyMode = 'day';
+      noteSkipCapture = true;
+      render();
+      return;
+    }
 
     /* ── 📊 통계 ── */
     if (act === 'stats-period') {
@@ -7659,6 +8511,52 @@
 
   function onChange(e) {
     var t = e.target;
+    if (t && t.getAttribute && t.getAttribute('data-act') === 'pf-series') {
+      var pfg = t.getAttribute('data-group');
+      var pfk = t.getAttribute('data-key');
+      var pfTgt = pfg === 'en3' ? (ui.pfGraphHiddenEn || (ui.pfGraphHiddenEn = {})) : (ui.pfGraphHiddenAll || {});
+      pfTgt[pfk] = t.checked ? 0 : 1;
+      render();
+      return;
+    }
+    if (t && t.classList && t.classList.contains('cat-label')) {
+      var clId = t.getAttribute('data-id');
+      var clRes = R.updateStudyCat(clId, { label: t.value });
+      if (!clRes.ok) { toast(clRes.message || '이름을 바꾸지 못했어요'); render(); return; }
+      saveOrWarn(); render();
+      toast('항목 이름을 ‘' + clRes.item.label + '’(으)로 바꿨어요');
+      return;
+    }
+    if (t && t.classList && t.classList.contains('cat-color')) {
+      R.updateStudyCat(t.getAttribute('data-id'), { color: t.value });
+      saveOrWarn(); render();
+      return;
+    }
+    if (t && (t.id === 'planFrom' || t.id === 'planTo')) {
+      planCapture();
+      render();
+      return;
+    }
+    if (t && t.classList && (t.classList.contains('ph') || t.classList.contains('pm'))) {
+      var pcCell = t.closest ? t.closest('.pc') : null;
+      if (pcCell) {
+        var cIso = pcCell.getAttribute('data-date');
+        var cCat = pcCell.getAttribute('data-cat');
+        var cH = $('.ph', pcCell), cM = $('.pm', pcCell);
+        var cMin = R.clamp((Number(cH && cH.value) || 0) * 60 + (Number(cM && cM.value) || 0), 0, 1440);
+        var ddC = planDraft();
+        var rowC2 = ddC.cells[cIso] || (ddC.cells[cIso] = {});
+        if (cMin > 0) rowC2[cCat] = cMin; else delete rowC2[cCat];
+      }
+      return;
+    }
+    if (t && (t.id === 'pfFrom' || t.id === 'pfTo')) {
+      if (t.id === 'pfFrom') ui.pfFrom = R.isValidIso(t.value) ? t.value : '';
+      else ui.pfTo = R.isValidIso(t.value) ? t.value : '';
+      if (ui.pfFrom && ui.pfTo) ui.pfPeriod = 'custom';
+      render();
+      return;
+    }
     if (t && t.classList && t.classList.contains('note-file')) {
       noteAddPhotos(t);
       return;
@@ -8112,6 +9010,12 @@
     stats: {
       view: viewStats, practice: statsPracticeCard, monthly: statsMonthlyCard,
       books: statsBookRecordCard, levels: statsLevelCard, table: levelTableHtml
+    },
+    study: {
+      view: viewStudy, write: studyWriteView, day: studyDayView, week: studyWeekView,
+      plan: viewPlan, result: viewPlanResult, portfolio: viewPortfolio, cats: viewCatManager,
+      capture: planCapture, draft: function () { return ui.planDraft; },
+      todayResult: todayResultHtml, weekResult: weekResultHtml
     },
     ac: { fill: fillFromCatalog, hide: hideBookSuggest, suggest: bookSuggestHtml },
     net: {

@@ -153,6 +153,23 @@
     '연산': '#8E6FA8', '음미체': '#C97B9A', '한자': '#8A6A4F', '엄마공부': '#8C93A8', '메모': '#A79B8F'
   };
 
+  var STUDY_CAT_DEFS = [
+    { id: '흘듣', label: '흘려듣기', color: '#86B39A', group: 'en', on: true, main: true },
+    { id: '집듣', label: '집중듣기', color: '#2F6A52', group: 'en', on: true, main: true },
+    { id: '영어책', label: '영어책읽기', color: '#4E8C6E', group: 'en', on: true, main: true },
+    { id: '리딩', label: '리딩/보카', color: '#4F8A8B', group: 'en', on: true, main: false, keys: ['리딩', '보카'] },
+    { id: '한글책읽기', label: '한글책읽기', color: '#D9704F', group: 'other', on: true, main: true },
+    { id: '교과', label: '교과·글쓰기', color: '#B9863F', group: 'other', on: true, main: false },
+    { id: '수학', label: '수학', color: '#5A7FA8', group: 'other', on: true, main: false },
+    { id: '연산', label: '연산', color: '#8E6FA8', group: 'other', on: true, main: true },
+    { id: '음미체', label: '음미체', color: '#C97B9A', group: 'other', on: true, main: true },
+    { id: '엄마공부', label: '엄마공부', color: '#8C93A8', group: 'other', on: true, main: true },
+    { id: '한자', label: '한자', color: '#8A6A4F', group: 'other', on: true, main: false },
+    { id: '영어', label: '영어(예전)', color: '#4E8C6E', group: 'en', on: false, main: false, legacy: true },
+    { id: '메모', label: '메모', color: '#A79B8F', group: 'memo', on: true, main: true, noTime: true }
+  ];
+  var CAT_PALETTE = ['#5E8C74', '#C97B9A', '#5A7FA8', '#D9704F', '#8E6FA8', '#B9863F', '#4F8A8B', '#8C93A8', '#A79B8F'];
+
   var LISTEN_TYPES = { focus: '집중듣기', passive: '흘려듣기' };
   var STATUS = { reading: '읽는중', done: '완료' };
 
@@ -277,6 +294,8 @@
       books: [],
       listening: [],
       study: [],
+      studyCats: defaultStudyCats(),   // 학습노트·계획·분석에 쓰는 항목 (이름·색·켜기/끄기·커스텀)
+      plans: [],                       // 학습계획 (기간·항목별 시간표·세부계획·스스로 평가)
       shelf: [],
       catalog: [],
       wish: [],          // 읽고 싶어서 찜해 둔 책 (프로필마다 · 이 기기에만)
@@ -312,11 +331,15 @@
     s.settings.bookSearchProxyUrl = normProxyUrl(st.bookSearchProxyUrl);
     s.books = Array.isArray(raw.books) ? raw.books.filter(Boolean).map(normBook) : [];
     s.listening = Array.isArray(raw.listening) ? raw.listening.filter(Boolean).map(normListening) : [];
-    s.study = Array.isArray(raw.study) ? raw.study.filter(Boolean).map(normStudy) : [];
+    s.studyCats = normStudyCats(raw.studyCats || raw.categories);
+    s.study = Array.isArray(raw.study) ? raw.study.filter(Boolean).map(function (x) { return normStudy(x, s.studyCats); }) : [];
+    s.plans = Array.isArray(raw.plans || raw.studyPlans)
+      ? (raw.plans || raw.studyPlans).filter(Boolean).map(function (x) { return normPlan(x, s.studyCats); }) : [];
     s.shelf = Array.isArray(raw.shelf) ? raw.shelf.filter(Boolean).map(normShelf) : [];
     s.catalog = Array.isArray(raw.catalog) ? raw.catalog.filter(Boolean).map(normCatalog) : [];
     s.wish = Array.isArray(raw.wish) ? raw.wish.filter(Boolean).map(normWish) : [];
     s.updatedAt = raw.updatedAt || null;
+    syncStudyColors(s.studyCats);
     return s;
   }
 
@@ -368,13 +391,13 @@
      memo 는 늘 '글자만' 담는다(통계·CSV·구글 시트·검색이 쓰는 값).
      글자 모양(굵게·크기·색)과 사진은 html·photos 에 따로 담아 이 기기에만 두고,
      시트로 보낼 때는 글자만 넘긴다(buildSyncPayload). */
-  function normStudy(s) {
+  function normStudy(s, cats) {
     var html = cleanStudyHtml(s && s.html);
     var memo = html ? htmlToText(html) : String((s && s.memo) || '').trim();
     return {
       id: (s && s.id) || uid('st'),
       date: (s && isValidIso(s.date)) ? s.date : todayStr(),
-      category: (s && isValidStudyCat(s.category)) ? s.category : '교과',
+      category: (s && isValidStudyCat(s.category, cats || (state && state.studyCats))) ? s.category : '교과',
       minutes: clamp(Math.round(num(s && s.minutes)), 0, 1440),
       memo: memo.slice(0, 4000),
       html: html,
@@ -457,10 +480,211 @@
     }).slice(0, NOTE_PHOTO_MAX);
   }
 
-  function isValidStudyCat(c) { return STUDY_CATS.indexOf(c) >= 0 || c === LEGACY_ENGLISH; }
-  function isEnglishCat(c) { return ENGLISH_CATS.indexOf(c) >= 0 || c === LEGACY_ENGLISH; }
-  function isNoTimeCat(c) { return NO_TIME_CATS.indexOf(c) >= 0; }
+  /* ── 학습 항목(카테고리) 관리 ─────────────────────────────
+     학습노트·학습계획·분석에 쓰는 항목을 직접 추가·이름 수정·삭제·켜고 끄기를 할 수 있다.
+     각 항목의 id 는 예전 기록에 저장된 category 값과 같아서(흘듣·집듣·영어책·리딩·보카…) 이름을 바꾸거나
+     꺼도 이미 저장된 학습노트 기록은 그대로 남는다. '리딩' 항목은 예전의 리딩·보카 기록을 함께 묶는다. */
+
+  function cloneCatDef(d) {
+    return {
+      id: d.id, label: d.label, color: d.color, group: d.group || 'other',
+      on: d.on !== false, main: !!d.main,
+      keys: d.keys ? d.keys.slice() : [d.id],
+      noTime: !!d.noTime, legacy: !!d.legacy,
+      builtin: d.builtin != null ? !!d.builtin : true,
+      custom: !!d.custom
+    };
+  }
+
+  function defaultStudyCats() {
+    return STUDY_CAT_DEFS.map(function (d) { return cloneCatDef(d); });
+  }
+
+  function normHexColor(v, fallback) {
+    var s = String(v || '');
+    return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : fallback;
+  }
+
+  // 저장된 항목 목록을 정리하고, 빠진 기본 항목은 기본값으로 뒤에 채워 넣는다(기록 호환)
+  function normStudyCats(list) {
+    var defs = defaultStudyCats();
+    var defById = {};
+    defs.forEach(function (d) { defById[d.id] = d; });
+    var out = [];
+    var seen = {};
+    (Array.isArray(list) ? list : []).forEach(function (raw) {
+      if (!raw || typeof raw !== 'object') return;
+      var id = String(raw.id == null ? '' : raw.id).trim().slice(0, 24);
+      if (!id || seen[id]) return;
+      var base = defById[id];
+      if (base) {
+        var item = cloneCatDef(base);
+        var lb = String(raw.label == null ? '' : raw.label).trim().slice(0, 20);
+        if (lb) item.label = lb;
+        item.color = normHexColor(raw.color, base.color);
+        item.on = raw.on !== false;
+        out.push(item);
+      } else {
+        var label = String(raw.label == null ? id : raw.label).trim().slice(0, 20) || id;
+        out.push({
+          id: id, label: label, color: normHexColor(raw.color, '#A79B8F'),
+          group: raw.group === 'en' ? 'en' : 'other', on: raw.on !== false, main: true,
+          keys: [id], noTime: !!raw.noTime, legacy: false, builtin: false, custom: true
+        });
+      }
+      seen[id] = 1;
+    });
+    defs.forEach(function (d) { if (!seen[d.id]) out.push(d); });
+    return out;
+  }
+
+  function studyCatList(cats) {
+    if (Array.isArray(cats)) return cats;
+    if (!state.studyCats || !state.studyCats.length) state.studyCats = defaultStudyCats();
+    return state.studyCats;
+  }
+
+  function studyCats() { return studyCatList(state.studyCats); }
+
+  function catById(cat, cats) {
+    var list = studyCatList(cats || state.studyCats);
+    var key = String(cat == null ? '' : cat);
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === key) return list[i];
+    }
+    for (var j = 0; j < list.length; j++) {
+      if ((list[j].keys || []).indexOf(key) >= 0) return list[j];
+    }
+    return null;
+  }
+
+  function catIdOf(cat, cats) {
+    var it = catById(cat, cats);
+    return it ? it.id : String(cat == null ? '' : cat);
+  }
+
+  function catLabelOf(cat, cats) {
+    var it = catById(cat, cats);
+    return it ? it.label : String(cat == null ? '' : cat);
+  }
+
+  function allStudyCatKeys(cats) {
+    var out = [];
+    studyCatList(cats).forEach(function (it) {
+      (it.keys || [it.id]).forEach(function (k) { if (out.indexOf(k) < 0) out.push(k); });
+      if (out.indexOf(it.id) < 0) out.push(it.id);
+    });
+    return out;
+  }
+
+  // STUDY_COLORS 는 앱 여러 곳에서 R.STUDY_COLORS[cat] 로 읽는다 — 항목이 바뀔 때마다 같은 객체를 고친다
+  function syncStudyColors(cats) {
+    var list = Array.isArray(cats) ? cats : studyCatList(state.studyCats);
+    list.forEach(function (it) {
+      STUDY_COLORS[it.id] = it.color;
+      (it.keys || []).forEach(function (k) { if (!STUDY_COLORS[k]) STUDY_COLORS[k] = it.color; });
+    });
+  }
+
+  function isValidStudyCat(c, cats) {
+    var key = String(c == null ? '' : c);
+    if (!key) return false;
+    var list = studyCatList(cats || state.studyCats);
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === key || (list[i].keys || []).indexOf(key) >= 0) return true;
+    }
+    return STUDY_CATS.indexOf(key) >= 0 || key === LEGACY_ENGLISH;
+  }
+
+  function isEnglishCat(c) {
+    var it = catById(c);
+    if (it) return it.group === 'en';
+    return ENGLISH_CATS.indexOf(c) >= 0 || c === LEGACY_ENGLISH;
+  }
+
+  function isNoTimeCat(c) {
+    var it = catById(c);
+    if (it) return !!it.noTime;
+    return NO_TIME_CATS.indexOf(c) >= 0;
+  }
+
   function bookLangOfCat(c) { return BOOK_LANG_CATS[c] || ''; }
+
+  /* 항목 추가·수정·삭제 (앱은 R.save() 로 저장한다) */
+
+  function addStudyCat(opts) {
+    var o = opts || {};
+    var label = String(o.label == null ? '' : o.label).replace(/\s+/g, ' ').trim().slice(0, 20);
+    if (!label) return { ok: false, message: '항목 이름을 적어 주세요.' };
+    var list = studyCats();
+    var clash = list.some(function (it) {
+      return it.id === label || it.label === label || (it.keys || []).indexOf(label) >= 0;
+    }) || STUDY_CATS.indexOf(label) >= 0 || label === LEGACY_ENGLISH;
+    if (clash) return { ok: false, message: '같은 이름의 항목이 이미 있어요.' };
+    var item = {
+      id: label, label: label,
+      color: normHexColor(o.color, CAT_PALETTE[list.length % CAT_PALETTE.length]),
+      group: o.group === 'en' ? 'en' : 'other', on: true, main: true,
+      keys: [label], noTime: false, legacy: false, builtin: false, custom: true
+    };
+    list.push(item);
+    syncStudyColors();
+    return { ok: true, id: label, item: item };
+  }
+
+  function updateStudyCat(id, patch) {
+    var list = studyCats();
+    var item = list.filter(function (it) { return it.id === id; })[0];
+    if (!item) return { ok: false, message: '그 항목을 찾지 못했어요.' };
+    var p = patch || {};
+    if (Object.prototype.hasOwnProperty.call(p, 'label')) {
+      var label = String(p.label == null ? '' : p.label).replace(/\s+/g, ' ').trim().slice(0, 20);
+      if (!label) return { ok: false, message: '이름을 비워 둘 수 없어요.' };
+      var dup = list.some(function (it) { return it.id !== id && (it.label === label || it.id === label); });
+      if (dup) return { ok: false, message: '같은 이름의 항목이 이미 있어요.' };
+      item.label = label;
+    }
+    if (Object.prototype.hasOwnProperty.call(p, 'color')) item.color = normHexColor(p.color, item.color);
+    if (Object.prototype.hasOwnProperty.call(p, 'on')) item.on = !!p.on;
+    syncStudyColors();
+    return { ok: true, item: item };
+  }
+
+  function studyCatUsage(id) {
+    var n = 0;
+    state.study.forEach(function (s) { if (catIdOf(s.category) === id) n += 1; });
+    (state.plans || []).forEach(function (pl) {
+      if ((pl.cats || []).indexOf(id) >= 0) n += 1;
+    });
+    return n;
+  }
+
+  // 기본 항목은 기록 호환 때문에 실제로 지우지 않고 '꺼짐'으로 숨긴다.
+  // 내가 만든 항목도 기록이 있으면 꺼짐으로 남기고, 기록이 없을 때만 목록에서 뺀다.
+  function deleteStudyCat(id) {
+    var list = studyCats();
+    var item = list.filter(function (it) { return it.id === id; })[0];
+    if (!item) return { ok: false, message: '그 항목을 찾지 못했어요.' };
+    if (item.builtin) {
+      item.on = false;
+      return { ok: true, hidden: true, message: '기본 항목은 지우지 않고 꺼 둬요. 필요하면 다시 켤 수 있어요.' };
+    }
+    var used = state.study.some(function (s) { return catIdOf(s.category) === id; }) ||
+      (state.plans || []).some(function (pl) { return (pl.cats || []).indexOf(id) >= 0; });
+    if (used) {
+      item.on = false;
+      return { ok: true, hidden: true, message: '이 항목에 기록이 남아 있어서 지우지 않고 꺼 둬요. 예전 기록은 그대로 보여요.' };
+    }
+    state.studyCats = list.filter(function (it) { return it.id !== id; });
+    syncStudyColors();
+    return { ok: true, removed: true, message: '항목을 지웠어요.' };
+  }
+
+  function resetStudyCats() {
+    state.studyCats = defaultStudyCats();
+    syncStudyColors();
+    return { ok: true };
+  }
 
   // 책장 책 — 단계·영역은 직접 고르고, 인터넷 검색으로 지은이·쪽수를 채울 수 있다
   // 우리집에 오디오(CD·음원)가 있는 책인지 — 파일·시트·CSV 에서 O·true·1·있음 등으로 들어와도 읽는다
@@ -1667,6 +1891,14 @@
     if (cats[LEGACY_ENGLISH] > 0) {
       engRows.push({ category: LEGACY_ENGLISH, minutes: cats[LEGACY_ENGLISH], days: 1, legacy: true });
     }
+    studyCats().forEach(function (it) {
+      if (it.group !== 'en' || it.noTime) return;
+      var known = (it.keys || []).some(function (k) { return ENGLISH_CATS.indexOf(k) >= 0 || k === LEGACY_ENGLISH; });
+      if (known) return;
+      var em = 0;
+      (it.keys || [it.id]).forEach(function (k) { em += cats[k] || 0; });
+      if (em > 0) engRows.push({ category: it.id, minutes: em, days: 1, label: it.label });
+    });
     return {
       english: englishStudy + englishListen,
       englishStudy: englishStudy,
@@ -1708,7 +1940,7 @@
 
   function summaryOf(st, ls, bk, from, to) {
     var perCat = {};
-    STUDY_CATS.forEach(function (c) { perCat[c] = { minutes: 0, days: {} }; });
+    STUDY_CATS.concat(allStudyCatKeys()).forEach(function (c) { perCat[c] = { minutes: 0, days: {} }; });
     st.forEach(function (s) {
       if (!perCat[s.category]) perCat[s.category] = { minutes: 0, days: {} };
       perCat[s.category].minutes += s.minutes;
@@ -1739,9 +1971,24 @@
         legacy: true
       });
     }
+    // 내가 추가한 영어 항목도 영어 합계에 들어간다 (기본 5종에 없는 것만 따로 줄을 만든다)
+    studyCats().forEach(function (it) {
+      if (it.group !== 'en' || it.noTime) return;
+      var known = (it.keys || []).some(function (k) { return ENGLISH_CATS.indexOf(k) >= 0 || k === LEGACY_ENGLISH; });
+      if (known) return;
+      var mins = 0;
+      var daySet2 = {};
+      (it.keys || [it.id]).forEach(function (k) {
+        if (perCat[k]) {
+          mins += perCat[k].minutes;
+          Object.keys(perCat[k].days).forEach(function (d) { daySet2[d] = 1; });
+        }
+      });
+      if (mins > 0) engRows.push({ category: it.id, minutes: mins, days: Object.keys(daySet2).length, label: it.label });
+    });
     var englishStudy = sum(engRows, function (r) { return r.minutes; });
 
-    var catList = STUDY_CATS.filter(function (c) { return !isEnglishCat(c); }).map(function (c) {
+    var catList = Object.keys(perCat).filter(function (c) { return !isEnglishCat(c) && !isNoTimeCat(c); }).map(function (c) {
       return {
         category: c,
         minutes: perCat[c].minutes,
@@ -1899,13 +2146,21 @@
     { key: 'legacy', label: '영어(예전)', color: '#A79B8F', cats: [LEGACY_ENGLISH] }
   ];
 
+  // 내가 추가한 항목은 그래프 줄을 하나씩 더 만든다 (기본 항목 줄은 그대로)
+  function customPracticeRows() {
+    return studyCats().filter(function (it) { return it.custom && !it.noTime; }).map(function (it) {
+      return { key: 'c_' + it.id, label: it.label, color: it.color, cats: [it.id] };
+    });
+  }
+
   // 기간 중 영역마다 며칠 했고 며칠 안 했는지 (책을 담아 둔 날도 읽은 날로 센다)
   function practiceChart(from, to) {
     var rg = periodUpToToday(from, to);
     var total = rg.totalDays;
+    var rowsDef = PRACTICE_ROWS.concat(customPracticeRows());
     var days = {};
     var mins = {};
-    PRACTICE_ROWS.forEach(function (r) { days[r.key] = {}; mins[r.key] = 0; });
+    rowsDef.forEach(function (r) { days[r.key] = {}; mins[r.key] = 0; });
 
     function mark(key, iso, minutes) {
       if (!days[key]) return;
@@ -1916,13 +2171,13 @@
     }
 
     var rowByCat = {};
-    PRACTICE_ROWS.forEach(function (r) {
+    rowsDef.forEach(function (r) {
       (r.cats || []).forEach(function (c) { rowByCat[c] = r.key; });
     });
 
     state.study.forEach(function (s) {
       if (!inRange(s.date, rg.from, rg.to)) return;
-      var key = rowByCat[s.category];
+      var key = rowByCat[s.category] || rowByCat[catIdOf(s.category)];
       if (key) mark(key, s.date, Number(s.minutes) || 0);
     });
     state.listening.forEach(function (l) {
@@ -1932,12 +2187,12 @@
     });
     state.books.forEach(function (b) {
       if (!isValidIso(b.date) || !inRange(b.date, rg.from, rg.to)) return;
-      PRACTICE_ROWS.forEach(function (r) {
+      rowsDef.forEach(function (r) {
         if (r.bookLang && r.bookLang === b.lang && days[r.key]) days[r.key][b.date] = 1;
       });
     });
 
-    var rows = PRACTICE_ROWS.map(function (r) {
+    var rows = rowsDef.map(function (r) {
       var done = Object.keys(days[r.key]).length;
       return {
         key: r.key, label: r.label, color: r.color,
@@ -1967,11 +2222,15 @@
     var byYm = {};
     var t = todayStr();
     var curYm = monthKey(t);
+    var custom = studyCats().filter(function (it) { return it.custom && !it.noTime; });
+    var monthKeys = MONTH_KEYS.concat(custom.map(function (it) { return 'c_' + it.id; }));
+    var enKeys = ENGLISH_KEYS.concat(custom.filter(function (it) { return it.group === 'en'; }).map(function (it) { return 'c_' + it.id; }));
+    var otherKeys = OTHER_KEYS.concat(custom.filter(function (it) { return it.group !== 'en'; }).map(function (it) { return 'c_' + it.id; }));
     for (var i = 0; i < 12; i++) {
       var d = new Date(rg.year, 2 + i, 1);
       var ym = d.getFullYear() + '-' + pad(d.getMonth() + 1);
       var values = {};
-      MONTH_KEYS.forEach(function (k) { values[k] = 0; });
+      monthKeys.forEach(function (k) { values[k] = 0; });
       var row = {
         ym: ym, month: d.getMonth() + 1, label: (d.getMonth() + 1) + '월',
         days: new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate(),
@@ -1983,7 +2242,11 @@
     state.study.forEach(function (s) {
       var row = byYm[monthKey(s.date)];
       var key = CAT_KEY[s.category];
-      if (!row || !key) return;
+      if (!key) {
+        var it = catById(s.category);
+        if (it && it.custom) key = 'c_' + it.id;
+      }
+      if (!row || !key || row.values[key] == null) return;
       row.values[key] += Number(s.minutes) || 0;
     });
     state.listening.forEach(function (l) {
@@ -1992,8 +2255,8 @@
       row.values[l.type === 'passive' ? 'passive' : 'focus'] += Number(l.minutes) || 0;
     });
     months.forEach(function (m) {
-      m.english = sum(ENGLISH_KEYS, function (k) { return m.values[k]; });
-      m.other = sum(OTHER_KEYS, function (k) { return m.values[k]; });
+      m.english = sum(enKeys, function (k) { return m.values[k]; });
+      m.other = sum(otherKeys, function (k) { return m.values[k]; });
       m.total = m.english + m.other;
       // 그 달에서 이미 지난 날 수 (앞날로 평균을 나누지 않는다)
       m.elapsedDays = m.ym < curYm ? m.days : (m.ym === curYm ? Number(t.slice(8, 10)) : 0);
@@ -2239,6 +2502,8 @@
       books: state.books,
       listening: state.listening,
       study: state.study,
+      studyCats: state.studyCats,
+      plans: state.plans,
       shelf: state.shelf,
       catalog: state.catalog,
       wish: state.wish
@@ -2831,6 +3096,9 @@
           minutes: s.minutes, memo: String(s.memo || '').slice(0, 2000)
         };
       }),
+      // 학습 항목 설정과 학습계획도 함께 보낸다 (시트의 _sync_state 원본 JSON 에 그대로 들어간다)
+      studyCats: state.studyCats,
+      studyPlans: state.plans,
       shelf: state.shelf,
       catalog: state.catalog
     };
@@ -2891,6 +3159,8 @@
       books: data.books,
       listening: data.listening,
       study: data.studyLogs || data.study,
+      studyCats: data.studyCats || data.categories,
+      plans: data.studyPlans || data.plans,
       shelf: data.shelf,
       catalog: data.catalog,
       updatedAt: updatedAt || data.updatedAt || null
@@ -3267,6 +3537,479 @@
   }
 
   /* ── 데모 데이터 (가상의 제목, 실제 기록 아님) ── */
+  /* ══ 📅 학습계획 & 포트폴리오 분석 ══════════════════════════
+     학습계획: 기간·사용 항목·날짜별 항목 시간표·세부계획·스스로 평가.
+     결과분석: 기간 안의 실제 책벌레(듣기)·학습노트 기록을 항목별로 모아 계획과 비교한다.
+     같은 날 학습노트에 흘듣/집듣 시간이 있고 책벌레 듣기 기록도 있으면 둘을 더하지 않고
+     학습노트 시간을 쓴다(학습노트의 '책벌레 불러오기'가 듣기 기록을 그대로 옮겨 오기 때문). */
+
+  function planDays(from, to) {
+    var f = isValidIso(from) ? from : todayStr();
+    var t = isValidIso(to) ? to : f;
+    if (t < f) { var sw = f; f = t; t = sw; }
+    var out = [];
+    var d = dateObj(f);
+    var end = dateObj(t);
+    var guard = 0;
+    while (d <= end && guard < 400) {
+      out.push(toDateStr(d));
+      d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+      guard++;
+    }
+    return out;
+  }
+
+  // 월요일~일요일 한 주씩, 계획 기간에 들어온 날만 묶는다
+  function planWeeks(from, to) {
+    var days = planDays(from, to);
+    var weeks = [];
+    var cur = null;
+    var curKey = '';
+    days.forEach(function (iso) {
+      var mk = weekStart(iso);
+      if (!cur || curKey !== mk) {
+        cur = { index: weeks.length + 1, mon: mk, days: [] };
+        weeks.push(cur);
+        curKey = mk;
+      }
+      cur.days.push(iso);
+    });
+    weeks.forEach(function (w) {
+      w.from = w.days[0];
+      w.to = w.days[w.days.length - 1];
+      w.start = w.from;
+      w.end = w.to;
+    });
+    return weeks;
+  }
+
+  // 기간 빠른 선택: 7·30·60·90일 · 이번달 · 다음달
+  function planPresetRange(preset, today) {
+    var t = isValidIso(today) ? today : todayStr();
+    var p = String(preset || '7');
+    if (p === 'month' || p === 'thisMonth') {
+      var ym = monthKey(t);
+      return { from: ym + '-01', to: ym + '-' + pad(new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0).getDate()) };
+    }
+    if (p === 'nextMonth') {
+      var d = dateObj(t.slice(0, 8) + '01');
+      var ny = d.getFullYear(), nm = d.getMonth() + 1;
+      var nd = new Date(ny, nm, 1);
+      var ym2 = nd.getFullYear() + '-' + pad(nd.getMonth() + 1);
+      return { from: ym2 + '-01', to: ym2 + '-' + pad(new Date(nd.getFullYear(), nd.getMonth() + 1, 0).getDate()) };
+    }
+    var n = parseInt(p, 10);
+    if (!(n > 0)) n = 7;
+    n = Math.min(n, 180);
+    return { from: t, to: shiftDays(t, n - 1) };
+  }
+
+  function normPlan(p, cats) {
+    var raw = (p && typeof p === 'object') ? p : {};
+    var from = isValidIso(raw.from) ? raw.from : todayStr();
+    var to = isValidIso(raw.to) ? raw.to : shiftDays(from, 6);
+    if (to < from) { var sw = from; from = to; to = sw; }
+    // 너무 긴 기간은 180일까지만
+    if (daysBetween(from, to) > 180) to = shiftDays(from, 179);
+    var catList = studyCatList(cats || (state && state.studyCats));
+    var usable = catList.filter(function (it) { return !it.noTime && it.group !== 'memo'; });
+    var chosen = [];
+    (Array.isArray(raw.cats) ? raw.cats : []).forEach(function (c) {
+      var id = String(c);
+      var hit = usable.filter(function (it) { return it.id === id || (it.keys || []).indexOf(id) >= 0; })[0];
+      if (hit && chosen.indexOf(hit.id) < 0) chosen.push(hit.id);
+    });
+    if (!chosen.length) {
+      chosen = usable.filter(function (it) { return it.on && !it.legacy; }).map(function (it) { return it.id; });
+    }
+    var cells = {};
+    var src = (raw.cells && typeof raw.cells === 'object') ? raw.cells : {};
+    planDays(from, to).forEach(function (iso) {
+      var row = src[iso];
+      if (!row || typeof row !== 'object') return;
+      var outRow = {};
+      chosen.forEach(function (cid) {
+        var m = clamp(Math.round(num(row[cid])), 0, 1440);
+        if (m > 0) outRow[cid] = m;
+      });
+      if (Object.keys(outRow).length) cells[iso] = outRow;
+    });
+    return {
+      id: raw.id || uid('pl'),
+      title: String(raw.title == null ? '' : raw.title).trim().slice(0, 60),
+      from: from, to: to,
+      cats: chosen,
+      cells: cells,
+      detail: String(raw.detail == null ? '' : raw.detail).slice(0, 2000),
+      evalText: String(raw.evalText == null ? '' : raw.evalText).slice(0, 2000),
+      createdAt: raw.createdAt || new Date().toISOString(),
+      updatedAt: raw.updatedAt || new Date().toISOString()
+    };
+  }
+
+  function getPlan(id) {
+    return (state.plans || []).filter(function (p) { return p.id === id; })[0] || null;
+  }
+
+  function savePlan(raw) {
+    var p = normPlan(raw);
+    if (!p.title) p.title = '학습계획';
+    p.updatedAt = new Date().toISOString();
+    var list = Array.isArray(state.plans) ? state.plans : (state.plans = []);
+    var idx = -1;
+    for (var i = 0; i < list.length; i++) if (list[i].id === p.id) { idx = i; break; }
+    if (idx >= 0) list[idx] = p; else list.push(p);
+    save();
+    return { ok: true, id: p.id, plan: p };
+  }
+
+  function deletePlan(id) {
+    state.plans = (state.plans || []).filter(function (p) { return p.id !== id; });
+    save();
+    return { ok: true };
+  }
+
+  function savePlanEval(id, text) {
+    var p = getPlan(id);
+    if (!p) return { ok: false, message: '계획을 찾지 못했어요.' };
+    p.evalText = String(text == null ? '' : text).slice(0, 2000);
+    p.updatedAt = new Date().toISOString();
+    save();
+    return { ok: true };
+  }
+
+  // 그 날을 포함하는 계획 (여러 개면 가장 최근에 만든 것)
+  function planOnDate(iso) {
+    if (!isValidIso(iso)) return null;
+    var hits = (state.plans || []).filter(function (p) { return inRange(iso, p.from, p.to); });
+    if (!hits.length) return null;
+    hits.sort(function (a, b) { return String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')); });
+    return hits[0];
+  }
+
+  // 일괄 채우기: 한 주를 1일차와 같게 / 1주차와 같게(같은 요일끼리)
+  function planFillDay1(plan) {
+    var p = normPlan(plan);
+    var days = planDays(p.from, p.to);
+    var cells = {};
+    if (!days.length) return cells;
+    var src = p.cells[days[0]] || {};
+    if (Object.keys(src).length) {
+      days.forEach(function (iso) { cells[iso] = Object.assign({}, src); });
+    }
+    return cells;
+  }
+
+  function planFillWeekDay1(plan, weekIndex) {
+    var p = normPlan(plan);
+    var days = planDays(p.from, p.to);
+    var weeks = planWeeks(p.from, p.to);
+    var cells = {};
+    Object.keys(p.cells).forEach(function (iso) { cells[iso] = Object.assign({}, p.cells[iso]); });
+    var w = weeks[weekIndex];
+    if (!w || !days.length) return cells;
+    var src = p.cells[days[0]] || {};
+    w.days.forEach(function (iso) {
+      if (Object.keys(src).length) cells[iso] = Object.assign({}, src); else delete cells[iso];
+    });
+    return cells;
+  }
+
+  function planFillWeek1(plan, weekIndex) {
+    var p = normPlan(plan);
+    var weeks = planWeeks(p.from, p.to);
+    var cells = {};
+    Object.keys(p.cells).forEach(function (iso) { cells[iso] = Object.assign({}, p.cells[iso]); });
+    var w1 = weeks[0], w = weeks[weekIndex];
+    if (!w1 || !w || w1 === w) return cells;
+    var byDow = {};
+    w1.days.forEach(function (iso) { byDow[dateObj(iso).getDay()] = p.cells[iso] || null; });
+    w.days.forEach(function (iso) {
+      var src = byDow[dateObj(iso).getDay()];
+      if (src && Object.keys(src).length) cells[iso] = Object.assign({}, src); else delete cells[iso];
+    });
+    return cells;
+  }
+
+  /* 날짜·항목별 실제 시간(분). 학습노트 기록 먼저, 책벌레 듣기는 그 날 그 항목 학습노트 시간이 없을 때만 더한다. */
+  function recordMinutesByCatDay(from, to) {
+    var byDay = {};
+    var lsByKey = {};
+    state.study.forEach(function (s) {
+      if (!s || !inRange(s.date, from, to)) return;
+      var m = Number(s.minutes) || 0;
+      if (!(m > 0) || isNoTimeCat(s.category)) return;
+      var id = catIdOf(s.category);
+      var row = byDay[s.date] || (byDay[s.date] = {});
+      row[id] = (row[id] || 0) + m;
+    });
+    state.listening.forEach(function (l) {
+      if (!l || !inRange(l.date, from, to)) return;
+      var m = Number(l.minutes) || 0;
+      if (!(m > 0)) return;
+      var catId = l.type === 'passive' ? '흘듣' : '집듣';
+      var k = l.date + '|' + catId;
+      lsByKey[k] = (lsByKey[k] || 0) + m;
+    });
+    Object.keys(lsByKey).forEach(function (k) {
+      var p = k.split('|');
+      var iso = p[0], catId = p[1];
+      var row = byDay[iso] || (byDay[iso] = {});
+      if (!row[catId]) row[catId] = lsByKey[k];
+    });
+    return byDay;
+  }
+
+  // 계획에 쓸 수 있는 항목(켜 둔 항목 중 시간을 재는 것)
+  function planCatItems() {
+    return studyCats().filter(function (it) { return it.on && !it.noTime && it.group !== 'memo'; });
+  }
+
+  function planReport(plan) {
+    var p = normPlan(plan);
+    var days = planDays(p.from, p.to);
+    var totalDays = days.length;
+    var weeks = planWeeks(p.from, p.to);
+    var byDay = recordMinutesByCatDay(p.from, p.to);
+    var catItems = p.cats.map(function (id) {
+      return catById(id) || { id: id, label: id, color: '#A79B8F', group: 'other' };
+    });
+    var enItems = catItems.filter(function (it) { return it.group === 'en'; });
+    var otherItems = catItems.filter(function (it) { return it.group !== 'en'; });
+
+    function dayVal(iso, cid) { return (byDay[iso] && byDay[iso][cid]) || 0; }
+    function planVal(iso, cid) { return (p.cells[iso] && p.cells[iso][cid]) || 0; }
+    function sumList(list, fn) { return sum(list, fn); }
+
+    var catRows = catItems.map(function (it) {
+      var actual = sumList(days, function (iso) { return dayVal(iso, it.id); });
+      var planned = sumList(days, function (iso) { return planVal(iso, it.id); });
+      return {
+        id: it.id, label: it.label, color: it.color, group: it.group, isSub: false,
+        actual: actual, avg: totalDays ? Math.floor(actual / totalDays) : 0,
+        planned: planned, pct: planned > 0 ? Math.round(actual / planned * 100) : null
+      };
+    });
+
+    function subRow(list, id, label, dailyOf) {
+      var actual = 0, planned = 0;
+      list.forEach(function (it) {
+        actual += sumList(days, function (iso) { return dailyOf(iso, it.id); });
+        planned += sumList(days, function (iso) { return planVal(iso, it.id); });
+      });
+      return {
+        id: id, label: label, isSub: true,
+        actual: actual, avg: totalDays ? Math.floor(actual / totalDays) : 0,
+        planned: planned, pct: planned > 0 ? Math.round(actual / planned * 100) : null
+      };
+    }
+    var enSummary = subRow(enItems, '_en', '영어 합계', dayVal);
+    var otherSummary = subRow(otherItems, '_other', '영어 외 합계', dayVal);
+    var totalSummary = subRow(catItems, '_total', '합계', dayVal);
+
+    var tableRows = [];
+    catRows.filter(function (r) { return r.group === 'en'; }).forEach(function (r) { tableRows.push(r); });
+    if (enItems.length) tableRows.push(enSummary);
+    catRows.filter(function (r) { return r.group !== 'en'; }).forEach(function (r) { tableRows.push(r); });
+    if (otherItems.length) tableRows.push(otherSummary);
+    tableRows.push(totalSummary);
+
+    var weekReports = weeks.map(function (w, wi) {
+      var wDays = w.days;
+      function wRowFor(it) {
+        var daily = {};
+        var actual = 0, planned = 0;
+        wDays.forEach(function (iso) {
+          var a = dayVal(iso, it.id);
+          daily[iso] = a;
+          actual += a;
+          planned += planVal(iso, it.id);
+        });
+        return {
+          id: it.id, label: it.label, color: it.color, group: it.group, isSub: false, daily: daily,
+          actual: actual, avg: wDays.length ? Math.floor(actual / wDays.length) : 0,
+          planned: planned, pct: planned > 0 ? Math.round(actual / planned * 100) : null
+        };
+      }
+      function wSub(list, id, label) {
+        var daily = {};
+        var actual = 0, planned = 0;
+        wDays.forEach(function (iso) {
+          var a = 0;
+          list.forEach(function (it) { a += dayVal(iso, it.id); planned += planVal(iso, it.id); });
+          daily[iso] = a;
+          actual += a;
+        });
+        return {
+          id: id, label: label, isSub: true, daily: daily,
+          actual: actual, avg: wDays.length ? Math.floor(actual / wDays.length) : 0,
+          planned: planned, pct: planned > 0 ? Math.round(actual / planned * 100) : null
+        };
+      }
+      var rows = catItems.map(wRowFor);
+      var wEn = wSub(enItems, '_en', '영어 합계');
+      var wOther = wSub(otherItems, '_other', '영어 외 합계');
+      var wTotal = wSub(catItems, '_total', '합계');
+      var wTable = [];
+      rows.filter(function (r) { return r.group === 'en'; }).forEach(function (r) { wTable.push(r); });
+      if (enItems.length) wTable.push(wEn);
+      rows.filter(function (r) { return r.group !== 'en'; }).forEach(function (r) { wTable.push(r); });
+      if (otherItems.length) wTable.push(wOther);
+      wTable.push(wTotal);
+      return {
+        index: wi + 1, start: w.start, end: w.end, from: w.from, to: w.to, days: wDays,
+        rows: wTable, total: wTotal
+      };
+    });
+
+    return {
+      id: p.id, title: p.title, from: p.from, to: p.to, totalDays: totalDays,
+      days: days, weeks: weeks, categories: catRows, rows: tableRows,
+      en: enSummary, other: otherSummary, total: totalSummary,
+      weekReports: weekReports, detail: p.detail, evalText: p.evalText,
+      cells: p.cells
+    };
+  }
+
+  function planAchievement(plan) {
+    var rep = planReport(plan);
+    return {
+      pct: rep.total.planned > 0 ? Math.round(rep.total.actual / rep.total.planned * 100) : null,
+      actual: rep.total.actual, planned: rep.total.planned,
+      days: rep.totalDays, title: rep.title, from: rep.from, to: rep.to
+    };
+  }
+
+  function minutesLabel(min) {
+    var m = Math.max(0, Math.round(Number(min) || 0));
+    if (!m) return '–';
+    var h = Math.floor(m / 60), mm = m % 60;
+    if (h && mm) return h + 'h ' + (mm < 10 ? '0' : '') + mm + 'm';
+    if (h) return h + 'h';
+    return mm + 'm';
+  }
+
+  /* ── 포트폴리오 분석 (영상의 영역별 · 월간 · 일 평균 · 그래프 · 책단계분석) ── */
+
+  function pfPeriodRange(preset, today) {
+    var t = isValidIso(today) ? today : todayStr();
+    var p = String(preset || 'recent');
+    if (p === 'lastMonth') {
+      var d = new Date(Number(t.slice(0, 4)), Number(t.slice(5, 7)) - 2, 1);
+      var ym = d.getFullYear() + '-' + pad(d.getMonth() + 1);
+      return { from: ym + '-01', to: ym + '-' + pad(new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()) };
+    }
+    if (p === 'thisMonth') {
+      return planPresetRange('month', t);
+    }
+    if (isValidIso(preset)) {
+      // 직접 기간
+      return { from: p, to: isValidIso(today) ? today : shiftDays(p, 13) };
+    }
+    return { from: shiftDays(t, -13), to: t };
+  }
+
+  function pfMonthBounds(ym) {
+    var y = Number(String(ym).slice(0, 4));
+    var m = Number(String(ym).slice(5, 7));
+    var last = new Date(y, m, 0).getDate();
+    return { from: ym + '-01', to: ym + '-' + pad(last), days: last };
+  }
+
+  // 학년도 3월~2월: 달마다 항목별 시간(분) · 기록일수
+  function pfMonthRows(year) {
+    var rg = academicYearRange(year);
+    var cats = studyCats().filter(function (it) { return !it.noTime && it.group !== 'memo' && !it.legacy; });
+    var months = [];
+    var curYm = monthKey(todayStr());
+    for (var i = 0; i < 12; i++) {
+      var d = new Date(rg.year, 2 + i, 1);
+      var ym = d.getFullYear() + '-' + pad(d.getMonth() + 1);
+      var b = pfMonthBounds(ym);
+      var byDay = recordMinutesByCatDay(b.from, b.to);
+      var values = {};
+      cats.forEach(function (it) { values[it.id] = 0; });
+      var recDays = 0;
+      Object.keys(byDay).forEach(function (iso) {
+        var row = byDay[iso];
+        var totalDay = 0;
+        Object.keys(row).forEach(function (cid) {
+          var v = row[cid] || 0;
+          if (values[cid] != null) values[cid] += v;
+          totalDay += v;
+        });
+        if (totalDay > 0) recDays += 1;
+      });
+      var en = 0, total = 0;
+      cats.forEach(function (it) {
+        var v = values[it.id] || 0;
+        total += v;
+        if (it.group === 'en') en += v;
+      });
+      months.push({
+        ym: ym, month: d.getMonth() + 1, label: (d.getMonth() + 1) + '월',
+        recordDays: recDays, values: values, en: en, total: total,
+        elapsed: ym <= curYm
+      });
+    }
+    return { year: rg.year, from: rg.from, to: rg.to, months: months, cats: cats };
+  }
+
+  // 영역별 타임라인: 기간 안 기록을 날짜(최신순) → 영역별로 묶어 돌려준다
+  function pfTimeline(from, to, filter) {
+    var f = filter == null ? '' : String(filter);
+    var dateSet = {};
+    state.study.forEach(function (s) {
+      if (inRange(s.date, from, to) && ((Number(s.minutes) || 0) > 0 || s.memo)) dateSet[s.date] = 1;
+    });
+    state.listening.forEach(function (l) { if (inRange(l.date, from, to)) dateSet[l.date] = 1; });
+    state.books.forEach(function (b) { if (isValidIso(b.date) && inRange(b.date, from, to)) dateSet[b.date] = 1; });
+    var order = {};
+    studyCats().forEach(function (it, i) { order[it.id] = i; });
+    var out = [];
+    Object.keys(dateSet).sort().reverse().forEach(function (iso) {
+      var groups = {};
+      function g(cat) {
+        var id = catIdOf(cat);
+        if (!groups[id]) {
+          var it = catById(id) || { id: id, label: id, color: '#A79B8F', group: 'other' };
+          groups[id] = {
+            id: id, label: it.label, color: it.color, group: it.group, noTime: !!it.noTime,
+            minutes: 0, studyMinutes: 0, listenMinutes: 0, notes: [], listens: [], books: []
+          };
+        }
+        return groups[id];
+      }
+      state.study.filter(function (s) { return s.date === iso; }).forEach(function (s) {
+        var grp = g(s.category);
+        if ((Number(s.minutes) || 0) > 0) { grp.minutes += Number(s.minutes); grp.studyMinutes += Number(s.minutes); }
+        grp.notes.push({ id: s.id, minutes: Number(s.minutes) || 0, memo: String(s.memo || '').slice(0, 400) });
+      });
+      state.listening.filter(function (l) { return l.date === iso; }).forEach(function (l) {
+        var grp = g(l.type === 'passive' ? '흘듣' : '집듣');
+        var m = Number(l.minutes) || 0;
+        grp.listenMinutes += m;
+        if (!grp.studyMinutes) grp.minutes += m;
+        grp.listens.push({ type: l.type, title: l.title || '', minutes: m });
+      });
+      state.books.filter(function (b) { return b.date === iso; }).forEach(function (b) {
+        var grp = g(b.lang === 'en' ? '영어책' : '한글책읽기');
+        grp.books.push({ id: b.id, lang: b.lang, title: b.title || '', level: b.level || '', pages: b.pages || 0, status: b.status });
+      });
+      var arr = Object.keys(groups).map(function (k) { return groups[k]; }).filter(function (grp) {
+        if (grp.noTime && !grp.notes.length) return false;
+        if (grp.minutes <= 0 && !grp.notes.length && !grp.listens.length && !grp.books.length) return false;
+        if (f === 'en') return grp.group === 'en';
+        if (f && f !== 'all') return grp.id === f;
+        return true;
+      }).sort(function (a, b) {
+        return (order[a.id] == null ? 99 : order[a.id]) - (order[b.id] == null ? 99 : order[b.id]);
+      });
+      if (arr.length) out.push({ iso: iso, groups: arr });
+    });
+    return out;
+  }
+
   function fillDemo() {
     var t = todayStr();
     var d = function (n) { return shiftDays(t, -n); };
@@ -3345,6 +4088,17 @@
     bookLangOfCat: bookLangOfCat,
     CAT_COLORS: CAT_COLORS,
     STUDY_COLORS: STUDY_COLORS,
+    STUDY_CAT_DEFS: STUDY_CAT_DEFS,
+    defaultStudyCats: defaultStudyCats, normStudyCats: normStudyCats, studyCats: studyCats,
+    catById: catById, catIdOf: catIdOf, catLabelOf: catLabelOf, studyCatUsage: studyCatUsage,
+    addStudyCat: addStudyCat, updateStudyCat: updateStudyCat, deleteStudyCat: deleteStudyCat,
+    resetStudyCats: resetStudyCats, syncStudyColors: syncStudyColors,
+    planDays: planDays, planWeeks: planWeeks, planPresetRange: planPresetRange, normPlan: normPlan,
+    getPlan: getPlan, savePlan: savePlan, deletePlan: deletePlan, savePlanEval: savePlanEval,
+    planOnDate: planOnDate, planFillDay1: planFillDay1, planFillWeekDay1: planFillWeekDay1,
+    planFillWeek1: planFillWeek1, planReport: planReport, planAchievement: planAchievement,
+    planCatItems: planCatItems, minutesLabel: minutesLabel, recordMinutesByCatDay: recordMinutesByCatDay,
+    pfPeriodRange: pfPeriodRange, pfMonthBounds: pfMonthBounds, pfMonthRows: pfMonthRows, pfTimeline: pfTimeline,
     LISTEN_TYPES: LISTEN_TYPES,
     STATUS: STATUS,
     RATES: RATES,
