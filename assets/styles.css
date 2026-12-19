@@ -1413,9 +1413,9 @@ table.lv-table tr.total th, table.lv-table tr.total td {
 .bwe-radio { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 700; color: var(--ink-soft); cursor: pointer; }
 .bwe-radio input { width: 18px; height: 18px; accent-color: var(--mint); }
 .bwe-pages { line-height: 1.9; }
-.bwe-num { width: 56px; height: 38px; border: 1px solid var(--mint-line); border-radius: 6px; text-align: center; font-size: 16px; font-weight: 700; color: var(--ink); background: #fff; font-family: inherit; }
-.bwe-num::-webkit-outer-spin-button, .bwe-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-.bwe-pg { width: 64px; margin: 0 3px; }
+.bwe .bwe-num { flex: 0 0 56px; width: 56px; height: 38px; border: 1px solid var(--mint-line); border-radius: 6px; text-align: center; font-size: 16px; font-weight: 700; color: var(--ink); background: #fff; font-family: inherit; }
+.bwe .bwe-num::-webkit-outer-spin-button, .bwe .bwe-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.bwe .bwe-pg { width: 64px; flex: 0 0 64px; margin: 0 3px; }
 .bwe-hint { font-size: 11.5px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
 .bwe-time-row { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; }
 .bwe-qts { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 8px; }
@@ -1431,7 +1431,7 @@ table.lv-table tr.total th, table.lv-table tr.total td {
 .bwe-face .f b { position: absolute; right: -8px; top: -4px; background: #D64541; color: #fff; font-size: 9.5px; font-weight: 800; border-radius: 4px; padding: 0 3px; line-height: 1.35; }
 .bwe-face .l { font-size: 9.5px; font-weight: 700; white-space: nowrap; letter-spacing: -.02em; }
 .bwe-date { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.bwe-date input[type="date"] { min-height: 38px; border: 1px solid var(--mint-line); border-radius: 6px; padding: 2px 8px; font-size: 14px; font-weight: 700; background: #fff; color: var(--ink); }
+.bwe-date input[type="date"] { width: auto; flex: 0 0 auto; min-height: 38px; border: 1px solid var(--mint-line); border-radius: 6px; padding: 2px 8px; font-size: 14px; font-weight: 700; background: #fff; color: var(--ink); }
 .bwe-longdate { font-size: 12.5px; font-weight: 700; color: var(--ink-soft); }
 .bwe-ybtn { margin-left: auto; min-height: 38px; padding: 4px 14px; border: 1px solid #CFD6DB; border-radius: 6px; background: #fff; color: var(--ink); font-size: 13px; font-weight: 700; cursor: pointer; font-family: inherit; }
 .bwe-actions { display: flex; gap: 8px; justify-content: center; margin-top: 14px; flex-wrap: wrap; }
@@ -1464,7 +1464,7 @@ table.lv-table tr.total th, table.lv-table tr.total td {
 .ac-badge.audio { background: #E9EFFA; color: #1E4780; }
 @media (max-width: 360px) {
   .bwe-face .l { font-size: 8.5px; }
-  .bwe-num { width: 48px; }
-  .bwe-pg { width: 54px; }
+  .bwe .bwe-num { width: 48px; flex-basis: 48px; }
+  .bwe .bwe-pg { width: 54px; flex-basis: 54px; }
 }
 .bwe-qt.all { background: var(--mint-soft); border-color: var(--mint); color: var(--mint-dark); }
