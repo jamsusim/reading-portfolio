@@ -4658,10 +4658,11 @@
     var hist = (R.questState().bank.history || []).slice(-15).reverse();
     if (!hist.length) return '';
     var rows = hist.map(function (h) {
-      var amt = h.amount ? (h.amount > 0 ? '+' : '') + h.amount : '';
+      var minus = h.amount < 0 || h.kind === 'time-use' || h.kind === 'coupon-use' || h.kind === 'coin-spend';
+      var amt = h.amount ? (minus ? '−' : '+') + Math.abs(h.amount) : '';
       return '<div class="qt-hist-row"><span class="qt-hist-at">' + qtFmtDateTime(h.at) + '</span>' +
         '<span class="qt-hist-label">' + R.esc(h.label) + '</span>' +
-        '<span class="qt-hist-amt' + (h.amount < 0 ? ' minus' : '') + '">' + amt + '</span></div>';
+        '<span class="qt-hist-amt' + (minus ? ' minus' : '') + '">' + amt + '</span></div>';
     }).join('');
     return '<section class="card qt-history"><div class="card-title"><h3>🧾 통장 기록</h3><span class="hint">최근 ' + hist.length + '건</span></div>' + rows + '</section>';
   }
