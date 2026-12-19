@@ -396,7 +396,7 @@
   function normStudy(s, cats) {
     var html = cleanStudyHtml(s && s.html);
     var memo = html ? htmlToText(html) : String((s && s.memo) || '').trim();
-    return {
+    var out = {
       id: (s && s.id) || uid('st'),
       date: (s && isValidIso(s.date)) ? s.date : todayStr(),
       category: (s && isValidStudyCat(s.category, cats || (state && state.studyCats))) ? s.category : '교과',
@@ -405,6 +405,12 @@
       html: html,
       photos: normPhotoList(s && s.photos)
     };
+    // 🔗 외부 학습 앱에서 들어온 기록의 표시용 칸 — 있을 때만 넣어 기존 기록 모양은 그대로 둔다
+    if (s && s.extId) out.extId = String(s.extId).slice(0, 64);
+    if (s && s.title) out.title = String(s.title).replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (s && s.score != null && s.score !== '') out.score = (typeof s.score === 'number' && isFinite(s.score)) ? s.score : String(s.score).replace(/\s+/g, ' ').trim().slice(0, 20);
+    if (s && s.sourceApp) out.sourceApp = String(s.sourceApp).replace(/\s+/g, ' ').trim().slice(0, 40);
+    return out;
   }
 
   /* ── 학습노트 글자 모양·사진 ─────────────────
@@ -3032,6 +3038,156 @@
     return added;
   }
 
+  /* ── 🔗 외부 학습 앱 기록 받기 (공통 브릿지) ──────────────────────
+     다른 학습 웹앱(AI·코딩 놀이터, 그림·글씨·글쓰기 스튜디오, 한자 앱 등)이 남긴 기록을
+     localStorage 'readingPortfolio.externalInbox.v1' 또는 URL 의 ?importStudy=… 로 받아
+     지금 프로필의 학습노트(studyLogs)에 합친다. 같은 id(extId)는 한 번만 담는다.
+     인박스 모양: [{ id, date, category, title, minutes, score, memo, sourceApp, createdAt }] */
+
+  var EXT_INBOX_KEY = 'readingPortfolio.externalInbox.v1';
+
+  // 외부 앱이 보낸 과목 이름을 이 프로필의 학습 항목으로 이어 준다
+  function extCategoryId(cat, cats) {
+    var raw = String(cat == null ? '' : cat).replace(/\s+/g, ' ').trim();
+    if (!raw) return '교과';
+    var list = studyCatList(cats || state.studyCats);
+    var i, j;
+    function pick(it) {   // 예전 '영어(예전)' 항목으로 들어가면 지금 쓰는 '영어책'으로
+      return it.legacy ? '영어책' : it.id;
+    }
+    for (i = 0; i < list.length; i++) {
+      if (list[i].id === raw || list[i].label === raw) return pick(list[i]);
+      if ((list[i].keys || []).indexOf(raw) >= 0) return pick(list[i]);
+    }
+    for (j = 0; j < list.length; j++) {   // 항목 이름과 서로 들어 있으면 (예: '코딩 실습' ↔ '코딩')
+      var lb = String(list[j].label || '');
+      if (lb && !list[j].legacy && (lb.indexOf(raw) >= 0 || raw.indexOf(lb) >= 0)) return list[j].id;
+    }
+    var KEY = [
+      [/한자|漢字/, '한자'],
+      [/흘려듣기|흘듣|패시브/, '흘듣'],
+      [/집중듣기|집듣/, '집듣'],
+      [/영어|english|phonics|파닉스|리딩|보카|단어/i, '영어책'],
+      [/연산|계산|암산/, '연산'],
+      [/수학|사고력|경시|문제집/, '수학'],
+      [/한글책|독서|책읽기|읽기/, '한글책읽기'],
+      [/그림|미술|음악|체육|운동|악기|그리기/, '음미체'],
+      [/코딩|프로그래밍|컴퓨|소프트웨어|인공지능|\bai\b|coding|sw/i, '교과'],
+      [/글쓰기|글씨|국어|교과|논술|받아쓰기|창의/, '교과']
+    ];
+    for (var k = 0; k < KEY.length; k++) if (KEY[k][0].test(raw)) return KEY[k][1];
+    return '교과';
+  }
+
+  function normExternalRecord(r) {
+    if (!r || typeof r !== 'object') return null;
+    var id = String(r.id == null ? '' : r.id).trim().slice(0, 64);
+    var date = isValidIso(r.date) ? r.date : todayStr();
+    var title = String(r.title == null ? '' : r.title).replace(/\s+/g, ' ').trim().slice(0, 80);
+    var sourceApp = String(r.sourceApp == null ? '' : r.sourceApp).replace(/\s+/g, ' ').trim().slice(0, 40);
+    var rawCat = String(r.category == null ? '' : r.category).trim().slice(0, 30);
+    var minutes = clamp(Math.round(num(r.minutes) || 0), 0, 1440);
+    var score = (r.score == null || r.score === '') ? ''
+      : ((typeof r.score === 'number' && isFinite(r.score)) ? Math.round(r.score * 100) / 100 : String(r.score).replace(/\s+/g, ' ').trim().slice(0, 20));
+    var memo = String(r.memo == null ? '' : r.memo).trim().slice(0, 500);
+    var createdAt = String(r.createdAt || '').slice(0, 40);
+    if (!id && !title && !minutes && !memo) return null;
+    return { id: id, date: date, category: rawCat, title: title, minutes: minutes, score: score, memo: memo, sourceApp: sourceApp, createdAt: createdAt };
+  }
+
+  // 외부 기록 목록을 지금 프로필의 학습노트(studyLogs)에 합친다. 같은 id(extId)는 건넌다.
+  // 저장(save)은 부르는 쪽에서 한다.
+  function importExternalStudy(list) {
+    var out = { ok: true, added: 0, skipped: 0, items: [] };
+    if (!Array.isArray(list)) {
+      return { ok: false, added: 0, skipped: 0, items: [], message: '받은 기록이 없어요.' };
+    }
+    var seen = {};
+    state.study.forEach(function (s) { if (s && s.extId) seen[s.extId] = 1; });
+    list.forEach(function (raw) {
+      var r = normExternalRecord(raw);
+      if (!r) return;
+      if (r.id) {
+        if (seen[r.id]) { out.skipped += 1; return; }
+        seen[r.id] = 1;
+      }
+      var cat = extCategoryId(r.category);
+      if (isNoTimeCat(cat)) r.minutes = 0;
+      var parts = [];
+      if (r.sourceApp) parts.push('[' + r.sourceApp + ']');
+      if (r.title) parts.push(r.title);
+      if (r.score !== '') parts.push('점수 ' + r.score);
+      if (r.memo) parts.push(r.memo);
+      var memo = parts.join(' · ').slice(0, 1000);
+      if (!r.minutes && !memo) return;
+      var entry = normStudy({
+        date: r.date, category: cat, minutes: r.minutes, memo: memo,
+        extId: r.id || uid('ext'), title: r.title, score: r.score, sourceApp: r.sourceApp
+      });
+      state.study.push(entry);
+      out.added += 1;
+      out.items.push(entry);
+    });
+    return out;
+  }
+
+  function readExternalInbox() {
+    try {
+      var raw = localStorage.getItem(EXT_INBOX_KEY);
+      if (!raw) return [];
+      var o = JSON.parse(raw);
+      if (Array.isArray(o)) return o;
+      if (o && Array.isArray(o.items)) return o.items;
+      if (o && typeof o === 'object' && (o.id || o.title)) return [o];
+      return [];
+    } catch (e) { return []; }
+  }
+
+  function clearExternalInbox() {
+    try { localStorage.removeItem(EXT_INBOX_KEY); } catch (e) { /* 무시 */ }
+  }
+
+  // ?importStudy=… 값 — 1/true 같은 깃발이거나, JSON·base64url 로 담긴 기록 목록
+  function parseExternalQuery(val) {
+    var s = String(val == null ? '' : val).trim();
+    if (!s || /^(1|true|yes|on)$/i.test(s)) return { flag: true, records: [] };
+    var dec = s;
+    try { dec = decodeURIComponent(s); } catch (e0) { dec = s; }
+    var attempt = function (txt) {
+      try {
+        var o = JSON.parse(txt);
+        if (Array.isArray(o)) return o;
+        if (o && Array.isArray(o.records)) return o.records;
+        if (o && Array.isArray(o.items)) return o.items;
+        if (o && typeof o === 'object') return [o];
+      } catch (e) { /* 다음 방식 */ }
+      return null;
+    };
+    var got = attempt(dec);
+    if (got) return { flag: true, records: got };
+    var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    try {
+      // base64url → 글자(UTF-8). atob 없이도 되게 작은 디코더를 쓴다
+      var b64 = String(dec).replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/]/g, '');
+      var bin = '', i = 0;
+      while (i < b64.length) {
+        var a = B64.indexOf(b64.charAt(i++)), b = i < b64.length ? B64.indexOf(b64.charAt(i++)) : -1;
+        var c = i < b64.length ? B64.indexOf(b64.charAt(i++)) : -1;
+        var d = i < b64.length ? B64.indexOf(b64.charAt(i++)) : -1;
+        if (a < 0 || b < 0) break;
+        bin += String.fromCharCode((a << 2) | (b >> 4));
+        if (c >= 0) bin += String.fromCharCode(((b & 15) << 4) | (c >> 2));
+        if (c >= 0 && d >= 0) bin += String.fromCharCode(((c & 3) << 6) | d);
+      }
+      var pct = '';
+      for (var k = 0; k < bin.length; k++) pct += '%' + ('00' + bin.charCodeAt(k).toString(16)).slice(-2);
+      var txt = decodeURIComponent(pct);
+      got = attempt(txt);
+      if (got) return { flag: true, records: got };
+    } catch (e1) { /* 깃발로만 */ }
+    return { flag: true, records: [] };
+  }
+
   // 그날 읽은 책을 책벌레에 바로 담기 (같은 날 같은 제목은 한 번만)
   function addBooksForDay(date, lang, items) {
     var d = isValidIso(date) ? date : todayStr();
@@ -4789,6 +4945,9 @@
     addStudyBatch: addStudyBatch, addBooksForDay: addBooksForDay, saveDayBatch: saveDayBatch,
     applyStudyNote: applyStudyNote, cleanStudyHtml: cleanStudyHtml, htmlToText: htmlToText,
     normPhotoList: normPhotoList,
+    EXT_INBOX_KEY: EXT_INBOX_KEY, extCategoryId: extCategoryId, normExternalRecord: normExternalRecord,
+    importExternalStudy: importExternalStudy, readExternalInbox: readExternalInbox,
+    clearExternalInbox: clearExternalInbox, parseExternalQuery: parseExternalQuery,
     importCatalogText: importCatalogText,
     booksOn: booksOn, listeningOn: listeningOn, studyOn: studyOn,
     normBook: normBook, normListening: normListening, normStudy: normStudy, normShelf: normShelf,

@@ -250,6 +250,37 @@ Today/Weekly 결과분석·달성률에도 바로 반영됩니다.
 - **저장·동기화** — 퀘스트·쿠폰·상장·스트릭·보상 설정은 프로필 `state.quest`에 담겨
   localStorage·JSON 백업·구글 시트 `_sync_state` 와 함께 오갑니다.
 
+## 🔗 외부 학습기록 받기 (공통 브릿지)
+
+AI·코딩 놀이터, 그림·글씨·글쓰기 스튜디오, 한자 앱 처럼 다른 학습 웹앱이 남긴 기록을
+**지금 프로필의 학습노트(`studyLogs`)에 합쳐 주는 공통 통로**입니다.
+결과분석·달성률에도 바로 반영되고, 오늘 기록이 퀘스트 목표를 채웠다면 퀘스트 줄의
+`🎁 오늘 기록으로 완료` 버튼으로 보물상자를 받을 수 있어요(학습노트에는 다시 더하지 않음).
+
+### 다른 앱이 기록을 보내는 법
+
+같은 주소(`jamsusim.github.io`)에서 열린 앱이라면 아래 둘 중 아무거나 쓰면 됩니다.
+
+```js
+// 방법 1 — 인박스(localStorage)에 넣어 두면 다음에 열 때·탭으로 돌아올 때 자동 병합
+localStorage.setItem('readingPortfolio.externalInbox.v1', JSON.stringify([
+  { id: 'ai-2026-12-20-001', date: '2026-12-20', category: '코딩', title: '별자리 만들기',
+    minutes: 25, score: 90, memo: '블록 코딩 재밌었어요', sourceApp: 'AI·코딩 놀이터', createdAt: new Date().toISOString() }
+]));
+
+// 방법 2 — 링크로 열기(JSON 또는 base64url 로 목록을 담아도 됨)
+location.href = '/reading-portfolio/?importStudy=1';   // 인박스를 비우고 병합
+location.href = '/reading-portfolio/#portfolio?importStudy=1';
+```
+
+- 기록 한 건의 칸: `id`(중복 방지 — 같은 id는 한 번만 저장) · `date`(YYYY-MM-DD) · `category`(과목 이름 — 항목 id·이름과 맞추고,
+  '코딩'·'글쓰기'·'그림'·'독서'·'영어' 같은 흔한 이름은 기본 항목으로 이어 줌, 모르면 `교과`) ·
+  `title` · `minutes` · `score` · `memo` · `sourceApp` · `createdAt`
+- 저장된 칸: 기존 `studyLogs` 모양에 `extId`·`title`·`score`·`sourceApp` 이 붙고, 메모에는
+  `[앱] · 제목 · 점수 N · 소감` 이 함께 들어가 학습노트 카드에서 바로 보입니다.
+- 인박스는 병합 후 비워지고, 주소의 `importStudy` 도 한 번 쓰고 정리됩니다.
+  탭으로 돌아올 때(`focus`)와 다른 탭이 인박스에 쓸 때(`storage`)도 자동으로 확인합니다.
+
 ## 파일 구성
 
 ```

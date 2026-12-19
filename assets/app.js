@@ -32,6 +32,7 @@
     questAddCat: '',                 // 🎮 퀘스트 추가에서 고른 공부 항목
     questAddMin: 20,                 // 🎮 퀘스트 목표 시간(분)
     questHabit: '',                  // 🎮 직접 적는 습관 퀘스트 이름
+    extBanner: null,                 // 🔗 외부 학습기록을 받았을 때 학습노트 위에 띄우는 배너 { count, skipped, at }
     bookSort: 'recent',              // 책벌레 목록 정렬: recent · level · title · series · author
     bwArea: bwPref('area', 'en'),     // 책벌레 영역: ko · en · focus · passive
     bwSub: bwPref('sub', 'input'),    // 책벌레 서브 탭: input · list · my · goal
@@ -293,9 +294,63 @@
     else if (ui.tab === 'shelf') html = viewShelf();
     else if (ui.tab === 'compare') html = viewCompare();
     else html = viewSettings();
+    if (ui.tab === 'study' && ui.extBanner) html = extBannerHtml() + html;
     view.innerHTML = html;
     updateBrand();
     if (ui.tab === 'study' && ui.studyPane === 'quest') { try { qtAfterRender(); } catch (e) {} }
+  }
+
+  /* ── 🔗 외부 학습 앱 기록 받기 (공통 브릿지) ──
+     인박스(localStorage readingPortfolio.externalInbox.v1)나 주소의 ?importStudy=… 를 보고
+     지금 프로필 학습노트에 합친다. 같은 id 는 한 번만 들어가고, 인박스는 쓰고 비운다. */
+  function extBannerHtml() {
+    if (!ui.extBanner) return '';
+    return '<div class="card ext-banner" id="extBanner">' +
+      '<span>🔗 외부 학습기록 <b>' + (ui.extBanner.count || 0) + '건</b>이 포트폴리오(학습노트)에 저장됐어요!' +
+      (ui.extBanner.skipped ? ' <small>(이미 있던 ' + ui.extBanner.skipped + '건은 건넜어요)</small>' : '') + '</span>' +
+      '<button type="button" class="icon-btn" data-act="ext-banner-close" aria-label="배너 닫기">✕</button>' +
+    '</div>';
+  }
+
+  function extCheckOnOpen(opts) {
+    var O = opts || {};
+    var loc = (typeof location !== 'undefined' && location) ? location : {};
+    var search = String(loc.search || '');
+    var hash = String(loc.hash || '');
+    var qval = null;
+    var m = search.match(/[?&]importStudy=([^&]*)/);
+    if (m) qval = m[1];
+    if (qval == null && /[?&]importStudy=/.test(hash)) {
+      var hm = hash.match(/[?&]importStudy=([^&]*)/);
+      qval = hm ? hm[1] : '1';
+    }
+    var triggered = qval != null;
+    var records = [];
+    if (triggered) {
+      var pq = R.parseExternalQuery(qval);
+      if (pq && pq.records && pq.records.length) records = pq.records.slice();
+    }
+    var inbox = R.readExternalInbox();
+    if (inbox && inbox.length) records = records.concat(inbox);
+    if (!records.length) return { added: 0, skipped: 0, items: [] };
+    var res = R.importExternalStudy(records);
+    R.clearExternalInbox();
+    if (triggered) {   // 주소창의 importStudy 는 한 번 쓰고 치운다
+      try {
+        var ns = search.replace(/([?&])importStudy=[^&]*/, '$1').replace(/[?&]$/, '').replace(/^&/, '?');
+        var nh = hash.replace(/([?&])importStudy=[^&]*/, '$1').replace(/[?&]$/, '');
+        if (history && history.replaceState) history.replaceState(null, '', String(loc.pathname || '') + (ns === '?' ? '' : ns) + nh);
+      } catch (e) { /* 주소 정리는 못 해도 바로 된다 */ }
+    }
+    if (res.added) {
+      ui.extBanner = { count: res.added, skipped: res.skipped || 0, at: new Date().toISOString() };
+      saveOrWarn();
+      toast('🔗 외부 학습기록 ' + res.added + '건이 포트폴리오에 저장됐어요!' + (res.skipped ? ' (이미 있던 ' + res.skipped + '건은 건넜어요)' : ''));
+      if (!O.skipRender) render();
+    } else if (res.skipped && !O.silent) {
+      toast('이미 저장된 외부 학습기록이에요 (' + res.skipped + '건)');
+    }
+    return res;
   }
 
   function updateBrand() {
@@ -4446,9 +4501,16 @@
   function qtQuestRowHtml(iso, q) {
     var label = qtQuestLabel(q);
     var color = q.habit ? '#D9A441' : (R.STUDY_COLORS[R.catIdOf(q.cat)] || '#A79B8F');
-    var meta = q.habit ? '습관 퀘스트' : ('목표 ' + q.targetMin + '분' + (q.done && q.minutes ? ' · 실제 ' + q.minutes + '분' : ''));
+    // 오늘 학습노트에 이미 기록된 시간(타이머 기록·외부 학습 앱 기록 모두) — 목표를 채웠으면 바로 완료 받기 가능
+    var rec = 0;
+    if (!q.habit) {
+      var rby = R.recordMinutesByCatDay(iso, iso);
+      rec = (rby[iso] && rby[iso][R.catIdOf(q.cat)]) || 0;
+    }
+    var meta = q.habit ? '습관 퀘스트' : ('목표 ' + q.targetMin + '분' + (q.done && q.minutes ? ' · 실제 ' + q.minutes + '분' : (rec > 0 ? ' · 오늘 기록 ' + rec + '분' : '')));
     var ico = q.habit ? '<span class="qt-q-emoji">☀️</span>' : '<i class="qt-q-dot" style="background:' + color + '"></i>';
     var running = qt.timer && qt.timer.questId === q.id;
+    var canClaim = !q.habit && !q.done && !running && rec >= q.targetMin;
     var right;
     if (q.done) {
       right = '<span class="qt-grade' + (q.perfect ? ' perfect' : '') + '">' + (q.perfect ? '💎 퍼펙트' : '✅ 완료') + '</span>';
@@ -4456,6 +4518,8 @@
       right = '<span class="qt-grade run">⏱ 진행 중</span>';
     } else if (q.habit) {
       right = '<button type="button" class="btn small qt-go" data-act="qt-habit-done" data-id="' + R.esc(q.id) + '">✅ 다 했어요</button>';
+    } else if (canClaim) {
+      right = '<button type="button" class="btn small primary qt-go" data-act="qt-claim-quest" data-id="' + R.esc(q.id) + '">🎁 오늘 기록으로 완료</button>';
     } else {
       right = '<button type="button" class="btn small primary qt-go" data-act="qt-start" data-cat="' + R.esc(R.catIdOf(q.cat)) + '" data-quest="' + R.esc(q.id) + '">▶ 시작</button>';
     }
@@ -4470,6 +4534,7 @@
   }
 
   function qtQuestsCardHtml(iso) {
+    iso = R.isValidIso(iso) ? iso : R.todayStr();
     var day = R.questDay(iso);
     var list = day.quests || [];
     var done = list.filter(function (q) { return q.done; }).length;
@@ -4715,6 +4780,24 @@
         targetMin: 0, targetMet: true, canComplete: true, label: hq.label, habit: true, photos: []
       };
       openSheet('☀️ 습관 퀘스트 완료!', qtFinishSheetHtml(), 'quest-finish-sheet');
+      return;
+    }
+    if (source === 'record') {   // 외부 학습 앱·학습노트에 이미 기록된 오늘 시간으로 퀘스트 완료 받기
+      var rq = qtFindQuest(iso, questId);
+      if (!rq) return;
+      if (rq.done) { toast('이미 끝낸 퀘스트예요'); return; }
+      if (rq.habit) return;
+      var rby2 = R.recordMinutesByCatDay(iso, iso);
+      var rmin = (rby2[iso] && rby2[iso][R.catIdOf(rq.cat)]) || 0;
+      if (rmin < rq.targetMin) {
+        toast('오늘 기록이 ' + rmin + '분이라 아직 목표 ' + rq.targetMin + '분을 못 채웠어요');
+        return;
+      }
+      qt.finish = {
+        source: 'record', date: iso, cat: R.catIdOf(rq.cat), questId: questId, minutes: rmin, elapsedMs: rmin * 60000,
+        targetMin: rq.targetMin, targetMet: true, canComplete: true, label: qtQuestLabel(rq), habit: false, photos: []
+      };
+      openSheet('🎁 오늘 기록으로 퀘스트 완료', qtFinishSheetHtml(), 'quest-finish-sheet');
     }
   }
 
@@ -4757,12 +4840,15 @@
     var checks = (f.habit ? QT_CHECK_HABIT : QT_CHECK_STUDY).map(function (c) {
       return '<label class="qt-check-line"><input type="checkbox" class="qt-check"> ' + R.esc(c) + '</label>';
     }).join('');
+    var subText = isTimer
+      ? ('공부한 시간 ' + qtFmtClock(f.elapsedMs) + ' · <b>' + f.minutes + '분</b>을 오늘 학습노트에 자동 저장해요')
+      : (f.source === 'record'
+        ? ('오늘 학습노트에 이미 기록된 <b>' + f.minutes + '분</b>으로 완료해요 (노트에는 다시 안 더해요)')
+        : '습관 퀘스트 · 다 했으면 완료!');
     var head = '<div class="qt-finish-head">' +
-      '<span class="qt-finish-emoji">' + (f.habit ? '☀️' : '⏱') + '</span>' +
+      '<span class="qt-finish-emoji">' + (f.habit ? '☀️' : (f.source === 'record' ? '🎁' : '⏱')) + '</span>' +
       '<div><b>' + R.esc(f.label || '') + '</b>' +
-        '<div class="tiny muted">' + (isTimer
-          ? '공부한 시간 ' + qtFmtClock(f.elapsedMs) + ' · <b>' + f.minutes + '분</b>을 오늘 학습노트에 자동 저장해요'
-          : '습관 퀘스트 · 다 했으면 완료!') + '</div></div>' +
+        '<div class="tiny muted">' + subText + '</div></div>' +
     '</div>';
     var fields = '';
     if (isTimer) {
@@ -8146,7 +8232,9 @@
     if (act === 'close-sheet') { closeSheet(); return; }
 
     /* ── 🎮 퀘스트 · 타이머 · 보물상자 · 캠스터디 ── */
+    if (act === 'ext-banner-close') { ui.extBanner = null; render(); return; }
     if (act === 'qt-start') { qtStart(btn.getAttribute('data-cat'), btn.getAttribute('data-quest') || ''); return; }
+    if (act === 'qt-claim-quest') { qtOpenFinishSheet('record', btn.getAttribute('data-id') || ''); return; }
     if (act === 'qt-pause') {
       var qtt = qt.timer;
       if (!qtt) return;
@@ -10183,6 +10271,13 @@
     var initial = location.hash.replace('#', '');
     setTab(TABS.indexOf(initial) >= 0 ? initial : 'books');
 
+    /* 🔗 외부 학습 웹앱이 인박스에 넣은 기록(또는 ?importStudy=…)이 있으면 바로 학습노트에 합친다 */
+    try { extCheckOnOpen({ skipRender: true }); render(); } catch (e) { /* 못 읽어도 앱은 그대로 */ }
+    window.addEventListener('focus', function () { try { extCheckOnOpen({}); } catch (e) {} });
+    window.addEventListener('storage', function (e) {
+      if (e && e.key === R.EXT_INBOX_KEY) { try { extCheckOnOpen({}); } catch (err) {} }
+    });
+
     // 친구가 보낸 비교 링크(?compare=…)로 열었으면 저장할지 물어본다
     try { initCompareFromUrl(); } catch (e) { /* 주소를 읽지 못해도 앱은 그대로 */ }
 
@@ -10322,6 +10417,10 @@
       state: function () { return sharedState; },
       url: sharedUrl, refresh: refreshSharedCatalog, card: sharedCardHtml,
       statusText: sharedStatusText, contribute: contributeBook, field: shareFieldHtml
+    },
+    ext: {
+      check: extCheckOnOpen, banner: function () { return ui.extBanner; },
+      setBanner: function (b) { ui.extBanner = b || null; }, html: extBannerHtml
     },
     quest: {
       view: viewQuest, wallet: qtWalletHtml, timerCard: qtTimerCardHtml, questsCard: qtQuestsCardHtml,
