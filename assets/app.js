@@ -267,6 +267,7 @@
   /* ── 라우팅 ─────────────────────────── */
 
   function setTab(tab, opts) {
+    if (ui.tab === 'study' && ui.studyPane === 'plan') planCapture();
     if (TABS.indexOf(tab) < 0) tab = 'books';
     ui.tab = tab;
     $$('#topNav a, #bottomNav a').forEach(function (a) {
@@ -4655,7 +4656,6 @@
   }
 
   function viewPlan() {
-    planCapture();
     var d = planDraft();
     var days = R.planDays(d.from, d.to);
     var weeks = R.planWeeks(d.from, d.to);
@@ -7786,9 +7786,10 @@
       var tid = btn.getAttribute('data-id');
       var curCat = R.catById(tid);
       if (!curCat) return;
-      R.updateStudyCat(tid, { on: !curCat.on });
+      var wasOn = curCat.on;
+      R.updateStudyCat(tid, { on: !wasOn });
       saveOrWarn(); render();
-      toast((curCat.on ? '‘' + curCat.label + '’ 항목을 껐어요' : '‘' + curCat.label + '’ 항목을 켰어요'));
+      toast(wasOn ? '‘' + curCat.label + '’ 항목을 껐어요' : '‘' + curCat.label + '’ 항목을 켰어요');
       return;
     }
     if (act === 'cat-del') {
