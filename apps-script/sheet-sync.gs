@@ -49,23 +49,24 @@ var BOOK_FIELDS = [
   ['id', '아이디'], ['lang', '언어'], ['title', '제목'], ['series', '시리즈'],
   ['author', '지은이'], ['publisher', '출판사'], ['pages', '쪽수'], ['level', '단계'],
   ['category', '영역'], ['status', '상태'], ['rating', '별점'], ['date', '날짜'], ['memo', '메모'],
-  ['isbn', 'ISBN']
+  ['isbn', 'ISBN'], ['startPage', '시작쪽'], ['endPage', '끝쪽'], ['coverMode', '표지']
 ];
 var LISTEN_FIELDS = [
   ['id', '아이디'], ['type', '종류'], ['date', '날짜'], ['title', '제목'],
-  ['minutes', '시간(분)'], ['rating', '별점'], ['memo', '메모']
+  ['minutes', '시간(분)'], ['rating', '별점'], ['memo', '메모'],
+  ['startPage', '시작쪽'], ['endPage', '끝쪽'], ['coverMode', '표지'], ['status', '상태']
 ];
 var STUDY_FIELDS = [
   ['id', '아이디'], ['date', '날짜'], ['category', '영역'], ['minutes', '시간(분)'], ['memo', '메모']
 ];
 var SHELF_FIELDS = [
   ['id', '아이디'], ['lang', '언어'], ['level', '단계'], ['category', '영역'], ['title', '제목'],
-  ['author', '지은이'], ['pages', '쪽수'], ['isbn', 'ISBN'], ['audio', '오디오']
+  ['author', '지은이'], ['pages', '쪽수'], ['isbn', 'ISBN'], ['audio', '오디오'], ['audioMinutes', '오디오(분)']
 ];
 var CATALOG_FIELDS = [
   ['id', '아이디'], ['lang', '언어'], ['title', '제목'], ['series', '시리즈'], ['author', '지은이'],
   ['publisher', '출판사'], ['pages', '쪽수'], ['level', '단계'], ['category', '영역'], ['isbn', 'ISBN'],
-  ['audio', '오디오']
+  ['audio', '오디오'], ['audioMinutes', '오디오(분)']
 ];
 
 /* ── 앱이 부르는 곳 (읽기) ─────────────────────────────
@@ -306,7 +307,7 @@ function readTab_(ss, name, fields) {
       else if (key === 'status') v = statusOf_(v);
       else if (key === 'type') v = typeOf_(v);
       else if (key === 'audio') v = /^(o|on|y|yes|v|1|true|있음|오디오|유|🎧)$/i.test(String(v == null ? '' : v).trim()) ? true : '';
-      else if (key === 'pages' || key === 'minutes' || key === 'rating') v = Math.round(num_(v));
+      else if (key === 'pages' || key === 'minutes' || key === 'rating' || key === 'startPage' || key === 'endPage' || key === 'audioMinutes') v = Math.round(num_(v));
       else if (key === 'date') v = String(v == null ? '' : v).slice(0, 10);
       else v = String(v == null ? '' : v);
       item[key] = v;

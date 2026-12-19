@@ -55,6 +55,85 @@
     };
   }
 
+  /* ── 영어책 오디오북 러닝타임 기본 목록 ──────────────────
+     assets/catalog-en-audio.js 가 window.RP_EN_AUDIO 로 넣어 두는 도서 정보(제목·지은이·분)만 쓴다.
+     읽은 기록·메모는 없고, 제목으로 그 책의 오디오북 러닝타임(분)을 찾는다. */
+  var EN_AUDIO_RAW = (global && Array.isArray(global.RP_EN_AUDIO)) ? global.RP_EN_AUDIO : [];
+  var enAudioMemo = null;
+
+  function enAudioEntries() {
+    if (enAudioMemo) return enAudioMemo;
+    enAudioMemo = EN_AUDIO_RAW.map(function (b) {
+      var title = String(b && b.t || '').trim();
+      var m = Math.max(0, Math.round(num(b && b.m)));
+      return {
+        title: title,
+        author: String(b && b.a || '').trim(),
+        minutes: m,
+        key: titleKey(title),
+        core: titleCore(title)
+      };
+    }).filter(function (b) { return !!b.title && b.minutes > 0; });
+    return enAudioMemo;
+  }
+
+  function enAudioInfo() { return { count: enAudioEntries().length }; }
+
+  // 제목으로 영어책 오디오북 러닝타임(분) 찾기 — 정확한 제목 → 대표 제목(부제·시리즈 괄호 뗀 것) 순
+  function enAudioFind(title) {
+    var k = titleKey(title);
+    if (!k) return null;
+    var all = enAudioEntries();
+    var i;
+    for (i = 0; i < all.length; i++) if (all[i].key === k) return all[i];
+    var c = titleCore(title);
+    if (c) for (i = 0; i < all.length; i++) if (all[i].core === c) return all[i];
+    // '제목: 부제' 에서 부제를 뗀 본제목으로도 찾는다
+    var hk = titleKey(String(title || '').split(/\s*[:：]\s*/)[0]);
+    if (hk && hk !== k) {
+      for (i = 0; i < all.length; i++) if (all[i].key === hk) return all[i];
+    }
+    return null;
+  }
+
+  // 이 기기의 기록(책·책장·책 목록)에 적어 둔 audioMinutes → 내장 기본 목록 순으로 찾는다
+  function lookupAudioMinutes(title) {
+    var k = titleKey(title);
+    if (!k) return 0;
+    var i, v;
+    for (i = 0; i < state.books.length; i++) {
+      v = state.books[i];
+      if (v.audioMinutes > 0 && titleKey(v.title) === k) return v.audioMinutes;
+    }
+    for (i = 0; i < state.shelf.length; i++) {
+      v = state.shelf[i];
+      if (v.audioMinutes > 0 && titleKey(v.title) === k) return v.audioMinutes;
+    }
+    for (i = 0; i < state.catalog.length; i++) {
+      v = state.catalog[i];
+      if (v.audioMinutes > 0 && titleKey(v.title) === k) return v.audioMinutes;
+    }
+    var hit = enAudioFind(title);
+    return hit ? hit.minutes : 0;
+  }
+
+  function fmtAudio(min) {
+    var m = Math.max(0, Math.round(Number(min) || 0));
+    return m > 0 ? fmtMin(m) : '';
+  }
+
+  function normAudioMinutes(v) {
+    return clamp(Math.round(num(v)), 0, 6000);
+  }
+
+  function normPageNum(v) {
+    return clamp(Math.round(num(v)), 0, 9999);
+  }
+
+  function normCoverMode(v) {
+    return v === 'series' ? 'series' : (v === 'single' ? 'single' : '');
+  }
+
   // 영어는 다섯 가지로 나눠 기록하고, 통계에서는 합계도 함께 본다
   var ENGLISH_CATS = ['영어책', '흘듣', '집듣', '리딩', '보카'];
   var LEGACY_ENGLISH = '영어'; // 예전 기록에 남아 있는 '영어' 항목 (지우지 않고 영어 합계에 포함)
@@ -80,7 +159,7 @@
   var RATES = [
     { v: 5, label: '아주 재미있다', face: '😍' },
     { v: 4, label: '재미있다', face: '🙂' },
-    { v: 3, label: '보통', face: '😐' },
+    { v: 3, label: '보통이다', face: '😐' },
     { v: 2, label: '재미없다', face: '🙁' },
     { v: 1, label: '아주 재미없다', face: '😖' }
   ];
@@ -258,7 +337,12 @@
       date: isValidIso(b.date) ? b.date : todayStr(),
       memo: String(b.memo || '').trim(),
       // 📍 형광팬: 읽은책목록에서 중요하거나 좋아하는 책을 노란 줄로 표시
-      highlight: !!b.highlight
+      highlight: !!b.highlight,
+      // 📖 쪽수 구간·표지(시리즈/낱권)·오디오 러닝타임 (예전 기록에는 없어도 0·빈 값으로 저장)
+      startPage: normPageNum(b.startPage),
+      endPage: normPageNum(b.endPage),
+      coverMode: normCoverMode(b.coverMode),
+      audioMinutes: normAudioMinutes(b.audioMinutes)
     };
   }
 
@@ -270,7 +354,13 @@
       title: String(l.title || '').trim(),
       date: isValidIso(l.date) ? l.date : todayStr(),
       rating: clamp(Math.round(num(l.rating)), 0, 5),
-      memo: String(l.memo || '').trim()
+      memo: String(l.memo || '').trim(),
+      // 📖 집중듣기·흘려듣기 입력 화면의 쪽수 구간·표지·완료 상태(1권 다 들음=done · 듣는 중=reading)
+      status: l.status === 'reading' ? 'reading' : (l.status === 'done' ? 'done' : ''),
+      startPage: normPageNum(l.startPage),
+      endPage: normPageNum(l.endPage),
+      coverMode: normCoverMode(l.coverMode),
+      media: l.media === 'audio' ? 'audio' : ''
     };
   }
 
@@ -390,10 +480,13 @@
       level: normLevel(s.level, s.lang === 'en' ? 'en' : 'ko'),
       category: CATEGORIES.indexOf(s.category) >= 0 ? s.category : '기타',
       title: String(s.title || '').trim(),
+      series: String(s.series || '').trim().slice(0, 80),
       isbn: normIsbn(s.isbn),
       author: String(s.author || '').trim().slice(0, 60),
+      publisher: String(s.publisher || '').trim().slice(0, 60),
       pages: Math.max(0, Math.round(num(s.pages))),
-      audio: parseAudio(s.audio)
+      audio: parseAudio(s.audio),
+      audioMinutes: normAudioMinutes(s.audioMinutes)
     };
   }
 
@@ -424,7 +517,8 @@
       pages: Math.max(0, Math.round(num(c.pages))),
       level: normLevel(c.level, c.lang === 'en' ? 'en' : 'ko'),
       category: CATEGORIES.indexOf(c.category) >= 0 ? c.category : '',
-      audio: parseAudio(c.audio)
+      audio: parseAudio(c.audio),
+      audioMinutes: normAudioMinutes(c.audioMinutes)
     };
   }
 
@@ -754,7 +848,7 @@
         e = map[k] = {
           key: k, title: title, lang: src.lang === 'en' ? 'en' : 'ko', isbn: '',
           series: '', author: '', publisher: '', pages: 0, level: '', category: '',
-          readCount: 0, reading: false, shelf: false, shared: false, lastDate: '', sources: []
+          audioMinutes: 0, readCount: 0, reading: false, shelf: false, shared: false, lastDate: '', sources: []
         };
         keys.push(k);
       }
@@ -762,6 +856,7 @@
         if (!e[f] && src[f]) e[f] = String(src[f]).trim();
       });
       if (!e.pages && src.pages) e.pages = Math.max(0, Math.round(num(src.pages)));
+      if (!e.audioMinutes && src.audioMinutes) e.audioMinutes = normAudioMinutes(src.audioMinutes);
       if (!e.isbn) { var srcIsbn = normIsbn(src.isbn); if (srcIsbn) e.isbn = srcIsbn; }
       if (!e.lang && src.lang) e.lang = src.lang === 'en' ? 'en' : 'ko';
       if (kind === 'book') {
@@ -784,6 +879,15 @@
     });
     // 기본으로 넣어 둔 한글책 베스트 목록은 맨 뒤 — 내 기록·책장·공용 사전의 빈 칸만 채운다
     krBestEntries().forEach(function (b) { put(b, 'krbest'); });
+
+    // 영어책 오디오북 러닝타임은 내장 기본 목록(제목 기준)에서 빈 칸만 채운다
+    keys.forEach(function (k) {
+      var e = map[k];
+      if (!e.audioMinutes && e.lang === 'en') {
+        var ea = enAudioFind(e.title);
+        if (ea) e.audioMinutes = ea.minutes;
+      }
+    });
 
     return keys.map(function (k) { return map[k]; });
   }
@@ -845,15 +949,20 @@
     var pool = exact.length ? exact : nearby;
     if (!pool.length) return null;
     function score(e) {
-      return (e.level ? 4 : 0) + (e.category ? 2 : 0) + (e.pages ? 1 : 0) + (e.readCount ? 0.5 : 0);
+      return (e.level ? 4 : 0) + (e.category ? 2 : 0) + (e.pages ? 1 : 0) + (e.audioMinutes ? 2 : 0) + (e.readCount ? 0.5 : 0);
     }
     pool.sort(function (a, b) { return score(b) - score(a); });
     var e = pool[0];
     var level = e.level ? normLevel(e.level, lg || e.lang) : '';
     var category = (e.category && CATEGORIES.indexOf(e.category) >= 0) ? e.category : '';
     var pages = e.pages > 0 ? Math.round(e.pages) : 0;
-    if (!level && !category && !pages) return null;
-    return { entry: e, title: e.title, level: level, category: category, pages: pages, exact: exact.length > 0 };
+    var audioM = e.audioMinutes > 0 ? e.audioMinutes : 0;
+    if (!audioM && (lg === 'en' || e.lang === 'en')) {
+      var ea = enAudioFind(e.title);
+      if (ea) audioM = ea.minutes;
+    }
+    if (!level && !category && !pages && !audioM) return null;
+    return { entry: e, title: e.title, level: level, category: category, pages: pages, audioMinutes: audioM, exact: exact.length > 0 };
   }
 
   // 10자리 ISBN을 13자리로 (바코드는 13자리, 책 뒤 ISBN은 10자리인 경우도 있다)
@@ -3149,7 +3258,9 @@
     if (dup) return { ok: true, added: false, message: '이미 내 책장에 있는 책이에요' };
     state.shelf.push(normShelf({
       lang: it.kind, level: it.level, category: '기타', title: it.title,
-      author: it.author, pages: it.pages, isbn: it.isbn
+      author: it.author, pages: it.pages, isbn: it.isbn,
+      audio: parseAudio(it.audio) || normAudioMinutes(it.audioMinutes) > 0,
+      audioMinutes: it.audioMinutes
     }));
     save();
     return { ok: true, added: true, message: '내 책장에 담았어요' };
@@ -3259,6 +3370,9 @@
     academicYearSummary: academicYearSummary, levelBreakdown: levelBreakdown,
     catalog: catalog, catalogAll: catalogEntries, searchCatalog: searchCatalog, findCatalog: findCatalog, titleKey: titleKey,
     krBestEntries: krBestEntries, krBestInfo: krBestInfo,
+    enAudioEntries: enAudioEntries, enAudioInfo: enAudioInfo, enAudioFind: enAudioFind,
+    lookupAudioMinutes: lookupAudioMinutes, fmtAudio: fmtAudio, normAudioMinutes: normAudioMinutes,
+    normPageNum: normPageNum, normCoverMode: normCoverMode,
     wishItems: wishItems, wishCount: wishCount, isWished: isWished, toggleWish: toggleWish, normWish: normWish,
     titleCore: titleCore, matchCatalogMeta: matchCatalogMeta,
     findIsbnInCatalog: findIsbnInCatalog,
