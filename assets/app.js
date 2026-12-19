@@ -29,6 +29,9 @@
     pfGraphHiddenAll: {},
     noteCollapsed: false,            // 쓰기 화면에서 달력·책벌레 상태를 접기
     noteExtraOpen: false,            // 영어책·흘듣·집듣·한글책·연산·음미체·엄마공부·MEMO 밖의 예전 영역 펼치기
+    questAddCat: '',                 // 🎮 퀘스트 추가에서 고른 공부 항목
+    questAddMin: 20,                 // 🎮 퀘스트 목표 시간(분)
+    questHabit: '',                  // 🎮 직접 적는 습관 퀘스트 이름
     bookSort: 'recent',              // 책벌레 목록 정렬: recent · level · title · series · author
     bwArea: bwPref('area', 'en'),     // 책벌레 영역: ko · en · focus · passive
     bwSub: bwPref('sub', 'input'),    // 책벌레 서브 탭: input · list · my · goal
@@ -256,6 +259,7 @@
     $('#sheetBody').className = 'sheet-body';
     $('#sheetBody').innerHTML = '';
     document.body.style.overflow = '';
+    qt.finish = null;
     hideBookSuggest();
     hideBatchSuggest();
     netReset();
@@ -291,6 +295,7 @@
     else html = viewSettings();
     view.innerHTML = html;
     updateBrand();
+    if (ui.tab === 'study' && ui.studyPane === 'quest') { try { qtAfterRender(); } catch (e) {} }
   }
 
   function updateBrand() {
@@ -4209,7 +4214,7 @@
   /* ══ 학습노트 ════════════════════════ */
 
   var STUDY_PANES = [
-    ['write', '학습노트 쓰기'], ['view', '학습노트 보기'], ['plan', '학습계획'],
+    ['write', '학습노트 쓰기'], ['quest', '🎮 퀘스트·타이머'], ['view', '학습노트 보기'], ['plan', '학습계획'],
     ['result', '결과분석'], ['analysis', '포트폴리오 분석'], ['cats', '항목 관리']
   ];
 
@@ -4225,8 +4230,16 @@
 
     if (pane === 'write') {
       return '' +
-        '<div class="page-head"><div><h2>학습노트</h2><p>책벌레에 담은 책·듣기를 불러와 사진과 글자 모양까지 그날의 학습노트로 남겨요.</p></div></div>' +
+        '<div class="page-head"><div><h2>학습노트</h2><p>책벌레에 담은 책·듣기를 불러와 사진과 글자 모양까지 그날의 학습노트로 남겨요.</p></div>' +
+        '<button type="button" class="btn small qt-go-quest" data-act="note-pane" data-val="quest">🎮 퀘스트·타이머로 공부하기</button></div>' +
         tabs + studyWriteView();
+    }
+    if (pane === 'quest') {
+      return '' +
+        '<div class="page-head"><div><h2>🎮 오늘의 퀘스트</h2><p>오늘의 퀘스트를 고르고 타이머로 공부하면 학습노트에 저절로 기록돼요. 완료하면 보물상자가 열려요!</p></div>' +
+        '<div class="row qt-head-btns"><button type="button" class="btn small" data-act="qt-shop-edit">🛒 상점 편집</button>' +
+        '<button type="button" class="btn small" data-act="qt-settings-open">⚙ 보상 설정</button></div></div>' +
+        tabs + viewQuest();
     }
     if (pane === 'plan') return '<div class="page-head"><div><h2>📅 학습계획</h2><p>기간과 항목을 정하고 요일별 목표 시간을 적어 계획을 세워요.</p></div></div>' + tabs + viewPlan();
     if (pane === 'result') return '<div class="page-head"><div><h2>📈 학습계획 결과분석</h2><p>계획 기간의 실제 기록을 모아 항목별 달성률을 봐요.</p></div></div>' + tabs + viewPlanResult();
@@ -4254,6 +4267,1062 @@
         : ui.studyMode === 'month' ? studyMonthView()
           : ui.studyMode === 'year' ? studyYearView()
             : studyDayView());
+  }
+
+  /* ══ 🎮 퀘스트 · 집중 타이머 · 보물상자 · 캠스터디 ════════════════════════
+     학습노트 안의 '🎮 퀘스트·타이머' 탭. 퀘스트(공부·습관)를 고르고 ▶ 시작 → ■ 완료 → 🎁 상자,
+     경과 시간(1분 이상)은 그날 학습노트(study)에 자동 저장되고, 보상은 쿠폰 보관함·통장에 쌓인다.
+     👀 캠스터디는 선택 토글 — 영상은 기기 밖으로 나가지 않고 브라우저 안에서만 자리 여부를 살핀다. */
+
+  var QT_CHECK_STUDY = ['틀린 문제를 다시 확인했어요', '한 줄씩 꼼꼼하게 끝까지 했어요'];
+  var QT_CHECK_HABIT = ['스스로 알아서 척척 해냈어요', '다음에도 이렇게 할래요'];
+  var CAM_AWAY_MS = 10000;    // 10초 넘게 자리에 없으면 타이머 자동 일시정지
+  var CAM_UNKNOWN_RESET = true;
+
+  var qt = {
+    timer: null,     // { date, cat, questId, targetMin, startedAt, accumMs, running, pausedByCam }
+    tickId: null,
+    finish: null,    // 완료 시트에 담긴 내용 { source, date, cat, questId, minutes, elapsedMs, targetMin, targetMet, canComplete, label, habit, photos }
+    reward: null     // 보물상자 모달 상태 { big, busy, revealed, timerId }
+  };
+
+  var qtCam = {
+    on: false, stream: null, video: null, canvas: null, ctx: null,
+    timerId: null, detector: null, mode: 'heuristic',
+    status: 'off',   // off · starting · present · checking · away · denied · unsupported
+    absent: false, absentSince: 0, prevData: null
+  };
+
+  function qtFmtClock(ms) {
+    var s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
+    function p2(n) { return (n < 10 ? '0' : '') + n; }
+    return (h > 0 ? h + ':' + p2(m) : p2(m)) + ':' + p2(ss);
+  }
+
+  function qtFmtDateTime(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return (d.getMonth() + 1) + '/' + d.getDate() + ' ' +
+      (d.getHours() < 10 ? '0' : '') + d.getHours() + ':' +
+      (d.getMinutes() < 10 ? '0' : '') + d.getMinutes();
+  }
+
+  function qtQuestLabel(item) {
+    if (!item) return '';
+    return item.label || R.catLabelOf(item.cat) || '';
+  }
+
+  function qtFindQuest(iso, id) {
+    var day = R.questDay(iso);
+    return day.quests.filter(function (x) { return x.id === id; })[0] || null;
+  }
+
+  function qtPendingChests() {
+    var Q = R.questState();
+    return (Q.chests || 0) + (Q.bigChests || 0);
+  }
+
+  /* ── 화면: 통장 · 스트릭 ── */
+
+  function qtWalletHtml(iso) {
+    var Q = R.questState();
+    var usable = R.questGameMinutes(iso);
+    var locked = R.questGameMinutesLocked(iso);
+    var mode = Q.timeMode === 'now' ? 'now' : 'carry';
+    var couponN = R.questUsableCoupons().length;
+    var pending = qtPendingChests();
+    var streakNow = R.questStreakNow(iso);
+    var best = Q.streak.best || 0;
+    var next = R.questNextMilestone(streakNow);
+    var msBadges = R.QUEST_STREAK_MILESTONES.map(function (m) {
+      var on = !!Q.streak.reached[String(m.days)];
+      return '<div class="qt-ms' + (on ? ' on' : '') + '" title="' + R.esc(m.title) + '">' +
+        '<span class="qt-ms-b">' + m.badge + '</span><span class="qt-ms-d">' + m.days + '일</span>' +
+        '<span class="qt-ms-r">상자+' + m.bigChests + ' · 코인+' + m.coins + '</span></div>';
+    }).join('');
+    var streakPct = 0, streakTxt = '';
+    if (next) {
+      streakPct = Math.min(100, Math.round(streakNow / next.days * 100));
+      streakTxt = next.badge + ' ' + next.days + '일 연속 보상까지 <b>' + Math.max(0, next.days - streakNow) + '일</b> 남았어요';
+    } else {
+      streakPct = 100;
+      streakTxt = '모든 연속 달성 보상을 받았어요! 👑';
+    }
+    var modeBtns = R.QUEST_TIME_MODES.map(function (mm) {
+      return '<button type="button" class="pf-chip' + (mode === mm[0] ? ' on' : '') + '" data-act="qt-time-mode" data-val="' + mm[0] + '">' + (mm[0] === 'carry' ? '📅 ' : '⚡ ') + mm[1] + '</button>';
+    }).join('');
+    return '<section class="card qt-wallet" id="qtWallet">' +
+      '<div class="qt-wallet-grid">' +
+        '<div class="qt-w-cell qt-w-time"><span class="qt-w-ico">🎮</span>' +
+          '<div><b class="qt-w-num">' + usable + '</b><span class="qt-w-unit">분</span>' +
+          '<small>지금 쓸 수 있는 게임시간</small></div></div>' +
+        '<div class="qt-w-cell"><span class="qt-w-ico">🪙</span>' +
+          '<div><b class="qt-w-num">' + (Q.bank.coins || 0) + '</b><span class="qt-w-unit">개</span><small>코인</small></div></div>' +
+        '<div class="qt-w-cell"><span class="qt-w-ico">🎟️</span>' +
+          '<div><b class="qt-w-num">' + couponN + '</b><span class="qt-w-unit">장</span><small>사용 가능 쿠폰</small></div></div>' +
+      '</div>' +
+      (mode === 'carry'
+        ? '<div class="qt-locked"' + (locked ? ' on' : '') + '>⏳ 오늘 모은 게임시간 <b>' + locked + '분</b> — 내일부터 쓸 수 있어요</div>'
+        : '') +
+      '<div class="qt-mode-row"><span class="tiny muted">게임시간 쓰기 모드</span><div class="pf-chips">' + modeBtns + '</div></div>' +
+      '<div class="qt-w-acts">' +
+        '<button type="button" class="btn qt-btn-spend" data-act="qt-spend-open"' + (usable > 0 ? '' : ' disabled') + '>🎮 게임시간 쓰기</button>' +
+        (pending ? '<button type="button" class="btn primary qt-btn-chests" data-act="qt-chests-open">🎁 열어 둔 보물상자 ' + pending + '개 열기</button>' : '') +
+      '</div>' +
+      '<div class="qt-streak">' +
+        '<div class="qt-streak-head"><b>🔥 연속 ' + streakNow + '일 달성</b>' +
+          '<span class="tiny muted">최고 ' + best + '일 · ' + (streakNow > 0 ? '오늘도 퀘스트를 깨면 이어져요!' : '오늘 퀘스트를 깨면 1일째부터!') + '</span></div>' +
+        '<div class="qt-ms-row">' + msBadges + '</div>' +
+        '<div class="qt-streak-prog"><i style="width:' + streakPct + '%"></i></div>' +
+        '<div class="tiny muted qt-streak-txt">' + streakTxt + '</div>' +
+      '</div>' +
+    '</section>';
+  }
+
+  /* ── 화면: 타이머 · 캠스터디 ── */
+
+  function qtCamPanelHtml() {
+    if (!qtCam.on) return '';
+    return '<div class="qt-cam" id="qtCamPanel">' +
+      '<div class="qt-cam-stage"><div class="qt-cam-holder" id="qtCamHolder"></div><span class="qt-cam-live">● LIVE</span></div>' +
+      '<div class="qt-cam-info">' +
+        '<p class="qt-cam-status" id="qtCamStatus">👀 자리 지키는 중 · 자리 있음 ✓</p>' +
+        '<div class="qt-cam-banner" id="qtCamBanner" hidden>잠깐! 자리에 없어요 👀 돌아오면 이어서 재개해요</div>' +
+        '<p class="tiny muted">📍 영상은 이 기기 안에서만 보고 어디로도 보내지 않아요.</p>' +
+        '<p class="tiny muted">아이패드 사파리에서는 다른 앱으로 넘어가면 카메라가 멈추므로, 종이 문제집·책 읽을 때만 켜 주세요.</p>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function qtTimerSubText(ms, t) {
+    if (!t || !(t.targetMin > 0)) return '자유 공부 중 · 1분 이상이면 기록할 수 있어요';
+    if (ms >= t.targetMin * 60000) return '🎉 목표 ' + t.targetMin + '분 달성! 완료 및 기록을 눌러 보물상자를 받아요';
+    var leftMin = Math.ceil((t.targetMin * 60000 - ms) / 60000);
+    return '목표 ' + t.targetMin + '분까지 ' + leftMin + '분 남았어요';
+  }
+
+  function qtTimerCardHtml(iso) {
+    var t = qt.timer;
+    var camOn = qtCam.on;
+    var toggle = '<button type="button" class="qt-cam-toggle' + (camOn ? ' on' : '') + '" data-act="qt-cam-toggle" aria-pressed="' + (camOn ? 'true' : 'false') + '">' +
+      '<span class="qt-sw" aria-hidden="true"></span>👀 캠스터디 ' + (camOn ? 'ON' : 'OFF') + '</button>';
+    if (!t) {
+      var chips = R.planCatItems().filter(function (it) { return !it.legacy; }).map(function (it) {
+        return '<button type="button" class="qt-start-chip" data-act="qt-start" data-cat="' + R.esc(it.id) + '">' +
+          '<i style="background:' + it.color + '"></i>' + R.esc(it.label) + '</button>';
+      }).join('');
+      return '<section class="card qt-timer" id="qtTimerCard">' +
+        '<div class="qt-timer-head"><h3>⏱ 집중 타이머</h3>' + toggle + '</div>' +
+        qtCamPanelHtml() +
+        '<p class="qt-timer-hint">무엇을 공부할까요? <b>과목을 누르면 바로 시작</b>돼요. (1분 이상 공부하면 학습노트에 저절로 기록!)</p>' +
+        '<div class="qt-start-chips">' + chips + '</div>' +
+      '</section>';
+    }
+    var q = t.questId ? qtFindQuest(t.date, t.questId) : null;
+    var title = q ? qtQuestLabel(q) : R.catLabelOf(t.cat);
+    var ms = qtElapsedMs();
+    var pct = t.targetMin > 0 ? Math.min(100, Math.round(ms / (t.targetMin * 60000) * 100)) : 0;
+    var met = t.targetMin > 0 && ms >= t.targetMin * 60000;
+    return '<section class="card qt-timer qt-running' + (met ? ' qt-met' : '') + (qtCam.status === 'away' ? ' qt-away' : '') + '" id="qtTimerCard">' +
+      '<div class="qt-timer-head"><h3>⏱ ' + R.esc(title) + (t.targetMin > 0 ? ' <small>목표 ' + t.targetMin + '분</small>' : '') + '</h3>' + toggle + '</div>' +
+      qtCamPanelHtml() +
+      '<div class="qt-clock-wrap' + (met ? ' qt-met' : '') + '" id="qtClockWrap">' +
+        '<div class="qt-clock" id="qtClock">' + qtFmtClock(ms) + '</div>' +
+        (t.targetMin > 0 ? '<div class="qt-prog"><i id="qtProgFill" style="width:' + pct + '%"></i></div>' : '') +
+        '<div class="qt-clock-sub" id="qtClockSub">' + R.esc(qtTimerSubText(ms, t)) + '</div>' +
+      '</div>' +
+      '<div class="qt-timer-btns">' +
+        '<button type="button" class="btn qt-btn-pause" id="qtPauseBtn" data-act="qt-pause"' + (t.pausedByCam ? ' disabled' : '') + '>' + (t.running ? '⏸ 일시정지' : (t.pausedByCam ? '👀 자리 비움 · 돌아오면 자동 재개' : '▶ 이어서 하기')) + '</button>' +
+        '<button type="button" class="btn primary qt-btn-done" data-act="qt-finish">■ 완료 및 기록</button>' +
+      '</div>' +
+      '<button type="button" class="link-btn qt-discard" data-act="qt-discard">그만두기 (기록 안 함)</button>' +
+    '</section>';
+  }
+
+  /* ── 화면: 오늘의 퀘스트 ── */
+
+  function qtQuestRowHtml(iso, q) {
+    var label = qtQuestLabel(q);
+    var color = q.habit ? '#D9A441' : (R.STUDY_COLORS[R.catIdOf(q.cat)] || '#A79B8F');
+    var meta = q.habit ? '습관 퀘스트' : ('목표 ' + q.targetMin + '분' + (q.done && q.minutes ? ' · 실제 ' + q.minutes + '분' : ''));
+    var ico = q.habit ? '<span class="qt-q-emoji">☀️</span>' : '<i class="qt-q-dot" style="background:' + color + '"></i>';
+    var running = qt.timer && qt.timer.questId === q.id;
+    var right;
+    if (q.done) {
+      right = '<span class="qt-grade' + (q.perfect ? ' perfect' : '') + '">' + (q.perfect ? '💎 퍼펙트' : '✅ 완료') + '</span>';
+    } else if (running) {
+      right = '<span class="qt-grade run">⏱ 진행 중</span>';
+    } else if (q.habit) {
+      right = '<button type="button" class="btn small qt-go" data-act="qt-habit-done" data-id="' + R.esc(q.id) + '">✅ 다 했어요</button>';
+    } else {
+      right = '<button type="button" class="btn small primary qt-go" data-act="qt-start" data-cat="' + R.esc(R.catIdOf(q.cat)) + '" data-quest="' + R.esc(q.id) + '">▶ 시작</button>';
+    }
+    return '<div class="qt-quest' + (q.done ? ' done' : '') + (q.habit ? ' habit' : '') + (running ? ' running' : '') + '">' +
+      '<div class="qt-q-main">' + ico +
+        '<div class="qt-q-body"><b>' + R.esc(label) + '</b><span class="qt-q-meta">' + R.esc(meta) + '</span></div>' +
+      '</div>' +
+      '<div class="qt-q-acts">' + right +
+        (q.done ? '' : '<button type="button" class="icon-btn qt-q-del" data-act="qt-quest-del" data-id="' + R.esc(q.id) + '" aria-label="퀘스트 빼기">✕</button>') +
+      '</div>' +
+    '</div>';
+  }
+
+  function qtQuestsCardHtml(iso) {
+    var day = R.questDay(iso);
+    var list = day.quests || [];
+    var done = list.filter(function (q) { return q.done; }).length;
+    var perfect = list.filter(function (q) { return q.done && q.perfect; }).length;
+    var rows = list.map(function (q) { return qtQuestRowHtml(iso, q); }).join('');
+    var cats = R.planCatItems().filter(function (it) { return !it.legacy; });
+    var selCat = (ui.questAddCat && cats.some(function (c) { return c.id === ui.questAddCat; })) ? ui.questAddCat : (cats[0] ? cats[0].id : '');
+    var minChips = R.QUEST_TARGET_PRESETS.map(function (m) {
+      return '<button type="button" class="pf-chip' + (ui.questAddMin === m ? ' on' : '') + '" data-act="qt-add-min" data-val="' + m + '">' + m + '분</button>';
+    }).join('');
+    var habitChips = R.QUEST_HABIT_PRESETS.map(function (p) {
+      return '<button type="button" class="pf-chip" data-act="qt-habit-add" data-label="' + R.esc(p) + '">＋ ' + R.esc(p) + '</button>';
+    }).join('');
+    return '<section class="card qt-quests" id="qtQuestsCard">' +
+      '<div class="card-title"><h3>📋 오늘의 퀘스트</h3><span class="hint">' + done + '/' + list.length + ' 완료' + (perfect ? ' · 💎 퍼펙트 ' + perfect : '') + '</span></div>' +
+      '<p class="qt-simple-tip">⚡ <b>▶ 시작 → ■ 완료 → 🎁 상자</b> · 3번만 누르면 끝나요!</p>' +
+      (list.length
+        ? '<div class="qt-quest-list">' + rows + '</div>'
+        : '<div class="empty qt-empty"><span class="emoji">🎯</span><p>오늘 깰 퀘스트를 골라 보세요.<br>아래 <b>✨ 기본 고정 퀘스트 불러오기</b>를 누르면 바로 채워져요.</p></div>') +
+      '<div class="qt-routine-box">' +
+        '<button type="button" class="btn primary block qt-routine-btn" data-act="qt-routine-apply">✨ 기본 고정 퀘스트 불러오기 (기본 루틴 4개)</button>' +
+        '<p class="tiny muted qt-routine-list">🎧 흘려듣기 (25분) · 🎧 집중듣기 (20분) · 📖 영어·한글책 읽기 (20분) · 🧮 수학 연산·문제집 (20분)</p>' +
+      '</div>' +
+      '<div class="qt-add-row">' +
+        '<div class="qt-add-h">📚 공부 퀘스트 추가</div>' +
+        '<div class="qt-add-form">' +
+          '<select id="qtAddCat" aria-label="공부 항목">' + cats.map(function (c) {
+            return '<option value="' + R.esc(c.id) + '"' + (c.id === selCat ? ' selected' : '') + '>' + R.esc(c.label) + '</option>';
+          }).join('') + '</select>' +
+          '<div class="pf-chips">' + minChips + '</div>' +
+          '<button type="button" class="btn small" data-act="qt-add-study">＋ 추가</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="qt-add-row">' +
+        '<div class="qt-add-h">☀️ 습관 퀘스트 추가 <span class="tiny muted">스스로 일어나기·시간 지키기처럼 공부 말고도!</span></div>' +
+        '<div class="pf-chips">' + habitChips + '</div>' +
+        '<div class="qt-add-form">' +
+          '<input type="text" id="qtHabitInput" maxlength="40" placeholder="예: ⏰ 7시 50분에 책상에 앉기" value="' + R.esc(ui.questHabit || '') + '">' +
+          '<button type="button" class="btn small" data-act="qt-habit-add-custom">＋ 추가</button>' +
+        '</div>' +
+      '</div>' +
+    '</section>';
+  }
+
+  /* ── 화면: 쿠폰 보관함 · 책걸이 상장 · 상점 · 기록 ── */
+
+  function qtCouponsCardHtml(iso) {
+    var usable = R.questUsableCoupons();
+    var used = R.questUsedCoupons();
+    var rows = usable.map(function (c) {
+      var locked = c.kind === 'time' && !R.questTimeUsable(c, iso);
+      var amt = c.kind === 'time' ? '<span class="qt-cp-amt">' + c.amount + '분</span>' : '';
+      return '<div class="qt-coupon' + (locked ? ' locked' : '') + '">' +
+        '<span class="qt-cp-emoji">' + R.esc(c.emoji) + '</span>' +
+        '<div class="qt-cp-body"><b>' + R.esc(c.label) + '</b>' + amt +
+          '<span class="qt-cp-meta">' + (locked ? '⏳ 오늘 모음 · 내일부터 사용' : (c.gotDay ? '받은 날 ' + R.fmtDateShort(c.gotDay) : '받은 쿠폰')) + '</span></div>' +
+        '<button type="button" class="btn small' + (locked ? '' : ' primary') + '" data-act="qt-coupon-use" data-id="' + R.esc(c.id) + '"' + (locked ? ' disabled' : '') + '>사용하기</button>' +
+      '</div>';
+    }).join('');
+    var usedRows = used.slice(0, 30).map(function (c) {
+      return '<div class="qt-coupon used">' +
+        '<span class="qt-cp-emoji">' + R.esc(c.emoji) + '</span>' +
+        '<div class="qt-cp-body"><b>' + R.esc(c.label) + '</b>' + (c.kind === 'time' ? '<span class="qt-cp-amt">' + c.amount + '분</span>' : '') +
+          '<span class="qt-cp-meta">✅ 사용 완료 · ' + qtFmtDateTime(c.usedAt) + (c.note ? ' · ' + R.esc(c.note) : '') + '</span></div>' +
+        '<span class="qt-cp-done">사용함</span>' +
+      '</div>';
+    }).join('');
+    return '<section class="card qt-coupons" id="qtCouponsCard">' +
+      '<div class="card-title"><h3>🎒 내 쿠폰 보관함</h3><span class="hint">사용 가능 ' + usable.length + '장 · 사용 완료 ' + used.length + '장</span></div>' +
+      (usable.length
+        ? '<div class="qt-coupon-list">' + rows + '</div>'
+        : '<div class="empty qt-empty small"><span class="emoji">🎒</span><p>아직 사용할 수 있는 쿠폰이 없어요.<br>보물상자를 열면 여기에 차곡차곡 쌓여요!</p></div>') +
+      (used.length ? '<details class="qt-used-box"><summary>✅ 사용 완료 기록 (' + used.length + ')</summary><div class="qt-coupon-list used-list">' + usedRows + '</div></details>' : '') +
+    '</section>';
+  }
+
+  function qtCertCardHtml(c) {
+    return '<div class="qt-cert-card">' +
+      '<div class="qt-cert-top"><span class="qt-cert-ico">🏆</span>' +
+        '<div class="qt-cert-info"><b>' + R.esc(c.title) + '</b>' +
+          '<span class="tiny muted">' + R.esc(c.kind) + ' · ' + R.fmtDate(c.date) + (c.recipient ? ' · ' + R.esc(c.recipient) : '') + '</span>' +
+        '</div></div>' +
+      (c.message ? '<p class="qt-cert-msg">' + R.esc(c.message) + '</p>' : '') +
+      '<div class="qt-cert-acts">' +
+        '<button type="button" class="btn small" data-act="qt-cert-print" data-id="' + R.esc(c.id) + '">🖨️ 인쇄</button>' +
+        '<button type="button" class="btn small" data-act="qt-cert-image" data-id="' + R.esc(c.id) + '">🖼️ 이미지 저장</button>' +
+        '<button type="button" class="btn small ghost" data-act="qt-cert-del" data-id="' + R.esc(c.id) + '">삭제</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function qtCertsCardHtml() {
+    var certs = R.questState().certificates || [];
+    return '<section class="card qt-certs" id="qtCertsCard">' +
+      '<div class="card-title"><h3>🏆 책걸이 상장 &amp; 상장함</h3><span class="hint">' + certs.length + '장</span></div>' +
+      '<p class="qt-cert-intro">문제집·책 한 권을 끝까지 완주했어요? <b>🏆 책걸이 상장</b>을 발급해 상장함에 모아 보세요. <b>특별 보물상자 +' + R.QUEST_CERT_BIG_CHEST + ' · 코인 +' + R.QUEST_CERT_COIN + '</b>도 받아요!</p>' +
+      '<button type="button" class="btn primary block qt-cert-btn" data-act="qt-cert-open">🏆 책걸이 상장 발급</button>' +
+      (certs.length ? '<div class="qt-cert-list">' + certs.map(qtCertCardHtml).join('') + '</div>' : '<p class="tiny muted qt-empty-line">아직 발급한 상장이 없어요.</p>') +
+    '</section>';
+  }
+
+  function qtShopCardHtml() {
+    var Q = R.questState();
+    var coins = Q.bank.coins || 0;
+    var rows = (Q.shop || []).map(function (s) {
+      var can = coins >= s.cost;
+      return '<div class="qt-shop-item">' +
+        '<span class="qt-shop-emoji">' + R.esc(s.emoji) + '</span>' +
+        '<div class="qt-shop-body"><b>' + R.esc(s.label) + '</b><span class="qt-shop-meta">' + (s.kind === 'ticket' ? '교환권' : '게임 ' + s.amount + '분') + '</span></div>' +
+        '<button type="button" class="btn small' + (can ? ' primary' : '') + '" data-act="qt-shop-buy" data-id="' + R.esc(s.id) + '"' + (can ? '' : ' disabled') + '>🪙 ' + s.cost + '</button>' +
+      '</div>';
+    }).join('');
+    return '<section class="card qt-shop" id="qtShopCard">' +
+      '<div class="card-title"><h3>🛒 보상 상점 <span class="tiny muted">코인으로 교환</span></h3>' +
+        '<span class="qt-coin-chip">🪙 ' + coins + '</span></div>' +
+      (rows || '<p class="tiny muted">상점 물건이 없어요. <b>상점 편집</b>에서 추가해 보세요.</p>') +
+    '</section>';
+  }
+
+  function qtHistoryCardHtml() {
+    var hist = (R.questState().bank.history || []).slice(-15).reverse();
+    if (!hist.length) return '';
+    var rows = hist.map(function (h) {
+      var amt = h.amount ? (h.amount > 0 ? '+' : '') + h.amount : '';
+      return '<div class="qt-hist-row"><span class="qt-hist-at">' + qtFmtDateTime(h.at) + '</span>' +
+        '<span class="qt-hist-label">' + R.esc(h.label) + '</span>' +
+        '<span class="qt-hist-amt' + (h.amount < 0 ? ' minus' : '') + '">' + amt + '</span></div>';
+    }).join('');
+    return '<section class="card qt-history"><div class="card-title"><h3>🧾 통장 기록</h3><span class="hint">최근 ' + hist.length + '건</span></div>' + rows + '</section>';
+  }
+
+  function viewQuest() {
+    var iso = R.todayStr();
+    return '<div class="qt-wrap" id="qtWrap">' +
+      qtWalletHtml(iso) +
+      qtTimerCardHtml(iso) +
+      qtQuestsCardHtml(iso) +
+      qtCouponsCardHtml(iso) +
+      qtCertsCardHtml() +
+      qtShopCardHtml() +
+      qtHistoryCardHtml() +
+    '</div>';
+  }
+
+  /* ── 타이머 동작 ── */
+
+  function qtElapsedMs() {
+    var t = qt.timer;
+    if (!t) return 0;
+    return (t.accumMs || 0) + (t.running ? (Date.now() - t.startedAt) : 0);
+  }
+
+  function qtStartTick() {
+    if (qt.tickId) clearInterval(qt.tickId);
+    qt.tickId = setInterval(function () { qtUpdateTimerDom(); }, 500);
+  }
+
+  function qtStopTimer() {
+    if (qt.tickId) { clearInterval(qt.tickId); qt.tickId = null; }
+    qt.timer = null;
+  }
+
+  function qtStart(cat, questId) {
+    if (qt.timer) {
+      toast('이미 타이머가 돌고 있어요. 먼저 완료하거나 그만두기를 눌러 주세요');
+      return;
+    }
+    if (!R.isValidStudyCat(cat) || R.isNoTimeCat(cat)) { toast('공부할 과목을 골라 주세요'); return; }
+    var iso = R.todayStr();
+    var qid = questId || '';
+    var target = 0;
+    if (qid) {
+      var q = qtFindQuest(iso, qid);
+      if (!q) qid = '';
+      else if (q.done) { toast('이미 끝낸 퀘스트예요'); return; }
+      else target = q.targetMin || 0;
+    }
+    qt.timer = { date: iso, cat: R.catIdOf(cat), questId: qid, targetMin: target, startedAt: Date.now(), accumMs: 0, running: true, pausedByCam: false };
+    qtStartTick();
+    render();
+    toast('▶ ' + R.catLabelOf(cat) + ' 공부 시작! 집중해 봐요');
+  }
+
+  function qtPauseTimer(byCam) {
+    var t = qt.timer;
+    if (!t) return;
+    if (t.running) {
+      t.accumMs = (t.accumMs || 0) + (Date.now() - t.startedAt);
+      t.running = false;
+    }
+    if (byCam) t.pausedByCam = true;
+    if (qt.tickId) { clearInterval(qt.tickId); qt.tickId = null; }
+    qtUpdateTimerDom();
+  }
+
+  function qtUpdateTimerDom() {
+    if (!qt.timer) return;
+    var clock = $('#qtClock');
+    if (!clock) return;
+    var t = qt.timer;
+    var ms = qtElapsedMs();
+    clock.textContent = qtFmtClock(ms);
+    var pct = t.targetMin > 0 ? Math.min(100, Math.round(ms / (t.targetMin * 60000) * 100)) : 0;
+    var fill = $('#qtProgFill'); if (fill) fill.style.width = pct + '%';
+    var met = t.targetMin > 0 && ms >= t.targetMin * 60000;
+    var sub = $('#qtClockSub'); if (sub) sub.textContent = qtTimerSubText(ms, t);
+    var wrap = $('#qtClockWrap'); if (wrap) wrap.classList.toggle('qt-met', met);
+    var card = $('#qtTimerCard'); if (card) { card.classList.toggle('qt-met', met); card.classList.toggle('qt-away', qtCam.status === 'away'); }
+    var pb = $('#qtPauseBtn');
+    if (pb) {
+      pb.textContent = t.running ? '⏸ 일시정지' : (t.pausedByCam ? '👀 자리 비움 · 돌아오면 자동 재개' : '▶ 이어서 하기');
+      pb.disabled = !!t.pausedByCam;
+    }
+  }
+
+  function qtOpenFinishSheet(source, questId) {
+    var iso = R.todayStr();
+    if (source === 'timer') {
+      var t = qt.timer;
+      if (!t) return;
+      var msNow = qtElapsedMs();
+      if (msNow < 60000) { toast('⏱ 1분 이상 공부해야 기록할 수 있어요. 조금 더 해 볼까요?'); qtUpdateTimerDom(); return; }
+      if (t.running) qtPauseTimer(false);
+      var ms = qtElapsedMs();
+      var minutes = Math.max(1, Math.round(ms / 60000));
+      var q = t.questId ? qtFindQuest(t.date, t.questId) : null;
+      var targetMin = q ? q.targetMin : 0;
+      var targetMet = !!q && ms >= targetMin * 60000;
+      qt.finish = {
+        source: 'timer', date: t.date, cat: t.cat, questId: q ? t.questId : '', minutes: minutes, elapsedMs: ms,
+        targetMin: targetMin, targetMet: targetMet, canComplete: targetMet,
+        label: q ? qtQuestLabel(q) : R.catLabelOf(t.cat), habit: false, photos: []
+      };
+      openSheet('⏱ 공부 완료! 기록 남기기', qtFinishSheetHtml(), 'quest-finish-sheet');
+      return;
+    }
+    if (source === 'habit') {
+      var hq = qtFindQuest(iso, questId);
+      if (!hq) return;
+      if (hq.done) { toast('이미 끝낸 퀘스트예요'); return; }
+      qt.finish = {
+        source: 'habit', date: iso, cat: '', questId: questId, minutes: 0, elapsedMs: 0,
+        targetMin: 0, targetMet: true, canComplete: true, label: hq.label, habit: true, photos: []
+      };
+      openSheet('☀️ 습관 퀘스트 완료!', qtFinishSheetHtml(), 'quest-finish-sheet');
+    }
+  }
+
+  function qtPhotosHtml() {
+    var ph = (qt.finish && qt.finish.photos) || [];
+    return ph.map(function (src, i) {
+      return '<span class="qt-photo"><img src="' + R.esc(src) + '" alt=""><button type="button" data-act="qt-photo-del" data-i="' + i + '" aria-label="사진 빼기">✕</button></span>';
+    }).join('');
+  }
+
+  function qtAddPhotos(input) {
+    if (!qt.finish) { input.value = ''; return; }
+    var files = Array.prototype.slice.call(input.files || []).filter(function (f) { return /^image\//.test(f.type); });
+    if (!files.length) { toast('사진 파일을 골라 주세요'); input.value = ''; return; }
+    var room = Math.max(0, 4 - qt.finish.photos.length);
+    if (!room) { toast('사진은 4장까지 넣을 수 있어요'); input.value = ''; return; }
+    files = files.slice(0, room);
+    var done = 0, failed = 0, total = files.length;
+    files.forEach(function (file) {
+      noteShrink(file).then(function (src) {
+        if (!src) failed += 1;
+        else { if (qt.finish) qt.finish.photos.push(src); done += 1; }
+        if (done + failed === total) {
+          input.value = '';
+          var strip = $('#qtPhotos');
+          if (strip) strip.innerHTML = qtPhotosHtml();
+          toast(done ? '사진 ' + done + '장을 넣었어요' : '사진을 넣지 못했어요');
+        }
+      }).catch(function () {
+        failed += 1;
+        if (done + failed === total) { input.value = ''; }
+      });
+    });
+  }
+
+  function qtFinishSheetHtml() {
+    var f = qt.finish;
+    if (!f) return '';
+    var isTimer = f.source === 'timer';
+    var checks = (f.habit ? QT_CHECK_HABIT : QT_CHECK_STUDY).map(function (c) {
+      return '<label class="qt-check-line"><input type="checkbox" class="qt-check"> ' + R.esc(c) + '</label>';
+    }).join('');
+    var head = '<div class="qt-finish-head">' +
+      '<span class="qt-finish-emoji">' + (f.habit ? '☀️' : '⏱') + '</span>' +
+      '<div><b>' + R.esc(f.label || '') + '</b>' +
+        '<div class="tiny muted">' + (isTimer
+          ? '공부한 시간 ' + qtFmtClock(f.elapsedMs) + ' · <b>' + f.minutes + '분</b>을 오늘 학습노트에 자동 저장해요'
+          : '습관 퀘스트 · 다 했으면 완료!') + '</div></div>' +
+    '</div>';
+    var fields = '';
+    if (isTimer) {
+      fields = '<div class="field"><label for="qtPages">푼 쪽수 (선택)</label><input type="number" id="qtPages" name="pages" inputmode="numeric" min="0" max="9999" placeholder="예: 8"></div>' +
+        '<div class="field"><label for="qtMemo">메모 (선택)</label><textarea id="qtMemo" name="memo" maxlength="300" placeholder="예: 분수 문제 3장 · 오답 2개 정리"></textarea></div>' +
+        '<div class="field"><span class="field-label">사진 인증 (선택)</span>' +
+          '<div class="qt-photos" id="qtPhotos">' + qtPhotosHtml() + '</div>' +
+          '<button type="button" class="btn small" data-act="qt-photo-pick">📷 사진 넣기</button>' +
+          '<input type="file" id="qtPhotoInput" accept="image/*" multiple hidden>' +
+        '</div>';
+    }
+    var perfectInfo = '<div class="qt-perfect-box">' +
+      '<div class="qt-perfect-h">💎 퍼펙트 클리어 <small>둘 다 체크하면 보너스 코인 +' + R.QUEST_PERFECT_COIN + ' · 꼼꼼 보너스 게임 쿠폰 +' + R.QUEST_PERFECT_MIN + '분</small></div>' +
+      checks +
+    '</div>';
+    var acts = '';
+    if (f.canComplete) {
+      acts = '<div class="sheet-actions qt-finish-actions">' +
+        '<button type="button" class="btn qt-btn-basic" data-act="qt-finish-commit" data-perfect="0">' + (f.habit ? '✅ 다 했어요' : '✅ 기본 클리어') + '</button>' +
+        '<button type="button" class="btn primary" data-act="qt-finish-commit" data-perfect="1">💎 퍼펙트 클리어</button>' +
+      '</div>';
+    } else if (isTimer) {
+      var remain = f.questId && f.targetMin > 0 ? Math.max(0, Math.ceil((f.targetMin * 60000 - f.elapsedMs) / 60000)) : 0;
+      var pmsg = f.questId
+        ? '아직 목표 ' + f.targetMin + '분까지 ' + remain + '분 남았어요. 지금 마치면 공부 기록만 저장되고 퀘스트는 아직 못 깨요.'
+        : '퀘스트 없이 자유 공부로 기록해요. 완료하면 보물상자도 1개 받아요!';
+      acts = '<p class="qt-warn">' + pmsg + '</p>' +
+        '<div class="sheet-actions qt-finish-actions">' +
+          '<button type="button" class="btn primary" data-act="qt-finish-commit" data-perfect="0">' + (f.questId ? '기록만 하고 마치기' : '💾 기록하고 마치기 (🎁 상자 +1)') + '</button>' +
+        '</div>';
+    }
+    return '<div class="qt-finish">' + head + fields + (f.canComplete ? perfectInfo : '') + acts + '</div>';
+  }
+
+  function qtMergeNoteCache(iso, cat, minutes, memo, photos) {
+    var box = noteCache[iso];
+    if (!box) return;
+    var c = box.cats[cat] || (box.cats[cat] = noteEmptyCat());
+    c.minutes = (Number(c.minutes) || 0) + minutes;
+    c.html = (c.html || '') + '<div class="nrow">⏱ ' + R.esc(memo || ('타이머로 공부 ' + minutes + '분')) + '</div>';
+    (photos || []).forEach(function (p) { c.photos.push(p); });
+    box.dirty = true;
+  }
+
+  function qtFinishCommit(btn) {
+    var f = qt.finish;
+    if (!f) return;
+    var perfect = btn.getAttribute('data-perfect') === '1';
+    if (perfect) {
+      var checks = $$('.qt-check', $('#sheetBody'));
+      var allOk = checks.length > 0 && checks.every(function (c) { return c.checked; });
+      if (!allOk) { toast('💎 꼼꼼 체크를 모두 확인해야 퍼펙트 클리어예요'); return; }
+    }
+    var iso = f.date || R.todayStr();
+    var source = f.source, questId = f.questId, cat = f.cat, minutes = f.minutes, habit = f.habit, label = f.label;
+    if (source === 'timer') {
+      var pagesEl = $('#qtPages'), memoEl = $('#qtMemo');
+      var pages = Math.max(0, Math.round(Number(pagesEl && pagesEl.value) || 0));
+      var memo = String((memoEl && memoEl.value) || '').trim().slice(0, 300);
+      var photos = R.normPhotoList((f.photos || []).slice());
+      var parts = [];
+      if (pages) parts.push(pages + '쪽');
+      if (memo) parts.push(memo);
+      var composed = parts.join(' · ');
+      // ① 경과 시간을 그날 학습노트(studyLogs)에 자동 저장 — Today/Weekly 결과분석·달성률에 바로 반영
+      R.state.study.push(R.normStudy({ date: iso, category: cat, minutes: minutes, memo: composed, photos: photos }));
+      qtMergeNoteCache(iso, cat, minutes, composed, photos);
+    }
+    // ② 퀘스트 완료 · 보물상자
+    var doneRes = null;
+    if (questId) {
+      doneRes = R.questMarkDone(iso, questId, { perfect: perfect, minutes: minutes });
+      if (!doneRes.ok) { toast(doneRes.message || '퀘스트를 완료하지 못했어요'); return; }
+    } else {
+      R.questGrantChests({ chests: 1 });
+      R.questPushHistory({ kind: 'note', label: '⏱ 타이머 완료 · ' + label + ' ' + minutes + '분', amount: 1 });
+    }
+    if (source === 'timer') qtStopTimer();
+    qt.finish = null;
+    saveOrWarn();
+    closeSheet();
+    render();
+    if (doneRes) {
+      var bits = [];
+      if (doneRes.perfect) bits.push('💎 보너스 코인 +' + doneRes.bonus.coins + ' · 꼼꼼 게임 쿠폰 +' + doneRes.bonus.minutes + '분');
+      if (doneRes.milestone) bits.push('🔥 ' + doneRes.milestone.days + '일 연속 달성! 특별 상자 +' + doneRes.milestone.bigChests + ' · 코인 +' + doneRes.milestone.coins);
+      toast((habit ? '☀️ 습관 퀘스트 완료!' : '🎉 퀘스트 완료!') + (bits.length ? ' ' + bits.join(' · ') : ''));
+    } else {
+      toast('⏱ ' + minutes + '분 공부 기록을 학습노트에 저장했어요');
+    }
+    qtRewardModalOpen();
+  }
+
+  /* ── 🎁 보물상자 모달 ── */
+
+  function qtRewardModalOpen() {
+    var Q = R.questState();
+    if (!((Q.chests || 0) > 0 || (Q.bigChests || 0) > 0)) return false;
+    var modal = $('#qtReward');
+    if (!modal) return false;
+    var big = (Q.bigChests || 0) > 0;
+    qt.reward = { big: big, busy: false, revealed: false, timerId: 0 };
+    var k = $('#qtRewardKicker'), ti = $('#qtRewardTitle'), chest = $('#qtChest');
+    if (k) k.textContent = big ? '👑 특별 보물상자' : '🎁 보물상자';
+    if (ti) ti.textContent = big ? '특별 보물상자가 도착했어요!' : '보물상자가 도착했어요!';
+    if (chest) {
+      chest.className = 'qt-chest' + (big ? ' big' : '');
+      chest.innerHTML = '<span class="qt-chest-emoji">' + (big ? '💎' : '🎁') + '</span>';
+    }
+    var rev = $('#qtRewardReveal'); if (rev) { rev.hidden = true; rev.className = 'qt-reward-reveal'; }
+    var doneBtn = $('#qtRewardDone'); if (doneBtn) doneBtn.hidden = true;
+    var openBtn = $('#qtRewardOpen'); if (openBtn) openBtn.hidden = true;
+    modal.hidden = false;
+    document.body.style.overflow = 'hidden';
+    qt.reward.timerId = setTimeout(function () { qtChestReveal(); }, 700);
+    return true;
+  }
+
+  function qtChestReveal() {
+    var rw = qt.reward;
+    if (!rw || rw.busy || rw.revealed) return;
+    rw.busy = true;
+    var chest = $('#qtChest');
+    if (chest) chest.classList.add('shake');
+    setTimeout(function () {
+      if (!qt.reward) return;
+      var res = R.questOpenChest({ big: qt.reward.big });
+      if (!res || !res.ok) { qtRewardClose(false); return; }
+      qtShowReveal(res);
+    }, 850);
+  }
+
+  function qtShowReveal(res) {
+    if (qt.reward) { qt.reward.busy = false; qt.reward.revealed = true; }
+    saveOrWarn();
+    var chest = $('#qtChest');
+    if (chest) { chest.classList.remove('shake'); chest.classList.add('open'); }
+    var emo = $('#qtRewardEmoji'), lbl = $('#qtRewardLabel'), sub = $('#qtRewardSub'), rev = $('#qtRewardReveal');
+    if (emo) emo.textContent = res.reward.emoji || '🎁';
+    if (lbl) {
+      if (res.kind === 'coin') lbl.textContent = res.reward.label + (res.mult > 1 ? ' ×' + res.mult : '');
+      else lbl.textContent = res.coupon ? res.coupon.label : res.reward.label;
+    }
+    if (sub) {
+      var s = '';
+      if (res.big) s += '👑 특별 보물상자 · ';
+      if (res.doubled) s += '🔥 2배권 적용! ';
+      if (res.kind === 'coin') s += '🪙 코인 +' + res.amount + '개가 통장에 들어왔어요!';
+      else if (res.kind === 'ticket') s += '🎒 내 쿠폰 보관함에 ' + res.amount + '장 저장했어요!';
+      else s += '🎒 내 쿠폰 보관함에 저장했어요! (게임 +' + res.amount + '분)';
+      sub.textContent = s;
+    }
+    if (rev) { rev.hidden = false; rev.className = 'qt-reward-reveal pop'; }
+    var openBtn = $('#qtRewardOpen'); if (openBtn) openBtn.hidden = true;
+    var doneBtn = $('#qtRewardDone');
+    if (doneBtn) {
+      doneBtn.hidden = false;
+      var remain = qtPendingChests();
+      doneBtn.textContent = remain > 0 ? '좋아! 받기 · 상자 ' + remain + '개 더 있어요' : '좋아! 받기 🎉';
+    }
+    render();
+  }
+
+  function qtRewardClose(reopenNext) {
+    var modal = $('#qtReward');
+    if (modal) modal.hidden = true;
+    document.body.style.overflow = '';
+    if (qt.reward && qt.reward.timerId) clearTimeout(qt.reward.timerId);
+    qt.reward = null;
+    render();
+    if (reopenNext !== false && qtPendingChests() > 0) qtRewardModalOpen();
+  }
+
+  /* ── 👀 캠스터디 (자리 지킴이 카메라) ── */
+
+  function qtCamStart() {
+    if (qtCam.on) return;
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      qtCam.status = 'unsupported';
+      toast('이 브라우저에서는 카메라를 쓸 수 없어요. 일반 타이머로 그대로 공부할 수 있어요');
+      render();
+      return;
+    }
+    qtCam.status = 'starting';
+    render();
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 } }, audio: false })
+      .then(function (stream) {
+        qtCam.stream = stream;
+        try {
+          var v = document.createElement('video');
+          v.setAttribute('playsinline', '');
+          v.setAttribute('webkit-playsinline', '');
+          v.playsInline = true;
+          v.muted = true;
+          v.autoplay = true;
+          v.srcObject = stream;
+          var pr = v.play();
+          if (pr && pr.catch) pr.catch(function () {});
+          qtCam.video = v;
+        } catch (e) { qtCam.video = null; }
+        try {
+          qtCam.canvas = document.createElement('canvas');
+          qtCam.canvas.width = 64;
+          qtCam.canvas.height = 48;
+          qtCam.ctx = qtCam.canvas.getContext('2d', { willReadFrequently: true });
+        } catch (e) { qtCam.ctx = null; }
+        qtCam.on = true;
+        qtCam.absent = false; qtCam.absentSince = 0; qtCam.prevData = null;
+        qtCam.detector = null; qtCam.mode = 'heuristic';
+        if (typeof window.FaceDetector === 'function') {
+          try { qtCam.detector = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 2 }); qtCam.mode = 'face'; }
+          catch (e) { qtCam.detector = null; qtCam.mode = 'heuristic'; }
+        }
+        qtCam.status = 'present';
+        qtCam.timerId = setInterval(qtCamCheck, 1000);
+        render();
+        toast('👀 캠스터디를 켰어요 · 자리를 비우면 타이머가 잠시 멈춰요');
+      })
+      .catch(function () {
+        qtCam.status = 'denied';
+        qtCam.on = false;
+        toast('카메라 권한을 허용해야 캠스터디를 켤 수 있어요. 일반 타이머로 그대로 공부할 수 있어요');
+        render();
+      });
+  }
+
+  function qtCamStop() {
+    if (qt.timer && qt.timer.pausedByCam) qt.timer.pausedByCam = false;   // 캠을 끄면 자리 비움으로 잠긴 일시정지를 풀어 준다
+    if (qtCam.timerId) { clearInterval(qtCam.timerId); qtCam.timerId = null; }
+    if (qtCam.stream) { try { qtCam.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {} }
+    qtCam.on = false; qtCam.stream = null; qtCam.video = null; qtCam.detector = null;
+    qtCam.status = 'off'; qtCam.absent = false; qtCam.absentSince = 0; qtCam.prevData = null;
+  }
+
+  function qtCamCheck() {
+    if (!qtCam.on || !qtCam.video) return;
+    var v = qtCam.video;
+    if (!v.videoWidth) return;
+    if (qtCam.detector) {
+      try {
+        qtCam.detector.detect(v).then(function (faces) {
+          var found = faces && faces.length > 0;
+          qtCamSample(found ? 'present' : 'absent');
+        }).catch(function () {
+          qtCam.mode = 'heuristic'; qtCam.detector = null; qtCamHeuristic();
+        });
+        return;
+      } catch (e) { qtCam.mode = 'heuristic'; qtCam.detector = null; }
+    }
+    qtCamHeuristic();
+  }
+
+  // 얼굴 감지 API가 없는 브라우저(iOS Safari 등)용: 화면 가운데 영역의 피부톤 비율 + 움직임으로 자리 여부를 본다
+  function qtCamHeuristic() {
+    var v = qtCam.video, ctx = qtCam.ctx, cv = qtCam.canvas;
+    if (!v || !ctx || !cv) return;
+    var result = 'unknown';
+    try {
+      var sw = v.videoWidth, sh = v.videoHeight;
+      var cw = cv.width, ch = cv.height;
+      ctx.drawImage(v, sw * 0.18, sh * 0.12, sw * 0.64, sh * 0.76, 0, 0, cw, ch);
+      var data = ctx.getImageData(0, 0, cw, ch).data;
+      var total = cw * ch;
+      var skin = 0;
+      for (var i = 0; i < data.length; i += 4) {
+        var r = data[i], g = data[i + 1], b = data[i + 2];
+        var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+        if (r > 95 && g > 40 && b > 20 && (mx - mn) > 15 && Math.abs(r - g) > 12 && r > g && r > b) skin++;
+      }
+      var skinRatio = skin / total;
+      var motion = 0;
+      if (qtCam.prevData) {
+        var diff = 0, pd = qtCam.prevData, n = 0;
+        for (var j = 0; j < data.length; j += 16) {
+          diff += Math.abs(data[j] - pd[j]) + Math.abs(data[j + 1] - pd[j + 1]) + Math.abs(data[j + 2] - pd[j + 2]);
+          n += 1;
+        }
+        motion = n ? diff / n : 0;
+      }
+      try { qtCam.prevData = new Uint8ClampedArray(data); } catch (e2) { qtCam.prevData = null; }
+      if (skinRatio >= 0.03 || motion >= 8) result = 'present';
+      else if (skinRatio < 0.01 && motion < 2.5) result = 'absent';
+      else result = 'unknown';
+    } catch (e) { result = 'unknown'; }
+    qtCamSample(result);
+  }
+
+  function qtCamSample(result, nowIn) {
+    if (!qtCam.on) return;
+    var now = (typeof nowIn === 'number') ? nowIn : Date.now();
+    if (result === 'present') {
+      qtCam.absentSince = 0;
+      if (qtCam.absent) {
+        qtCam.absent = false;
+        if (qt.timer && qt.timer.pausedByCam) {
+          qt.timer.pausedByCam = false;
+          if (!qt.timer.running) { qt.timer.startedAt = Date.now(); qt.timer.running = true; qtStartTick(); }
+          toast('다시 자리에 앉았어요! 이어서 재개할게요 ▶');
+        }
+        qtCam.status = 'present';
+      } else if (qtCam.status !== 'present') {
+        qtCam.status = 'present';
+      }
+      qtCamDom();
+      qtUpdateTimerDom();
+      return;
+    }
+    if (result === 'absent') {
+      if (qtCam.absent) return;
+      if (!qtCam.absentSince) qtCam.absentSince = now;
+      if (now - qtCam.absentSince >= CAM_AWAY_MS) {
+        qtCam.absent = true;
+        qtCam.status = 'away';
+        if (qt.timer && qt.timer.running) {
+          qtPauseTimer(true);
+          toast('잠깐! 자리에 없어요 👀 돌아오면 이어서 재개해요');
+        }
+      } else if (qtCam.status !== 'away') {
+        qtCam.status = 'checking';
+      }
+      qtCamDom();
+      qtUpdateTimerDom();
+      return;
+    }
+    // unknown — 확실치 않으면 '없음'으로 몰지 않는다
+    if (!qtCam.absent && CAM_UNKNOWN_RESET) qtCam.absentSince = 0;
+  }
+
+  function qtCamDom() {
+    var s = $('#qtCamStatus'), b = $('#qtCamBanner'), card = $('#qtTimerCard');
+    if (s) {
+      s.textContent = qtCam.status === 'away' ? '🚫 자리에 없어요 — 타이머를 잠시 멈췄어요'
+        : qtCam.status === 'checking' ? '👀 혹시 자리를 비웠나 살펴보는 중…'
+        : qtCam.status === 'starting' ? '📷 카메라를 켜는 중…'
+        : qtCam.status === 'denied' ? '⚠️ 카메라 권한이 없어요. 일반 타이머로 그대로 쓸 수 있어요'
+        : qtCam.status === 'unsupported' ? '⚠️ 이 브라우저는 카메라를 쓸 수 없어요. 일반 타이머로 그대로 쓸 수 있어요'
+        : '👀 자리 지키는 중 · 자리 있음 ✓';
+    }
+    if (b) b.hidden = qtCam.status !== 'away';
+    if (card) card.classList.toggle('qt-away', qtCam.status === 'away');
+  }
+
+  function qtAfterRender() {
+    var holder = $('#qtCamHolder');
+    if (holder && qtCam.on && qtCam.video) {
+      if (qtCam.video.parentNode !== holder) {
+        holder.innerHTML = '';
+        holder.appendChild(qtCam.video);
+      }
+      try { var p = qtCam.video.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
+    }
+    qtUpdateTimerDom();
+    qtCamDom();
+  }
+
+  /* ── 보상 설정 · 상점 편집 · 상장 발급 시트 ── */
+
+  function qtRewardRowHtml(r) {
+    r = r || {};
+    var kind = r.kind || 'time';
+    return '<div class="qt-edit-row">' +
+      '<input type="text" class="qe-emoji" value="' + R.esc(r.emoji || '🎁') + '" maxlength="4" aria-label="아이콘">' +
+      '<input type="text" class="qe-label" value="' + R.esc(r.label || '') + '" maxlength="40" placeholder="보상 이름" aria-label="보상 이름">' +
+      '<select class="qe-kind" aria-label="종류">' +
+        '<option value="time"' + (kind === 'time' ? ' selected' : '') + '>게임시간(분)</option>' +
+        '<option value="coin"' + (kind === 'coin' ? ' selected' : '') + '>코인</option>' +
+        '<option value="ticket"' + (kind === 'ticket' ? ' selected' : '') + '>교환권</option>' +
+      '</select>' +
+      '<input type="number" class="qe-amount" value="' + (r.amount || 10) + '" min="1" max="1440" aria-label="양">' +
+      '<input type="number" class="qe-weight" value="' + (r.weight == null ? 10 : r.weight) + '" min="0" max="1000" aria-label="확률 가중치">' +
+      '<button type="button" class="icon-btn" data-act="qt-row-del" aria-label="이 줄 지우기">✕</button>' +
+    '</div>';
+  }
+
+  function qtRewardEditorHtml() {
+    var list = R.questState().rewards || [];
+    return '<div class="qt-edit-wrap">' +
+      '<p class="tiny muted">보물상자에서 이 보상들이 <b>가중치(weight) 비율</b>로 뽑혀요. 예: 24와 16이면 60% : 40%. 가중치 0이면 안 나와요. 게임시간·교환권은 <b>내 쿠폰 보관함</b>에, 코인은 통장에 들어가요.</p>' +
+      '<div class="qt-edit-head"><span>아이콘</span><span>보상 이름</span><span>종류</span><span>양</span><span>가중치</span><span></span></div>' +
+      '<div class="qt-edit-rows" id="qtRewardRows">' + list.map(qtRewardRowHtml).join('') + '</div>' +
+      '<button type="button" class="btn small" data-act="qt-reward-addrow">＋ 보상 추가</button>' +
+      '<div class="sheet-actions"><button type="button" class="btn" data-act="close-sheet">취소</button>' +
+      '<button type="submit" class="btn primary">저장</button></div>' +
+    '</div>';
+  }
+
+  function qtShopRowHtml(s) {
+    s = s || {};
+    var kind = s.kind || 'time';
+    return '<div class="qt-edit-row shop">' +
+      '<input type="text" class="qe-emoji" value="' + R.esc(s.emoji || '🎁') + '" maxlength="4" aria-label="아이콘">' +
+      '<input type="text" class="qe-label" value="' + R.esc(s.label || '') + '" maxlength="40" placeholder="물건 이름" aria-label="물건 이름">' +
+      '<select class="qe-kind" aria-label="종류">' +
+        '<option value="time"' + (kind === 'time' ? ' selected' : '') + '>게임시간(분)</option>' +
+        '<option value="ticket"' + (kind === 'ticket' ? ' selected' : '') + '>교환권</option>' +
+      '</select>' +
+      '<input type="number" class="qe-amount" value="' + (s.amount || 10) + '" min="1" max="1440" aria-label="양">' +
+      '<input type="number" class="qe-cost" value="' + (s.cost == null ? 10 : s.cost) + '" min="1" max="9999" aria-label="코인 가격">' +
+      '<button type="button" class="icon-btn" data-act="qt-row-del" aria-label="이 줄 지우기">✕</button>' +
+    '</div>';
+  }
+
+  function qtShopEditorHtml() {
+    var list = R.questState().shop || [];
+    return '<div class="qt-edit-wrap">' +
+      '<p class="tiny muted">코인으로 바꾸는 물건이에요. <b>코인 가격</b>과 받을 내용(게임시간·교환권)을 정해 주세요.</p>' +
+      '<div class="qt-edit-head shop"><span>아이콘</span><span>물건 이름</span><span>종류</span><span>양</span><span>코인</span><span></span></div>' +
+      '<div class="qt-edit-rows" id="qtShopRows">' + list.map(qtShopRowHtml).join('') + '</div>' +
+      '<button type="button" class="btn small" data-act="qt-shop-addrow">＋ 물건 추가</button>' +
+      '<div class="sheet-actions"><button type="button" class="btn" data-act="close-sheet">취소</button>' +
+      '<button type="submit" class="btn primary">저장</button></div>' +
+    '</div>';
+  }
+
+  function qtSpendSheetHtml() {
+    var iso = R.todayStr();
+    var usable = R.questGameMinutes(iso);
+    var locked = R.questGameMinutesLocked(iso);
+    var quick = [5, 10, 15, 20, 30, 60].filter(function (m) { return m <= usable; });
+    return '<div class="qt-spend-sheet">' +
+      '<div class="qt-spend-sum">지금 쓸 수 있는 게임시간 <b>' + usable + '분</b>' +
+        (locked ? ' <span class="tiny muted">(오늘 모은 ' + locked + '분은 내일부터!)</span>' : '') + '</div>' +
+      '<div class="field"><label for="qtSpendMin">몇 분 쓸까요?</label>' +
+        '<div class="pf-chips">' + quick.map(function (m) { return '<button type="button" class="pf-chip" data-act="qt-spend-quick" data-m="' + m + '">' + m + '분</button>'; }).join('') + '</div>' +
+        '<input type="number" id="qtSpendMin" name="minutes" inputmode="numeric" min="1" max="' + Math.max(1, usable) + '" placeholder="직접 적기">' +
+      '</div>' +
+      '<div class="field"><label for="qtSpendNote">무엇에 쓸까요? (선택)</label><input type="text" id="qtSpendNote" name="note" maxlength="40" placeholder="예: 주말 게임 30분"></div>' +
+      '<div class="sheet-actions"><button type="button" class="btn" data-act="close-sheet">취소</button>' +
+      '<button type="submit" class="btn primary">🎮 쓰기</button></div>' +
+    '</div>';
+  }
+
+  function qtCertFormHtml() {
+    var iso = R.todayStr();
+    return '<div class="qt-cert-form">' +
+      '<p class="tiny muted">책·문제집 한 권을 끝까지 해냈어요! 상장을 발급하면 상장함에 모이고, <b>특별 보물상자 +' + R.QUEST_CERT_BIG_CHEST + ' · 코인 +' + R.QUEST_CERT_COIN + '</b>을 받아요.</p>' +
+      '<div class="field"><label for="qtCertKind">종류</label><select id="qtCertKind" name="kind">' +
+        '<option value="문제집">문제집</option><option value="책">책</option><option value="큰 목표">큰 목표</option></select></div>' +
+      '<div class="field"><label for="qtCertTitle">책·문제집 이름</label><input type="text" id="qtCertTitle" name="title" maxlength="60" placeholder="예: 기적의 계산법 5권"></div>' +
+      '<div class="field"><label for="qtCertRecipient">받는 사람 (선택)</label><input type="text" id="qtCertRecipient" name="recipient" maxlength="20" placeholder="상장에 넣을 이름"></div>' +
+      '<div class="field"><label for="qtCertDate">날짜</label><input type="date" id="qtCertDate" name="date" value="' + iso + '"></div>' +
+      '<div class="field"><label for="qtCertMsg">메시지</label><textarea id="qtCertMsg" name="message" maxlength="200">' + R.esc(R.QUEST_DEFAULT_CERT_MSG) + '</textarea></div>' +
+      '<div class="sheet-actions"><button type="button" class="btn" data-act="close-sheet">취소</button>' +
+      '<button type="submit" class="btn primary">🏆 상장 발급하기</button></div>' +
+    '</div>';
+  }
+
+  function qtCertPrintHtml(c) {
+    return '<div class="cert"><div class="cert-in">' +
+      '<div class="cert-t">상 장</div>' +
+      '<div class="cert-ico" aria-hidden="true">🏆</div>' +
+      '<div class="cert-kind">' + R.esc(c.kind || '문제집') + ' 완주 기념</div>' +
+      '<div class="cert-book">' + R.esc(c.title) + '</div>' +
+      '<table class="cert-meta">' +
+        (c.recipient ? '<tr><th>이 름</th><td>' + R.esc(c.recipient) + '</td></tr>' : '') +
+        '<tr><th>날 짜</th><td>' + R.fmtDate(c.date) + '</td></tr>' +
+      '</table>' +
+      '<p class="cert-body">' + R.esc(c.message || '') + '</p>' +
+      '<div class="cert-sign">독서·학습 포트폴리오</div>' +
+    '</div></div>';
+  }
+
+  function qtCertPrint(id) {
+    var c = (R.questState().certificates || []).filter(function (x) { return x.id === id; })[0];
+    if (!c) return;
+    var host = document.createElement('div');
+    host.className = 'cert-host';
+    host.innerHTML = qtCertPrintHtml(c);
+    document.body.appendChild(host);
+    document.body.classList.add('printing-cert');
+    var done = function () {
+      document.body.classList.remove('printing-cert');
+      if (host.parentNode) host.parentNode.removeChild(host);
+      window.removeEventListener('afterprint', done);
+    };
+    window.addEventListener('afterprint', done);
+    setTimeout(function () {
+      try { window.print(); } catch (e) {}
+      setTimeout(done, 1500);
+    }, 100);
+    toast('🏆 상장을 인쇄 창으로 띄웠어요');
+  }
+
+  function qtFitText(ctx, text, maxW) {
+    var s = String(text || '');
+    if (ctx.measureText(s).width <= maxW) return s;
+    while (s.length > 1 && ctx.measureText(s + '…').width > maxW) s = s.slice(0, -1);
+    return s + '…';
+  }
+
+  function qtWrapText(ctx, text, maxW) {
+    var out = [];
+    String(text || '').split(/\n/).forEach(function (para) {
+      var line = '';
+      for (var i = 0; i < para.length; i++) {
+        var test = line + para[i];
+        if (ctx.measureText(test).width > maxW && line) { out.push(line); line = para[i]; }
+        else line = test;
+      }
+      out.push(line);
+    });
+    return out.filter(function (s) { return s !== ''; });
+  }
+
+  function qtCertCanvas(c) {
+    var W = 1200, H = 850;
+    var cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    var x = cv.getContext('2d');
+    if (!x) return null;
+    var FONT = '"Apple SD Gothic Neo", "Noto Sans KR", sans-serif';
+    x.fillStyle = '#FFFDF6'; x.fillRect(0, 0, W, H);
+    x.strokeStyle = '#C9A64A'; x.lineWidth = 16; x.strokeRect(34, 34, W - 68, H - 68);
+    x.strokeStyle = '#8A6A2F'; x.lineWidth = 3; x.strokeRect(62, 62, W - 124, H - 124);
+    x.textAlign = 'center';
+    x.fillStyle = '#8A6A2F';
+    x.font = '56px ' + FONT;
+    x.fillText('🏆', W / 2, 178);
+    x.fillStyle = '#3B2F1E';
+    x.font = 'bold 78px ' + FONT;
+    x.fillText('상  장', W / 2, 272);
+    x.fillStyle = '#7A6233';
+    x.font = 'bold 26px ' + FONT;
+    x.fillText((c.kind || '문제집') + ' 완주 기념', W / 2, 322);
+    x.fillStyle = '#2E2417';
+    x.font = 'bold 52px ' + FONT;
+    x.fillText(qtFitText(x, c.title, 1000), W / 2, 424);
+    x.font = '30px ' + FONT;
+    x.fillStyle = '#4A3B24';
+    var y = 508;
+    if (c.recipient) { x.fillText('받는 사람 · ' + c.recipient, W / 2, y); y += 50; }
+    x.fillText(R.fmtDate(c.date), W / 2, y);
+    x.fillStyle = '#3B2F1E';
+    x.font = '36px ' + FONT;
+    var lines = qtWrapText(x, c.message || '', 960).slice(0, 3);
+    var my = 640;
+    lines.forEach(function (ln) { x.fillText(ln, W / 2, my); my += 52; });
+    x.font = '24px ' + FONT;
+    x.fillStyle = '#7A6A52';
+    x.fillText('독서·학습 포트폴리오', W / 2, H - 86);
+    return cv;
+  }
+
+  function qtCertImage(id) {
+    var c = (R.questState().certificates || []).filter(function (x) { return x.id === id; })[0];
+    if (!c) return;
+    try {
+      var cv = qtCertCanvas(c);
+      if (!cv) { toast('이 브라우저에서는 이미지 저장이 안 돼요. 인쇄를 이용해 주세요'); return; }
+      var url = cv.toDataURL('image/png');
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = '상장_' + String(c.title || '').replace(/[\\/:*?"<>|]/g, '').slice(0, 30) + '.png';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { if (a.parentNode) a.parentNode.removeChild(a); }, 500);
+      toast('🖼️ 상장 이미지를 저장했어요');
+    } catch (e) {
+      toast('이미지를 저장하지 못했어요. 인쇄를 이용해 주세요');
+    }
   }
 
   function catLegendHtml() {
@@ -7076,6 +8145,147 @@
 
     if (act === 'close-sheet') { closeSheet(); return; }
 
+    /* ── 🎮 퀘스트 · 타이머 · 보물상자 · 캠스터디 ── */
+    if (act === 'qt-start') { qtStart(btn.getAttribute('data-cat'), btn.getAttribute('data-quest') || ''); return; }
+    if (act === 'qt-pause') {
+      var qtt = qt.timer;
+      if (!qtt) return;
+      if (qtt.running) { qtPauseTimer(false); toast('⏸ 잠시 멈췄어요. 준비되면 이어서 하세요'); }
+      else if (qtt.pausedByCam) { toast('자리에 돌아오면 저절로 이어져요'); }
+      else { qtt.startedAt = Date.now(); qtt.running = true; qtStartTick(); qtUpdateTimerDom(); toast('▶ 이어서 시작!'); }
+      return;
+    }
+    if (act === 'qt-finish') { qtOpenFinishSheet('timer'); return; }
+    if (act === 'qt-discard') {
+      if (!qt.timer) return;
+      if (!confirm('타이머를 그만둘까요? 지금까지의 시간은 기록되지 않아요.')) return;
+      qtStopTimer(); render(); toast('타이머를 그만뒀어요');
+      return;
+    }
+    if (act === 'qt-finish-commit') { qtFinishCommit(btn); return; }
+    if (act === 'qt-photo-pick') { var qpi = $('#qtPhotoInput'); if (qpi) qpi.click(); return; }
+    if (act === 'qt-photo-del') {
+      var qpIdx = Number(btn.getAttribute('data-i'));
+      if (qt.finish && qt.finish.photos) {
+        qt.finish.photos.splice(qpIdx, 1);
+        var qpStrip = $('#qtPhotos');
+        if (qpStrip) qpStrip.innerHTML = qtPhotosHtml();
+      }
+      return;
+    }
+    if (act === 'qt-add-min') { ui.questAddMin = Number(btn.getAttribute('data-val')) || 20; render(); return; }
+    if (act === 'qt-add-study') {
+      var selC = $('#qtAddCat');
+      var catAdd = selC ? selC.value : (ui.questAddCat || '');
+      var ares = R.questAdd(R.todayStr(), { cat: catAdd, targetMin: ui.questAddMin || 20 });
+      if (!ares.ok) { toast(ares.message || '퀘스트를 추가하지 못했어요'); return; }
+      saveOrWarn(); render();
+      toast('📋 오늘의 퀘스트에 담았어요: ' + R.catLabelOf(ares.quest.cat) + ' ' + ares.quest.targetMin + '분');
+      return;
+    }
+    if (act === 'qt-routine-apply') {
+      var rres = R.questApplyRoutine(R.todayStr());
+      if (rres.added) { saveOrWarn(); render(); toast('✨ 기본 루틴 ' + rres.added + '개를 담았어요!' + (rres.skipped ? ' (이미 있던 ' + rres.skipped + '개는 그대로)' : '')); }
+      else { toast('기본 루틴 4개가 이미 오늘 퀘스트에 있어요'); }
+      return;
+    }
+    if (act === 'qt-habit-add') {
+      var hres = R.questAdd(R.todayStr(), { habit: true, label: btn.getAttribute('data-label') || '' });
+      if (!hres.ok) { toast(hres.message || '습관 퀘스트를 담지 못했어요'); return; }
+      saveOrWarn(); render(); toast('☀️ 습관 퀘스트를 담았어요');
+      return;
+    }
+    if (act === 'qt-habit-add-custom') {
+      var hIn = $('#qtHabitInput');
+      var hVal = String(hIn ? hIn.value : (ui.questHabit || '')).trim();
+      var hres2 = R.questAdd(R.todayStr(), { habit: true, label: hVal });
+      if (!hres2.ok) { toast(hres2.message || '습관 퀘스트를 담지 못했어요'); return; }
+      ui.questHabit = '';
+      saveOrWarn(); render(); toast('☀️ 습관 퀘스트를 담았어요');
+      return;
+    }
+    if (act === 'qt-habit-done') { qtOpenFinishSheet('habit', btn.getAttribute('data-id') || ''); return; }
+    if (act === 'qt-quest-del') {
+      var qdid = btn.getAttribute('data-id') || '';
+      if (!confirm('이 퀘스트를 오늘 목록에서 뺄까요?')) return;
+      R.questRemove(R.todayStr(), qdid);
+      saveOrWarn(); render(); toast('퀘스트를 뺐어요');
+      return;
+    }
+    if (act === 'qt-time-mode') {
+      var tm = btn.getAttribute('data-val') === 'now' ? 'now' : 'carry';
+      R.questSetTimeMode(tm); saveOrWarn(); render();
+      toast(tm === 'now' ? '⚡ 바로 쓰기 모드! 모은 게임시간을 바로 쓸 수 있어요' : '📅 오늘 모은 시간은 내일부터 쓸 수 있어요');
+      return;
+    }
+    if (act === 'qt-spend-open') {
+      var qIsoS = R.todayStr();
+      if (R.questGameMinutes(qIsoS) <= 0) {
+        toast(R.questGameMinutesLocked(qIsoS) > 0 ? '⏳ 오늘 모은 게임시간은 내일부터 쓸 수 있어요' : '아직 쓸 수 있는 게임시간이 없어요');
+        return;
+      }
+      openSheet('🎮 게임시간 쓰기', qtSpendSheetHtml(), 'quest-spend');
+      return;
+    }
+    if (act === 'qt-spend-quick') {
+      var smIn = $('#qtSpendMin');
+      if (smIn) smIn.value = btn.getAttribute('data-m') || '';
+      return;
+    }
+    if (act === 'qt-chest-open') { qtChestReveal(); return; }
+    if (act === 'qt-reward-done') { qtRewardClose(true); return; }
+    if (act === 'qt-chests-open') { if (!qtRewardModalOpen()) toast('열어 둔 보물상자가 없어요'); return; }
+    if (act === 'qt-coupon-use') {
+      var cid = btn.getAttribute('data-id') || '';
+      var cq = (R.questState().coupons || []).filter(function (x) { return x.id === cid; })[0];
+      if (!cq) return;
+      if (cq.kind === 'time' && !R.questTimeUsable(cq, R.todayStr())) { toast('⏳ 오늘 모은 게임시간은 내일부터 쓸 수 있어요'); return; }
+      if (!confirm('「' + cq.label + '」 쿠폰을 사용할까요?\n사용 완료로 바뀌고 기록에 남아요.')) return;
+      var ures = R.questUseCoupon(cid, R.todayStr());
+      if (!ures.ok) { toast(ures.message || '쿠폰을 사용하지 못했어요'); return; }
+      saveOrWarn(); render(); toast(ures.message || '쿠폰을 사용했어요');
+      return;
+    }
+    if (act === 'qt-shop-buy') {
+      var sid = btn.getAttribute('data-id') || '';
+      var shopIt = (R.questState().shop || []).filter(function (x) { return x.id === sid; })[0];
+      if (!shopIt) return;
+      if (!confirm('🪙 ' + shopIt.cost + '코인으로 「' + shopIt.label + '」을(를) 바꿀까요?')) return;
+      var bres = R.questBuyShop(sid);
+      if (!bres.ok) { toast(bres.message || '교환하지 못했어요'); return; }
+      saveOrWarn(); render(); toast('🛒 「' + shopIt.label + '」을(를) 쿠폰 보관함에 넣었어요!');
+      return;
+    }
+    if (act === 'qt-settings-open') { openSheet('🎁 보물상자 보상 설정', qtRewardEditorHtml(), 'quest-rewards'); return; }
+    if (act === 'qt-shop-edit') { openSheet('🛒 보상 상점 편집', qtShopEditorHtml(), 'quest-shop'); return; }
+    if (act === 'qt-reward-addrow') {
+      var rr = $('#qtRewardRows'); if (rr) rr.insertAdjacentHTML('beforeend', qtRewardRowHtml({ emoji: '🎟️', label: '', kind: 'ticket', amount: 1, weight: 5 }));
+      return;
+    }
+    if (act === 'qt-shop-addrow') {
+      var sr = $('#qtShopRows'); if (sr) sr.insertAdjacentHTML('beforeend', qtShopRowHtml({ emoji: '🎁', label: '', kind: 'time', amount: 10, cost: 10 }));
+      return;
+    }
+    if (act === 'qt-row-del') {
+      var qrow = btn.closest('.qt-edit-row');
+      if (qrow && qrow.parentNode) qrow.parentNode.removeChild(qrow);
+      return;
+    }
+    if (act === 'qt-cert-open') { openSheet('🏆 책걸이 상장 발급', qtCertFormHtml(), 'quest-cert'); return; }
+    if (act === 'qt-cert-print') { qtCertPrint(btn.getAttribute('data-id') || ''); return; }
+    if (act === 'qt-cert-image') { qtCertImage(btn.getAttribute('data-id') || ''); return; }
+    if (act === 'qt-cert-del') {
+      var cDid = btn.getAttribute('data-id') || '';
+      if (!confirm('이 상장을 상장함에서 지울까요? (받은 보상은 그대로예요)')) return;
+      R.questRemoveCertificate(cDid); saveOrWarn(); render(); toast('상장을 상장함에서 지웠어요');
+      return;
+    }
+    if (act === 'qt-cam-toggle') {
+      if (qtCam.on) { qtCamStop(); render(); toast('👀 캠스터디를 껐어요'); }
+      else { qtCamStart(); }
+      return;
+    }
+
     /* ── 프로필 ── */
     if (act === 'open-profiles') { openProfileSheet(); return; }
     if (act === 'profile-switch') { doSwitchProfile(btn.getAttribute('data-id')); return; }
@@ -8508,10 +9718,68 @@
       saveOrWarn(); closeSheet(); render(); toast(kind === 'study-new' ? '학습 기록을 저장했어요' : '수정했어요');
       return;
     }
+
+    /* ── 🎮 퀘스트 시트 ── */
+    if (kind === 'quest-finish-sheet') { return; }
+    if (kind === 'quest-spend') {
+      var fqs = new FormData(form);
+      var spRes = R.questSpendGameTime(fqs.get('minutes'), String(fqs.get('note') || ''), R.todayStr());
+      if (!spRes.ok) { toast(spRes.message || '게임시간을 쓰지 못했어요'); return; }
+      saveOrWarn(); closeSheet(); render();
+      toast('🎮 게임 ' + spRes.minutes + '분 사용 완료! 남은 게임시간 ' + spRes.left + '분');
+      return;
+    }
+    if (kind === 'quest-cert') {
+      var fqc = new FormData(form);
+      var certRes = R.questAddCertificate({
+        kind: fqc.get('kind'), title: fqc.get('title'), recipient: fqc.get('recipient'),
+        date: fqc.get('date'), message: fqc.get('message')
+      });
+      if (!certRes.ok) { toast(certRes.message || '상장을 발급하지 못했어요'); return; }
+      saveOrWarn(); closeSheet(); render();
+      toast('🏆 책걸이 상장 발급! 특별 보물상자 +' + R.QUEST_CERT_BIG_CHEST + ' · 코인 +' + R.QUEST_CERT_COIN);
+      qtRewardModalOpen();
+      return;
+    }
+    if (kind === 'quest-rewards') {
+      var rRows = $$('#qtRewardRows .qt-edit-row');
+      var rList = rRows.map(function (row) {
+        return {
+          emoji: $('.qe-emoji', row) ? $('.qe-emoji', row).value : '',
+          label: $('.qe-label', row) ? $('.qe-label', row).value : '',
+          kind: $('.qe-kind', row) ? $('.qe-kind', row).value : 'time',
+          amount: $('.qe-amount', row) ? $('.qe-amount', row).value : 1,
+          weight: $('.qe-weight', row) ? $('.qe-weight', row).value : 0
+        };
+      }).filter(function (r) { return String(r.label || '').trim(); });
+      R.questSetRewards(rList);
+      saveOrWarn(); closeSheet(); render();
+      toast('🎁 보물상자 보상 목록을 저장했어요 (' + rList.length + '개)');
+      return;
+    }
+    if (kind === 'quest-shop') {
+      var sRows = $$('#qtShopRows .qt-edit-row');
+      var sList = sRows.map(function (row) {
+        return {
+          emoji: $('.qe-emoji', row) ? $('.qe-emoji', row).value : '',
+          label: $('.qe-label', row) ? $('.qe-label', row).value : '',
+          kind: $('.qe-kind', row) ? $('.qe-kind', row).value : 'time',
+          amount: $('.qe-amount', row) ? $('.qe-amount', row).value : 1,
+          cost: $('.qe-cost', row) ? $('.qe-cost', row).value : 10
+        };
+      }).filter(function (r) { return String(r.label || '').trim(); });
+      R.questSetShop(sList);
+      saveOrWarn(); closeSheet(); render();
+      toast('🛒 보상 상점을 저장했어요 (' + sList.length + '개)');
+      return;
+    }
   }
 
   function onChange(e) {
     var t = e.target;
+    if (t && t.id === 'qtAddCat') { ui.questAddCat = t.value; return; }
+    if (t && t.id === 'qtPhotoInput') { qtAddPhotos(t); return; }
+    if (t && t.classList && t.classList.contains('qt-check')) { return; }
     if (t && t.getAttribute && t.getAttribute('data-act') === 'pf-series') {
       var pfg = t.getAttribute('data-group');
       var pfk = t.getAttribute('data-key');
@@ -8695,6 +9963,7 @@
 
   function onInput(e) {
     var tg = e.target;
+    if (tg && tg.id === 'qtHabitInput') { ui.questHabit = tg.value; return; }
     if (tg.classList && tg.classList.contains('note-find-in')) {
       noteFindRender(tg);
       return;
@@ -8824,6 +10093,8 @@
     $('#sheetBackdrop').addEventListener('click', function (e) {
       if (e.target === $('#sheetBackdrop')) closeSheet();
     });
+    var qtRewardX = $('#qtRewardX');
+    if (qtRewardX) qtRewardX.addEventListener('click', function () { qtRewardClose(true); });
     document.addEventListener('keydown', function (e) {
       if (e.target && e.target.id === 'bwQ' && e.key === 'Enter') {
         e.preventDefault();
@@ -9051,6 +10322,18 @@
       state: function () { return sharedState; },
       url: sharedUrl, refresh: refreshSharedCatalog, card: sharedCardHtml,
       statusText: sharedStatusText, contribute: contributeBook, field: shareFieldHtml
+    },
+    quest: {
+      view: viewQuest, wallet: qtWalletHtml, timerCard: qtTimerCardHtml, questsCard: qtQuestsCardHtml,
+      couponsCard: qtCouponsCardHtml, certsCard: qtCertsCardHtml, shopCard: qtShopCardHtml, historyCard: qtHistoryCardHtml,
+      finishSheet: qtFinishSheetHtml, rewardEditor: qtRewardEditorHtml, shopEditor: qtShopEditorHtml,
+      spendSheet: qtSpendSheetHtml, certForm: qtCertFormHtml, certPrintHtml: qtCertPrintHtml,
+      start: qtStart, pause: qtPauseTimer, elapsed: qtElapsedMs, clock: qtFmtClock, timer: function () { return qt.timer; },
+      openFinish: qtOpenFinishSheet, finishCommit: qtFinishCommit, stop: qtStopTimer,
+      finish: function () { return qt.finish; },
+      rewardOpen: qtRewardModalOpen, rewardClose: qtRewardClose, rewardState: function () { return qt.reward; },
+      chestReveal: qtChestReveal, showReveal: qtShowReveal,
+      cam: function () { return qtCam; }, camStart: qtCamStart, camStop: qtCamStop, camSample: qtCamSample, camDom: qtCamDom
     }
   };
 })();

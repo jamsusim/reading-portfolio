@@ -142,6 +142,25 @@
   </div>
 </div>
 
+<!-- 🎁 보물상자 뽑기 모달 -->
+<div class="qt-modal-backdrop" id="qtReward" hidden>
+  <div class="qt-modal" role="dialog" aria-modal="true" aria-labelledby="qtRewardTitle">
+    <button type="button" class="icon-btn qt-modal-x" id="qtRewardX" aria-label="닫기">✕</button>
+    <p class="qt-modal-kicker" id="qtRewardKicker">🎁 보물상자</p>
+    <div class="qt-chest" id="qtChest"><span class="qt-chest-emoji">🎁</span></div>
+    <h2 id="qtRewardTitle">보물상자가 도착했어요!</h2>
+    <div class="qt-reward-reveal" id="qtRewardReveal" hidden>
+      <div class="qt-reward-emoji" id="qtRewardEmoji">🎮</div>
+      <div class="qt-reward-label" id="qtRewardLabel">게임 +10분</div>
+      <p class="qt-reward-sub" id="qtRewardSub"></p>
+    </div>
+    <div class="qt-modal-actions">
+      <button type="button" class="btn primary block" id="qtRewardOpen" data-act="qt-chest-open" hidden>🎁 열어 보기</button>
+      <button type="button" class="btn primary block" id="qtRewardDone" data-act="qt-reward-done" hidden>좋아! 받기 🎉</button>
+    </div>
+  </div>
+</div>
+
 <script src="assets/catalog-kr-best.js"></script>
 <script src="assets/catalog-en-audio.js"></script>
 <script src="assets/lib.js"></script>

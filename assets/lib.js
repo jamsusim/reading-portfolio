@@ -296,6 +296,7 @@
       study: [],
       studyCats: defaultStudyCats(),   // 학습노트·계획·분석에 쓰는 항목 (이름·색·켜기/끄기·커스텀)
       plans: [],                       // 학습계획 (기간·항목별 시간표·세부계획·스스로 평가)
+      quest: defaultQuestState(),      // 🎮 오늘의 퀘스트·타이머 보상·쿠폰 보관함·스트릭·책걸이 상장
       shelf: [],
       catalog: [],
       wish: [],          // 읽고 싶어서 찜해 둔 책 (프로필마다 · 이 기기에만)
@@ -335,6 +336,7 @@
     s.study = Array.isArray(raw.study) ? raw.study.filter(Boolean).map(function (x) { return normStudy(x, s.studyCats); }) : [];
     s.plans = Array.isArray(raw.plans || raw.studyPlans)
       ? (raw.plans || raw.studyPlans).filter(Boolean).map(function (x) { return normPlan(x, s.studyCats); }) : [];
+    s.quest = normQuestState(raw.quest);
     s.shelf = Array.isArray(raw.shelf) ? raw.shelf.filter(Boolean).map(normShelf) : [];
     s.catalog = Array.isArray(raw.catalog) ? raw.catalog.filter(Boolean).map(normCatalog) : [];
     s.wish = Array.isArray(raw.wish) ? raw.wish.filter(Boolean).map(normWish) : [];
@@ -684,6 +686,616 @@
     state.studyCats = defaultStudyCats();
     syncStudyColors();
     return { ok: true };
+  }
+
+  /* ── 🎮 퀘스트 · 보물상자 · 쿠폰 보관함 · 스트릭 · 책걸이 상장 ────────────
+     아이가 스스로 오늘의 퀘스트(공부·습관)를 골라 집중 타이머로 공부하고,
+     완료하면 보물상자를 열어 쿠폰·코인·게임시간을 받아 '내 쿠폰 보관함'에 모은다.
+     게임시간 통장 잔액 = 아직 안 쓴 게임시간 쿠폰의 합(분).
+     연속 달성 마일스톤(3·7·14·30일)과 책걸이 상장은 특별 보물상자·큰 코인을 준다.
+     모든 데이터는 프로필 state.quest 에 담겨 localStorage·JSON 백업·구글 시트로 함께 오간다. */
+
+  var QUEST_PERFECT_COIN = 3;        // 💎 퍼펙트 클리어 보너스 코인
+  var QUEST_PERFECT_MIN = 5;         // 💎 퍼펙트 클리어 보너스 게임시간(분) — 게임시간 쿠폰으로 지급
+  var QUEST_BIG_CHEST_MULT = 3;      // 👑 특별 보물상자 보상 배수(게임시간·코인)
+  var QUEST_BIG_TICKET_MULT = 2;     // 👑 특별 보물상자 교환권 장수 배수
+  var QUEST_CERT_COIN = 20;          // 🏆 책걸이 상장 발급 시 주는 코인
+  var QUEST_CERT_BIG_CHEST = 1;      // 🏆 책걸이 상장 발급 시 주는 특별 보물상자
+  var QUEST_MAX_DAY = 8;             // 하루에 담을 수 있는 퀘스트 수
+  var QUEST_STREAK_MILESTONES = [
+    { days: 3, coins: 5, bigChests: 1, badge: '🥉', title: '3일 연속' },
+    { days: 7, coins: 10, bigChests: 1, badge: '🥈', title: '7일 연속' },
+    { days: 14, coins: 20, bigChests: 2, badge: '🥇', title: '14일 연속' },
+    { days: 30, coins: 50, bigChests: 3, badge: '👑', title: '30일 연속' }
+  ];
+  var QUEST_HABIT_PRESETS = [
+    '☀️ 스스로 일어나서 준비하기',
+    '⏰ 정해진 시간에 자리에 앉기',
+    '🛏️ 이불 정리하기',
+    '🍽️ 밥 먹고 그릇 정리하기',
+    '📚 책가방 미리 싸기'
+  ];
+  var QUEST_TARGET_PRESETS = [10, 15, 20, 30, 45, 60];
+  var QUEST_DEFAULT_CERT_MSG = '끝까지 포기하지 않고 해냈어요! 정말 대단해요 👏';
+  // ✨ 한 번에 불러오는 고정 퀘스트(기본 루틴 4종) — ▶ 시작 → ■ 완료 → 🎁 상자, 3번만 누르면 끝
+  var QUEST_ROUTINE_PRESET = [
+    { cat: '흘듣', targetMin: 25, label: '🎧 흘려듣기 (25분)' },
+    { cat: '집듣', targetMin: 20, label: '🎧 집중듣기 (20분)' },
+    { cat: '영어책', targetMin: 20, label: '📖 영어·한글책 읽기 (20분)' },
+    { cat: '수학', targetMin: 20, label: '🧮 수학 연산·문제집 (20분)' }
+  ];
+  var QUEST_TIME_MODES = [['carry', '오늘 모음 → 내일 쓰기'], ['now', '바로 쓰기']];
+
+  function defaultQuestRewards() {
+    return [
+      { id: 'qr_g10', emoji: '🎮', label: '게임 +10분', kind: 'time', amount: 10, weight: 24 },
+      { id: 'qr_g15', emoji: '🎮', label: '게임 +15분', kind: 'time', amount: 15, weight: 16 },
+      { id: 'qr_g20', emoji: '🎮', label: '게임 +20분', kind: 'time', amount: 20, weight: 10 },
+      { id: 'qr_big', emoji: '👑', label: '주말 빅타임권 +30분', kind: 'time', amount: 30, weight: 4 },
+      { id: 'qr_c5', emoji: '🪙', label: '코인 +5', kind: 'coin', amount: 5, weight: 20 },
+      { id: 'qr_c10', emoji: '🪙', label: '코인 +10', kind: 'coin', amount: 10, weight: 10 },
+      { id: 'qr_dbl', emoji: '🔥', label: '다음 미션 2배권', kind: 'ticket', amount: 1, weight: 6 },
+      { id: 'qr_snack', emoji: '🍗', label: '간식·야식 선택권', kind: 'ticket', amount: 1, weight: 5 },
+      { id: 'qr_shield', emoji: '🛡️', label: '잔소리 1회 방어권', kind: 'ticket', amount: 1, weight: 5 }
+    ];
+  }
+
+  function defaultQuestShop() {
+    return [
+      { id: 'qs_g10', emoji: '🎮', label: '게임 10분', cost: 10, kind: 'time', amount: 10 },
+      { id: 'qs_g30', emoji: '🎮', label: '게임 30분', cost: 25, kind: 'time', amount: 30 },
+      { id: 'qs_dbl', emoji: '🔥', label: '다음 미션 2배권', cost: 15, kind: 'ticket', amount: 1 },
+      { id: 'qs_snack', emoji: '🍗', label: '간식·야식 선택권', cost: 20, kind: 'ticket', amount: 1 }
+    ];
+  }
+
+  function defaultQuestState() {
+    return {
+      version: 1,
+      rewards: defaultQuestRewards(),
+      shop: defaultQuestShop(),
+      days: {},                              // 날짜별 오늘의 퀘스트 { 'YYYY-MM-DD': { quests: [...] } }
+      coupons: [],                           // 🎒 내 쿠폰 보관함 (뽑은 쿠폰 · 사용 기록 포함)
+      certificates: [],                      // 🏆 책걸이 상장함
+      bank: { coins: 0, history: [] },       // 코인 · 사용/획득 기록
+      timeMode: 'carry',                     // 게임시간 사용 모드: carry(오늘 모은 건 내일부터) · now(바로 쓰기)
+      chests: 0,                             // 열지 않은 보물상자
+      bigChests: 0,                          // 열지 않은 특별 보물상자
+      nextDouble: false,                     // 🔥 다음 미션 2배권 사용 대기
+      totalChests: 0,
+      streak: { count: 0, lastDate: '', best: 0, reached: {} }
+    };
+  }
+
+  function normQuestReward(r, i) {
+    r = r || {};
+    var kind = (r.kind === 'coin' || r.kind === 'ticket') ? r.kind : 'time';
+    var label = String(r.label == null ? '' : r.label).replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!label) label = (kind === 'time' ? '게임 시간' : kind === 'coin' ? '코인' : '쿠폰');
+    var amt = Math.round(num(r.amount) || 1);
+    amt = kind === 'ticket' ? clamp(amt, 1, 20) : clamp(amt, 1, 1440);
+    var emo = String(r.emoji == null ? (kind === 'coin' ? '🪙' : kind === 'ticket' ? '🎟️' : '🎮') : r.emoji).trim().slice(0, 8);
+    return {
+      id: String(r.id || ('qr_' + i + '_' + Math.random().toString(36).slice(2, 6))).slice(0, 24),
+      emoji: emo || '🎁', label: label, kind: kind, amount: amt,
+      weight: clamp(Math.round(num(r.weight) || 0), 0, 1000)
+    };
+  }
+
+  function normQuestShopItem(s, i) {
+    s = s || {};
+    var kind = s.kind === 'ticket' ? 'ticket' : 'time';
+    var label = String(s.label == null ? '' : s.label).replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!label) label = (kind === 'time' ? '게임 시간' : '쿠폰');
+    var amt = Math.round(num(s.amount) || 1);
+    amt = kind === 'ticket' ? clamp(amt, 1, 20) : clamp(amt, 1, 1440);
+    var emo = String(s.emoji == null ? (kind === 'ticket' ? '🎟️' : '🎮') : s.emoji).trim().slice(0, 8);
+    return {
+      id: String(s.id || ('qs_' + i + '_' + Math.random().toString(36).slice(2, 6))).slice(0, 24),
+      emoji: emo || '🎁', label: label, kind: kind, amount: amt,
+      cost: clamp(Math.round(num(s.cost) || 1), 1, 9999)
+    };
+  }
+
+  function normCoupon(c, i) {
+    c = c || {};
+    var kind = (c.kind === 'ticket' || c.kind === 'coin') ? c.kind : 'time';
+    var emo = String(c.emoji == null ? (kind === 'ticket' ? '🎟️' : kind === 'coin' ? '🪙' : '🎮') : c.emoji).trim().slice(0, 8);
+    return {
+      id: String(c.id || ('cp_' + i + '_' + Math.random().toString(36).slice(2, 6))).slice(0, 32),
+      emoji: emo || '🎟️',
+      label: String(c.label || '쿠폰').replace(/\s+/g, ' ').trim().slice(0, 40),
+      kind: kind,
+      amount: clamp(Math.round(num(c.amount) || 1), 0, 1440),
+      gotAt: String(c.gotAt || ''),
+      gotDay: isValidIso(c.gotDay) ? c.gotDay : (isValidIso(String(c.gotAt || '').slice(0, 10)) ? String(c.gotAt).slice(0, 10) : ''),
+      source: String(c.source || '').slice(0, 30),
+      used: !!c.used,
+      usedAt: String(c.usedAt || ''),
+      note: String(c.note || '').slice(0, 80)
+    };
+  }
+
+  function normQuestItem(q, i) {
+    q = q || {};
+    var habit = !!q.habit;
+    return {
+      id: String(q.id || ('qt_' + i + '_' + Math.random().toString(36).slice(2, 6))).slice(0, 32),
+      cat: habit ? '' : String(q.cat || '').slice(0, 24),
+      habit: habit,
+      label: String(q.label || '').replace(/\s+/g, ' ').trim().slice(0, 40),
+      targetMin: habit ? 0 : clamp(Math.round(num(q.targetMin) || 0), 1, 240),
+      done: !!q.done,
+      perfect: !!q.perfect,
+      doneAt: String(q.doneAt || ''),
+      minutes: clamp(Math.round(num(q.minutes) || 0), 0, 1440),
+      created: String(q.created || '')
+    };
+  }
+
+  function normCertificate(c, i) {
+    c = c || {};
+    return {
+      id: String(c.id || ('ct_' + i + '_' + Math.random().toString(36).slice(2, 6))).slice(0, 32),
+      kind: String(c.kind || '문제집').slice(0, 12),
+      title: String(c.title || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+      recipient: String(c.recipient || '').replace(/\s+/g, ' ').trim().slice(0, 20),
+      date: isValidIso(c.date) ? c.date : todayStr(),
+      message: String(c.message || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+      awardedAt: String(c.awardedAt || '')
+    };
+  }
+
+  function normQHistory(h) {
+    h = h || {};
+    return {
+      at: String(h.at || ''),
+      kind: String(h.kind || 'note').slice(0, 20),
+      label: String(h.label || '').slice(0, 80),
+      amount: Math.round(num(h.amount) || 0),
+      note: String(h.note || '').slice(0, 80)
+    };
+  }
+
+  function normQuestState(raw) {
+    var q = defaultQuestState();
+    if (!raw || typeof raw !== 'object') return q;
+    if (Array.isArray(raw.rewards)) q.rewards = raw.rewards.filter(Boolean).map(normQuestReward);
+    if (Array.isArray(raw.shop)) q.shop = raw.shop.filter(Boolean).map(normQuestShopItem);
+    if (raw.days && typeof raw.days === 'object') {
+      Object.keys(raw.days).forEach(function (iso) {
+        if (!isValidIso(iso)) return;
+        var d = raw.days[iso] || {};
+        q.days[iso] = { quests: Array.isArray(d.quests) ? d.quests.filter(Boolean).map(normQuestItem) : [] };
+      });
+    }
+    if (Array.isArray(raw.coupons)) q.coupons = raw.coupons.filter(Boolean).map(normCoupon);
+    if (Array.isArray(raw.certificates)) q.certificates = raw.certificates.filter(Boolean).map(normCertificate);
+    if (raw.bank && typeof raw.bank === 'object') {
+      q.bank.coins = clamp(Math.round(num(raw.bank.coins) || 0), 0, 999999);
+      q.bank.history = Array.isArray(raw.bank.history)
+        ? raw.bank.history.filter(Boolean).slice(-200).map(normQHistory) : [];
+    }
+    q.timeMode = raw.timeMode === 'now' ? 'now' : 'carry';
+    q.chests = clamp(Math.round(num(raw.chests) || 0), 0, 99);
+    q.bigChests = clamp(Math.round(num(raw.bigChests) || 0), 0, 99);
+    q.nextDouble = !!raw.nextDouble;
+    q.totalChests = clamp(Math.round(num(raw.totalChests) || 0), 0, 99999);
+    var st = raw.streak || {};
+    q.streak.count = clamp(Math.round(num(st.count) || 0), 0, 9999);
+    q.streak.lastDate = isValidIso(st.lastDate) ? st.lastDate : '';
+    q.streak.best = clamp(Math.round(num(st.best) || 0), 0, 9999);
+    if (st.reached && typeof st.reached === 'object') {
+      Object.keys(st.reached).forEach(function (k) {
+        if (isValidIso(st.reached[k])) q.streak.reached[String(k)] = st.reached[k];
+      });
+    }
+    return q;
+  }
+
+  function questState() {
+    if (!state.quest || typeof state.quest !== 'object') state.quest = defaultQuestState();
+    var q = state.quest;
+    if (!q.days || typeof q.days !== 'object') q.days = {};
+    if (!Array.isArray(q.coupons)) q.coupons = [];
+    if (!Array.isArray(q.certificates)) q.certificates = [];
+    if (!q.bank || typeof q.bank !== 'object') q.bank = { coins: 0, history: [] };
+    if (!Array.isArray(q.bank.history)) q.bank.history = [];
+    if (!q.streak || typeof q.streak !== 'object') q.streak = { count: 0, lastDate: '', best: 0, reached: {} };
+    if (!q.streak.reached) q.streak.reached = {};
+    return q;
+  }
+
+  function questDay(iso) {
+    var q = questState();
+    var d = isValidIso(iso) ? iso : todayStr();
+    return q.days[d] || { quests: [] };
+  }
+
+  function questEnsureDay(iso) {
+    var q = questState();
+    var d = isValidIso(iso) ? iso : todayStr();
+    if (!q.days[d] || !Array.isArray(q.days[d].quests)) q.days[d] = { quests: [] };
+    return q.days[d];
+  }
+
+  function questPushHistory(entry) {
+    var q = questState();
+    var e = normQHistory(Object.assign({ at: new Date().toISOString() }, entry));
+    q.bank.history.push(e);
+    if (q.bank.history.length > 200) q.bank.history = q.bank.history.slice(-200);
+    return e;
+  }
+
+  // 오늘의 퀘스트 추가 — 공부 퀘스트(학습 항목 + 목표 시간) 또는 습관 퀘스트(이름)
+  function questAdd(iso, opts) {
+    var o = opts || {};
+    var day = questEnsureDay(iso);
+    if (day.quests.length >= QUEST_MAX_DAY) {
+      return { ok: false, message: '퀘스트는 하루에 ' + QUEST_MAX_DAY + '개까지 담을 수 있어요.' };
+    }
+    if (o.habit) {
+      var hl = String(o.label || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      if (!hl) return { ok: false, message: '습관 퀘스트 이름을 적어 주세요.' };
+      if (day.quests.some(function (x) { return x.habit && x.label === hl; })) {
+        return { ok: false, message: '오늘은 이미 같은 습관 퀘스트가 있어요.' };
+      }
+      var hq = normQuestItem({ id: uid('qt'), habit: true, label: hl, targetMin: 0, created: new Date().toISOString() });
+      day.quests.push(hq);
+      return { ok: true, id: hq.id, quest: hq };
+    }
+    var cat = String(o.cat || '').slice(0, 24);
+    if (!isValidStudyCat(cat) || isNoTimeCat(cat)) {
+      return { ok: false, message: '공부할 항목을 먼저 골라 주세요.' };
+    }
+    var catId = catIdOf(cat);
+    var target = clamp(Math.round(num(o.targetMin) || 20), 1, 240);
+    if (day.quests.some(function (x) { return !x.habit && catIdOf(x.cat) === catId; })) {
+      return { ok: false, message: '이미 오늘 퀘스트에 있는 항목이에요.' };
+    }
+    var sl = String(o.label || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    var item = normQuestItem({ id: uid('qt'), cat: catId, habit: false, targetMin: target, label: sl, created: new Date().toISOString() });
+    day.quests.push(item);
+    return { ok: true, id: item.id, quest: item };
+  }
+
+  // ✨ 기본 루틴 4종 한 번에 담기 — 이미 있는 항목은 건너뛴다
+  function questApplyRoutine(iso) {
+    var added = 0, skipped = 0;
+    QUEST_ROUTINE_PRESET.forEach(function (p) {
+      var r = questAdd(iso, { cat: p.cat, targetMin: p.targetMin, label: p.label });
+      if (r.ok) added += 1; else { skipped += 1; }
+    });
+    return { ok: true, added: added, skipped: skipped };
+  }
+
+  function questRemove(iso, id) {
+    var day = questEnsureDay(iso);
+    var before = day.quests.length;
+    day.quests = day.quests.filter(function (x) { return x.id !== id; });
+    return { ok: day.quests.length < before };
+  }
+
+  // 쿠폰 보관함에 쿠폰 하나 담기(맨 위에)
+  function addQuestCoupon(opts) {
+    var q = questState();
+    var o = opts || {};
+    var kind = (o.kind === 'ticket' || o.kind === 'coin') ? o.kind : 'time';
+    var cp = normCoupon({
+      id: uid('cp'), emoji: o.emoji, label: o.label, kind: kind, amount: o.amount,
+      gotAt: new Date().toISOString(), gotDay: isValidIso(o.gotDay) ? o.gotDay : todayStr(),
+      source: o.source || '', used: false
+    });
+    q.coupons.unshift(cp);
+    return cp;
+  }
+
+  // 퀘스트 완료 — 목표 시간(공부 퀘스트)을 채웠을 때만. 하루 첫 완료면 연속 달성 갱신·마일스톤 보상.
+  function questMarkDone(iso, id, opts) {
+    var o = opts || {};
+    var d = isValidIso(iso) ? iso : todayStr();
+    var day = questEnsureDay(d);
+    var q = questState();
+    var item = day.quests.filter(function (x) { return x.id === id; })[0];
+    if (!item) return { ok: false, message: '퀘스트를 찾지 못했어요.' };
+    if (item.done) return { ok: false, message: '이미 끝낸 퀘스트예요.' };
+    var minutes = Math.max(0, Math.round(num(o.minutes) || 0));
+    if (!item.habit && minutes < item.targetMin) {
+      return { ok: false, message: '목표 ' + item.targetMin + '분을 채워야 퀘스트를 깰 수 있어요.' };
+    }
+    var perfect = !!o.perfect;
+    item.done = true;
+    item.perfect = perfect;
+    item.doneAt = new Date().toISOString();
+    item.minutes = minutes;
+
+    // 🔥 연속 달성 — 하루에 처음 퀘스트를 깬 때 한 번만 센다
+    var st = q.streak;
+    var milestone = null;
+    if (st.lastDate !== d) {
+      if (st.lastDate && shiftDays(st.lastDate, 1) === d) st.count = Math.max(1, st.count) + 1;
+      else st.count = 1;
+      st.lastDate = d;
+      if (st.count > (st.best || 0)) st.best = st.count;
+      QUEST_STREAK_MILESTONES.forEach(function (m) {
+        if (st.count >= m.days && !st.reached[String(m.days)]) {
+          st.reached[String(m.days)] = d;
+          q.bigChests = (q.bigChests || 0) + m.bigChests;
+          q.bank.coins += m.coins;
+          questPushHistory({
+            kind: 'milestone', amount: m.coins,
+            label: m.badge + ' ' + m.days + '일 연속 달성! 특별 보물상자 +' + m.bigChests + ' · 코인 +' + m.coins
+          });
+          milestone = { days: m.days, badge: m.badge, coins: m.coins, bigChests: m.bigChests };
+        }
+      });
+    }
+
+    // 💎 퍼펙트 클리어 보너스 — 코인 + 꼼꼼 보너스 게임시간 쿠폰
+    var bonus = { coins: 0, minutes: 0, coupon: null };
+    if (perfect) {
+      q.bank.coins += QUEST_PERFECT_COIN;
+      bonus.coins = QUEST_PERFECT_COIN;
+      bonus.coupon = addQuestCoupon({
+        emoji: '🔍', label: '꼼꼼 보너스 게임 +' + QUEST_PERFECT_MIN + '분', kind: 'time',
+        amount: QUEST_PERFECT_MIN, source: 'perfect'
+      });
+      bonus.minutes = QUEST_PERFECT_MIN;
+      questPushHistory({ kind: 'coin-earn', label: '💎 퍼펙트 클리어 보너스 코인', amount: QUEST_PERFECT_COIN });
+    }
+
+    // 🎁 완료하면 보물상자 1개
+    q.chests = (q.chests || 0) + 1;
+    return { ok: true, quest: item, perfect: perfect, bonus: bonus, streak: st.count, milestone: milestone, chests: q.chests, bigChests: q.bigChests };
+  }
+
+  // 보물상자·특별 보물상자·타이머 완료로 상자 주기
+  function questGrantChests(opts) {
+    var q = questState();
+    var o = opts || {};
+    q.chests = (q.chests || 0) + Math.max(0, Math.round(num(o.chests) || 0));
+    q.bigChests = (q.bigChests || 0) + Math.max(0, Math.round(num(o.bigChests) || 0));
+    return { ok: true, chests: q.chests, bigChests: q.bigChests };
+  }
+
+  function isDoubleCoupon(c) {
+    if (!c || c.kind !== 'ticket') return false;
+    return /2배|두 배|더블/.test(String(c.label || ''));
+  }
+
+  // 🎁 보물상자 열기 — 가중치(weight) 비율로 보상을 뽑는다. rand 는 시험용(0~1).
+  function questOpenChest(opts) {
+    var o = opts || {};
+    var q = questState();
+    var big = !!o.big;
+    if (big) {
+      if ((q.bigChests || 0) <= 0) return { ok: false, message: '열 특별 보물상자가 없어요.' };
+    } else if ((q.chests || 0) <= 0) {
+      return { ok: false, message: '열 보물상자가 없어요.' };
+    }
+    var pool = (q.rewards || []).filter(function (r) { return r && r.weight > 0 && r.amount > 0; });
+    var reward;
+    if (!pool.length) {
+      reward = { id: 'qr_fallback', emoji: '🪙', label: '코인 +5', kind: 'coin', amount: 5, weight: 1 };
+    } else {
+      var total = 0;
+      pool.forEach(function (r) { total += r.weight; });
+      var rand = (typeof o.rand === 'number' && isFinite(o.rand)) ? Math.min(0.999999, Math.max(0, o.rand)) : Math.random();
+      var pick = rand * total;
+      reward = pool[pool.length - 1];
+      for (var i = 0; i < pool.length; i++) {
+        pick -= pool[i].weight;
+        if (pick < 0) { reward = pool[i]; break; }
+      }
+    }
+    var mult = 1;
+    var doubled = false;
+    if (q.nextDouble) { mult *= 2; q.nextDouble = false; doubled = true; }
+    if (big) mult *= (reward.kind === 'ticket' ? QUEST_BIG_TICKET_MULT : QUEST_BIG_CHEST_MULT);
+    var kind = reward.kind === 'coin' ? 'coin' : (reward.kind === 'ticket' ? 'ticket' : 'time');
+    var amount = Math.max(1, Math.round(num(reward.amount) || 1) * mult);
+    var coupon = null;
+    var tag = big ? '👑 특별 보물상자 · ' : '🎁 보물상자 · ';
+    if (kind === 'coin') {
+      q.bank.coins += amount;
+      questPushHistory({ kind: 'coin-earn', label: tag + reward.label + (mult > 1 ? ' ×' + mult : ''), amount: amount });
+    } else if (kind === 'ticket') {
+      var copies = amount;   // 교환권은 장수로 센다(특별 상자는 2장, 2배권이면 또 2배)
+      var cpLabel = reward.label;
+      for (var c = 0; c < copies; c++) {
+        coupon = addQuestCoupon({ emoji: reward.emoji, label: cpLabel, kind: 'ticket', amount: 1, source: big ? 'big-chest' : 'chest' });
+      }
+      amount = copies;
+      questPushHistory({ kind: 'coupon-earn', label: tag + reward.label + (copies > 1 ? ' ×' + copies : ''), amount: copies });
+    } else {
+      var timeLabel = reward.label + (mult > 1 ? ' (×' + mult + ')' : '');
+      coupon = addQuestCoupon({ emoji: reward.emoji || '🎮', label: timeLabel, kind: 'time', amount: amount, source: big ? 'big-chest' : 'chest' });
+      questPushHistory({ kind: 'coupon-earn', label: tag + timeLabel, amount: amount });
+    }
+    if (big) q.bigChests -= 1; else q.chests -= 1;
+    q.totalChests = (q.totalChests || 0) + 1;
+    return { ok: true, big: big, reward: reward, kind: kind, amount: amount, mult: mult, doubled: doubled, coupon: coupon, chests: q.chests, bigChests: q.bigChests };
+  }
+
+  /* 🎮 게임시간 통장 — timeMode 'carry'면 오늘 모은 시간은 내일부터 쓸 수 있고,
+     어제까지 모은 시간을 '지금 쓸 수 있는 시간'으로 본다. 'now'(바로 쓰기)면 다 바로 쓸 수 있다. */
+  function questTimeUsable(c, iso) {
+    if (!c || c.used || c.kind !== 'time') return false;
+    var q = questState();
+    if ((q.timeMode || 'carry') === 'now') return true;
+    var d = isValidIso(iso) ? iso : todayStr();
+    return !c.gotDay || c.gotDay < d;
+  }
+
+  // 지금 쓸 수 있는 게임시간(분)
+  function questGameMinutes(iso) {
+    var q = questState();
+    return sum(q.coupons.filter(function (c) { return questTimeUsable(c, iso); }), function (c) { return c.amount; });
+  }
+
+  // 오늘 모아서 내일부터 쓸 수 있는 게임시간(분) — carry 모드에서만
+  function questGameMinutesLocked(iso) {
+    var q = questState();
+    if ((q.timeMode || 'carry') === 'now') return 0;
+    var d = isValidIso(iso) ? iso : todayStr();
+    return sum(q.coupons.filter(function (c) { return !c.used && c.kind === 'time' && c.gotDay && c.gotDay >= d; }), function (c) { return c.amount; });
+  }
+
+  function questSetTimeMode(mode) {
+    var q = questState();
+    q.timeMode = mode === 'now' ? 'now' : 'carry';
+    return { ok: true, timeMode: q.timeMode };
+  }
+
+  function questUsableCoupons() {
+    return questState().coupons.filter(function (c) { return !c.used; });
+  }
+
+  function questUsedCoupons() {
+    return questState().coupons.filter(function (c) { return c.used; });
+  }
+
+  // 쿠폰 [사용하기] — 사용 완료로 바꾸고 기록을 남긴다. 2배권은 다음 상자 2배를 켠다.
+  function questUseCoupon(id, iso) {
+    var q = questState();
+    var c = q.coupons.filter(function (x) { return x.id === id; })[0];
+    if (!c) return { ok: false, message: '쿠폰을 찾지 못했어요.' };
+    if (c.used) return { ok: false, message: '이미 사용한 쿠폰이에요.' };
+    if (c.kind === 'time' && !questTimeUsable(c, iso)) {
+      return { ok: false, message: '⏳ 오늘 모은 게임시간은 내일부터 쓸 수 있어요! 통장에 차곡차곡 모아 둘게요.' };
+    }
+    c.used = true;
+    c.usedAt = new Date().toISOString();
+    var msg = c.label + ' 사용 완료!';
+    if (c.kind === 'time') {
+      msg = c.label + ' 사용 완료! 게임 ' + c.amount + '분 즐겁게 해요 🎮';
+      questPushHistory({ kind: 'time-use', label: '🎟️ ' + c.label + ' 사용', amount: c.amount });
+    } else if (isDoubleCoupon(c)) {
+      q.nextDouble = true;
+      msg = '🔥 다음 미션 2배권 사용! 다음 보물상자는 보상이 2배예요';
+      questPushHistory({ kind: 'coupon-use', label: '🔥 다음 미션 2배권 사용 → 다음 상자 2배!', amount: 1 });
+    } else {
+      questPushHistory({ kind: 'coupon-use', label: '🎟️ ' + c.label + ' 사용', amount: 1 });
+    }
+    return { ok: true, coupon: c, message: msg, nextDouble: q.nextDouble };
+  }
+
+  // 통장에서 게임시간 쓰기 — 지금 쓸 수 있는 게임시간 쿠폰부터 오래된 것 먼저 차감(모자라면 쪼개서)
+  function questSpendGameTime(minutes, note, iso) {
+    var q = questState();
+    var want = Math.round(num(minutes));
+    if (!(want > 0)) return { ok: false, message: '쓸 시간을 적어 주세요.' };
+    var pool = q.coupons.filter(function (c) { return questTimeUsable(c, iso); })
+      .slice().sort(function (a, b) { return String(a.gotAt || '').localeCompare(String(b.gotAt || '')); });
+    var total = sum(pool, function (c) { return c.amount; });
+    if (want > total) return { ok: false, message: '지금 쓸 수 있는 게임시간은 ' + total + '분이에요. 그 안에서 쓸 수 있어요.' + (questGameMinutesLocked(iso) ? ' (오늘 모은 ' + questGameMinutesLocked(iso) + '분은 내일부터!)' : '') };
+    var now = new Date().toISOString();
+    var left = want;
+    pool.forEach(function (c) {
+      if (left <= 0 || c.used) return;
+      if (c.amount <= left) {
+        left -= c.amount;
+        c.used = true; c.usedAt = now; c.note = String(note || '').slice(0, 80);
+      } else {
+        var usedAmt = left;
+        c.amount -= usedAmt;
+        q.coupons.push(normCoupon({
+          id: uid('cp'), emoji: c.emoji, label: c.label, kind: 'time', amount: usedAmt,
+          gotAt: c.gotAt, gotDay: c.gotDay, source: c.source, used: true, usedAt: now, note: String(note || '').slice(0, 80)
+        }));
+        left = 0;
+      }
+    });
+    questPushHistory({ kind: 'time-use', label: '🎮 게임시간 쓰기' + (note ? ' · ' + String(note).slice(0, 40) : ''), amount: want });
+    return { ok: true, minutes: want, left: questGameMinutes(iso) };
+  }
+
+  // 🛒 보상 상점 — 코인으로 교환
+  function questBuyShop(id) {
+    var q = questState();
+    var it = (q.shop || []).filter(function (s) { return s.id === id; })[0];
+    if (!it) return { ok: false, message: '상점 물건을 찾지 못했어요.' };
+    if (q.bank.coins < it.cost) return { ok: false, message: '코인이 ' + (it.cost - q.bank.coins) + '개 부족해요.' };
+    q.bank.coins -= it.cost;
+    questPushHistory({ kind: 'coin-spend', label: '🛒 보상 상점 · ' + it.label, amount: -it.cost });
+    var cp = addQuestCoupon({
+      emoji: it.emoji, label: it.label, kind: it.kind === 'ticket' ? 'ticket' : 'time',
+      amount: it.amount, source: 'shop'
+    });
+    return { ok: true, item: it, coupon: cp, coins: q.bank.coins };
+  }
+
+  // 🏆 책걸이 상장 발급 — 상장함에 담고 특별 보물상자 + 코인 지급
+  function questAddCertificate(opts) {
+    var q = questState();
+    var o = opts || {};
+    var title = String(o.title || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!title) return { ok: false, message: '어떤 책·문제집을 끝냈는지 이름을 적어 주세요.' };
+    var cert = normCertificate({
+      id: uid('ct'), kind: o.kind || '문제집', title: title, recipient: o.recipient,
+      date: o.date, message: o.message, awardedAt: new Date().toISOString()
+    });
+    if (!cert.message) cert.message = QUEST_DEFAULT_CERT_MSG;
+    q.certificates.unshift(cert);
+    q.bigChests = (q.bigChests || 0) + QUEST_CERT_BIG_CHEST;
+    q.bank.coins += QUEST_CERT_COIN;
+    questPushHistory({
+      kind: 'cert', amount: QUEST_CERT_COIN,
+      label: '🏆 책걸이 상장 · ' + title + ' (특별 보물상자 +' + QUEST_CERT_BIG_CHEST + ' · 코인 +' + QUEST_CERT_COIN + ')'
+    });
+    return { ok: true, certificate: cert, coins: q.bank.coins, bigChests: q.bigChests };
+  }
+
+  function questRemoveCertificate(id) {
+    var q = questState();
+    var before = q.certificates.length;
+    q.certificates = q.certificates.filter(function (c) { return c.id !== id; });
+    return { ok: q.certificates.length < before };
+  }
+
+  // 🔥 지금 보여 줄 연속 달성 일수 (어제까지 이어졌으면 오늘 아직 안 깼어도 그대로 보여 준다)
+  function questStreakNow(iso) {
+    var q = questState();
+    var d = isValidIso(iso) ? iso : todayStr();
+    var st = q.streak;
+    if (!st.lastDate) return 0;
+    if (st.lastDate === d || st.lastDate === shiftDays(d, -1)) return st.count || 0;
+    return 0;
+  }
+
+  function questNextMilestone(count) {
+    for (var i = 0; i < QUEST_STREAK_MILESTONES.length; i++) {
+      if (QUEST_STREAK_MILESTONES[i].days > (count || 0)) return QUEST_STREAK_MILESTONES[i];
+    }
+    return null;
+  }
+
+  function questSetRewards(list) {
+    var q = questState();
+    var out = [];
+    var seen = {};
+    (Array.isArray(list) ? list : []).forEach(function (r, i) {
+      var n = normQuestReward(r, i);
+      while (seen[n.id]) n.id = uid('qr');
+      seen[n.id] = 1;
+      out.push(n);
+    });
+    q.rewards = out;
+    return { ok: true, count: out.length };
+  }
+
+  function questSetShop(list) {
+    var q = questState();
+    var out = [];
+    var seen = {};
+    (Array.isArray(list) ? list : []).forEach(function (s, i) {
+      var n = normQuestShopItem(s, i);
+      while (seen[n.id]) n.id = uid('qs');
+      seen[n.id] = 1;
+      out.push(n);
+    });
+    q.shop = out;
+    return { ok: true, count: out.length };
   }
 
   // 책장 책 — 단계·영역은 직접 고르고, 인터넷 검색으로 지은이·쪽수를 채울 수 있다
@@ -2504,6 +3116,7 @@
       study: state.study,
       studyCats: state.studyCats,
       plans: state.plans,
+      quest: state.quest,
       shelf: state.shelf,
       catalog: state.catalog,
       wish: state.wish
@@ -3099,6 +3712,8 @@
       // 학습 항목 설정과 학습계획도 함께 보낸다 (시트의 _sync_state 원본 JSON 에 그대로 들어간다)
       studyCats: state.studyCats,
       studyPlans: state.plans,
+      // 🎮 퀘스트·쿠폰 보관함·게임시간 통장·스트릭·책걸이 상장도 함께 (원본 JSON 에 그대로)
+      quest: state.quest,
       shelf: state.shelf,
       catalog: state.catalog
     };
@@ -3161,6 +3776,7 @@
       study: data.studyLogs || data.study,
       studyCats: data.studyCats || data.categories,
       plans: data.studyPlans || data.plans,
+      quest: data.quest,
       shelf: data.shelf,
       catalog: data.catalog,
       updatedAt: updatedAt || data.updatedAt || null
@@ -4098,6 +4714,24 @@
     planOnDate: planOnDate, planFillDay1: planFillDay1, planFillWeekDay1: planFillWeekDay1,
     planFillWeek1: planFillWeek1, planReport: planReport, planAchievement: planAchievement,
     planCatItems: planCatItems, minutesLabel: minutesLabel, recordMinutesByCatDay: recordMinutesByCatDay,
+    QUEST_PERFECT_COIN: QUEST_PERFECT_COIN, QUEST_PERFECT_MIN: QUEST_PERFECT_MIN,
+    QUEST_BIG_CHEST_MULT: QUEST_BIG_CHEST_MULT, QUEST_BIG_TICKET_MULT: QUEST_BIG_TICKET_MULT,
+    QUEST_CERT_COIN: QUEST_CERT_COIN, QUEST_CERT_BIG_CHEST: QUEST_CERT_BIG_CHEST,
+    QUEST_MAX_DAY: QUEST_MAX_DAY, QUEST_STREAK_MILESTONES: QUEST_STREAK_MILESTONES,
+    QUEST_HABIT_PRESETS: QUEST_HABIT_PRESETS, QUEST_TARGET_PRESETS: QUEST_TARGET_PRESETS,
+    QUEST_ROUTINE_PRESET: QUEST_ROUTINE_PRESET, QUEST_TIME_MODES: QUEST_TIME_MODES,
+    QUEST_DEFAULT_CERT_MSG: QUEST_DEFAULT_CERT_MSG,
+    defaultQuestRewards: defaultQuestRewards, defaultQuestShop: defaultQuestShop, defaultQuestState: defaultQuestState,
+    normQuestState: normQuestState, questState: questState, questDay: questDay, questAdd: questAdd,
+    questApplyRoutine: questApplyRoutine, questRemove: questRemove, questMarkDone: questMarkDone,
+    questGrantChests: questGrantChests, questOpenChest: questOpenChest, addQuestCoupon: addQuestCoupon,
+    isDoubleCoupon: isDoubleCoupon, questTimeUsable: questTimeUsable, questGameMinutes: questGameMinutes,
+    questGameMinutesLocked: questGameMinutesLocked, questSetTimeMode: questSetTimeMode,
+    questUsableCoupons: questUsableCoupons, questUsedCoupons: questUsedCoupons,
+    questUseCoupon: questUseCoupon, questSpendGameTime: questSpendGameTime, questBuyShop: questBuyShop,
+    questAddCertificate: questAddCertificate, questRemoveCertificate: questRemoveCertificate,
+    questStreakNow: questStreakNow, questNextMilestone: questNextMilestone,
+    questSetRewards: questSetRewards, questSetShop: questSetShop, questPushHistory: questPushHistory,
     pfPeriodRange: pfPeriodRange, pfMonthBounds: pfMonthBounds, pfMonthRows: pfMonthRows, pfTimeline: pfTimeline,
     LISTEN_TYPES: LISTEN_TYPES,
     STATUS: STATUS,
