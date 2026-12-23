@@ -140,7 +140,8 @@
   var NO_TIME_CATS = ['메모']; // 시간 없이 메모만 남기는 항목 (엄마공부는 학습노트에서 시간도 적는다)
   var BOOK_LANG_CATS = { '한글책읽기': 'ko', '영어책': 'en' }; // 이 줄에서는 책도 함께 담을 수 있다
 
-  var STUDY_CATS = ENGLISH_CATS.concat(['한글책읽기', '교과', '수학', '연산', '음미체', '한자', '엄마공부', '메모']);
+  var STUDY_CATS = ENGLISH_CATS.concat(['한글책읽기', '교과', '코딩·AI', '수학', '연산', '음미체', '한자', '엄마공부', '메모']);
+  var CODING_AI_CAT = '코딩·AI';   // AI·코딩 놀이터 기록의 기본 항목 (2026-12-23 추가 — 예전에는 '교과'로 들어옴)
 
   var CAT_COLORS = {
     '창작': '#D9704F', '사회': '#B9863F', '과학': '#5E8C74', '수학': '#5A7FA8',
@@ -149,7 +150,7 @@
   var STUDY_COLORS = {
     '영어책': '#4E8C6E', '흘듣': '#86B39A', '집듣': '#2F6A52', '리딩': '#4F8A8B', '보카': '#6E6FA8',
     '영어': '#4E8C6E',
-    '한글책읽기': '#D9704F', '교과': '#B9863F', '수학': '#5A7FA8',
+    '한글책읽기': '#D9704F', '교과': '#B9863F', '코딩·AI': '#3D7A80', '수학': '#5A7FA8',
     '연산': '#8E6FA8', '음미체': '#C97B9A', '한자': '#8A6A4F', '엄마공부': '#8C93A8', '메모': '#A79B8F'
   };
 
@@ -160,6 +161,7 @@
     { id: '리딩', label: '리딩/보카', color: '#4F8A8B', group: 'en', on: true, main: false, keys: ['리딩', '보카'] },
     { id: '한글책읽기', label: '한글책읽기', color: '#D9704F', group: 'other', on: true, main: true },
     { id: '교과', label: '교과·글쓰기', color: '#B9863F', group: 'other', on: true, main: false },
+    { id: '코딩·AI', label: '코딩·AI', color: '#3D7A80', group: 'other', on: true, main: false },
     { id: '수학', label: '수학', color: '#5A7FA8', group: 'other', on: true, main: false },
     { id: '연산', label: '연산', color: '#8E6FA8', group: 'other', on: true, main: true },
     { id: '음미체', label: '음미체', color: '#C97B9A', group: 'other', on: true, main: true },
@@ -334,6 +336,7 @@
     s.listening = Array.isArray(raw.listening) ? raw.listening.filter(Boolean).map(normListening) : [];
     s.studyCats = normStudyCats(raw.studyCats || raw.categories);
     s.study = Array.isArray(raw.study) ? raw.study.filter(Boolean).map(function (x) { return normStudy(x, s.studyCats); }) : [];
+    migrateCodingAiStudy(s.study);   // 예전에 '교과'로 들어온 AI·코딩 놀이터 기록을 '코딩·AI'로 바로잡는다 (여러 번 불러도 안전)
     s.plans = Array.isArray(raw.plans || raw.studyPlans)
       ? (raw.plans || raw.studyPlans).filter(Boolean).map(function (x) { return normPlan(x, s.studyCats); }) : [];
     s.quest = normQuestState(raw.quest);
@@ -411,6 +414,23 @@
     if (s && s.score != null && s.score !== '') out.score = (typeof s.score === 'number' && isFinite(s.score)) ? s.score : String(s.score).replace(/\s+/g, ' ').trim().slice(0, 20);
     if (s && s.sourceApp) out.sourceApp = String(s.sourceApp).replace(/\s+/g, ' ').trim().slice(0, 40);
     return out;
+  }
+
+  // AI·코딩 놀이터에서 온 기록이 '코딩·AI' 기본 항목이 생기기 전에 '교과'로 저장된 것을 옮긴다.
+  // sourceApp 이 'ai-coding-play' 이거나 메모가 '[ai-coding-play]'로 시작하는 '교과' 기록만 건드리고,
+  // 실제 '교과' 기록은 그대로 둔다. 이미 옮긴 기록은 category 가 '교과'가 아니라 다시 실행해도 바뀌지 않는다.
+  function migrateCodingAiStudy(list) {
+    var moved = 0;
+    (list || []).forEach(function (s) {
+      if (!s || s.category !== '교과') return;
+      var src = String(s.sourceApp || '');
+      var memo = String(s.memo || '');
+      if (src === 'ai-coding-play' || memo.indexOf('[ai-coding-play]') === 0) {
+        s.category = CODING_AI_CAT;
+        moved += 1;
+      }
+    });
+    return moved;
   }
 
   /* ── 학습노트 글자 모양·사진 ─────────────────
@@ -2757,6 +2777,7 @@
     { key: 'reading', label: '리딩', color: '#4F8A8B', cats: ['리딩'] },
     { key: 'voca', label: '보카', color: '#6E6FA8', cats: ['보카'] },
     { key: 'subject', label: '교과', color: '#B9863F', cats: ['교과'] },
+    { key: 'coding', label: '코딩·AI', color: '#3D7A80', cats: ['코딩·AI'] },
     { key: 'math', label: '수학', color: '#5A7FA8', cats: ['수학'] },
     { key: 'calc', label: '연산', color: '#8E6FA8', cats: ['연산'] },
     { key: 'arts', label: '음미체', color: '#C97B9A', cats: ['음미체'] },
@@ -2826,12 +2847,12 @@
   // 학습 영역을 월별 그래프 키로
   var CAT_KEY = {
     '흘듣': 'passive', '집듣': 'focus', '영어책': 'enbook', '리딩': 'reading', '보카': 'voca',
-    '영어': 'legacy', '한글책읽기': 'kobook', '교과': 'subject', '수학': 'math',
+    '영어': 'legacy', '한글책읽기': 'kobook', '교과': 'subject', '코딩·AI': 'coding', '수학': 'math',
     '연산': 'calc', '음미체': 'arts', '한자': 'hanja'
   };
-  var MONTH_KEYS = ['passive', 'focus', 'enbook', 'reading', 'voca', 'legacy', 'kobook', 'subject', 'math', 'calc', 'arts', 'hanja'];
+  var MONTH_KEYS = ['passive', 'focus', 'enbook', 'reading', 'voca', 'legacy', 'kobook', 'subject', 'coding', 'math', 'calc', 'arts', 'hanja'];
   var ENGLISH_KEYS = ['passive', 'focus', 'enbook', 'reading', 'voca', 'legacy'];
-  var OTHER_KEYS = ['kobook', 'subject', 'math', 'calc', 'arts', 'hanja'];
+  var OTHER_KEYS = ['kobook', 'subject', 'coding', 'math', 'calc', 'arts', 'hanja'];
 
   // 학년도 3월~2월, 달마다 영역별 분(minutes)
   function studyMonthly(year) {
@@ -3059,9 +3080,14 @@
       if (list[i].id === raw || list[i].label === raw) return pick(list[i]);
       if ((list[i].keys || []).indexOf(raw) >= 0) return pick(list[i]);
     }
-    for (j = 0; j < list.length; j++) {   // 항목 이름과 서로 들어 있으면 (예: '코딩 실습' ↔ '코딩')
-      var lb = String(list[j].label || '');
-      if (lb && !list[j].legacy && (lb.indexOf(raw) >= 0 || raw.indexOf(lb) >= 0)) return list[j].id;
+    // 내가 만든 항목 이름을 먼저 본다 — 예: '코딩 실습' 항목이 있으면 '코딩' 은 그 항목으로 (기본 '코딩·AI' 보다 우선)
+    for (var pass = 0; pass < 2; pass++) {
+      for (j = 0; j < list.length; j++) {   // 항목 이름과 서로 들어 있으면 (예: '코딩 실습' ↔ '코딩')
+        var it = list[j];
+        if (pass === 0 ? !it.custom : it.custom) continue;
+        var lb = String(it.label || '');
+        if (lb && !it.legacy && (lb.indexOf(raw) >= 0 || raw.indexOf(lb) >= 0)) return it.id;
+      }
     }
     var KEY = [
       [/한자|漢字/, '한자'],
@@ -3072,7 +3098,7 @@
       [/수학|사고력|경시|문제집/, '수학'],
       [/한글책|독서|책읽기|읽기/, '한글책읽기'],
       [/그림|미술|음악|체육|운동|악기|그리기/, '음미체'],
-      [/코딩|프로그래밍|컴퓨|소프트웨어|인공지능|\bai\b|coding|sw/i, '교과'],
+      [/코딩|프로그래밍|컴퓨|소프트웨어|인공지능|\bai\b|coding|sw/i, CODING_AI_CAT],
       [/글쓰기|글씨|국어|교과|논술|받아쓰기|창의/, '교과']
     ];
     for (var k = 0; k < KEY.length; k++) if (KEY[k][0].test(raw)) return KEY[k][1];
@@ -3446,6 +3472,7 @@
     if (/음악|미술|체육|음미체/.test(s)) return '음미체';
     if (/엄마/.test(s)) return '엄마공부';
     if (/메모|일기|노트/.test(s)) return '메모';
+    if (/코딩|프로그래밍|컴퓨터|컴퓨|소프트웨어|인공지능|^ai|coding/i.test(s)) return CODING_AI_CAT;
     if (/교과|국어|사회|과학|숙제/.test(s)) return '교과';
     return '교과';
   }
@@ -4946,6 +4973,7 @@
     applyStudyNote: applyStudyNote, cleanStudyHtml: cleanStudyHtml, htmlToText: htmlToText,
     normPhotoList: normPhotoList,
     EXT_INBOX_KEY: EXT_INBOX_KEY, extCategoryId: extCategoryId, normExternalRecord: normExternalRecord,
+    CODING_AI_CAT: CODING_AI_CAT, migrateCodingAiStudy: migrateCodingAiStudy,
     importExternalStudy: importExternalStudy, readExternalInbox: readExternalInbox,
     clearExternalInbox: clearExternalInbox, parseExternalQuery: parseExternalQuery,
     importCatalogText: importCatalogText,

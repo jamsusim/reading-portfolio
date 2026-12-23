@@ -5418,6 +5418,7 @@
       '<span><i style="background:#4E8C6E"></i>영어·듣기</span>' +
       '<span><i style="background:#5A7FA8"></i>수학</span>' +
       '<span><i style="background:#B9863F"></i>교과</span>' +
+      '<span><i style="background:#3D7A80"></i>코딩·AI</span>' +
       '<span><i style="background:#8E6FA8"></i>연산</span>' +
       '<span><i style="background:#8A6A4F"></i>한자</span>' +
       '<span><i style="background:#A79B8F"></i>메모</span>' +
@@ -6276,6 +6277,7 @@
     { cat: '리딩', label: '영어 &gt; 리딩' },
     { cat: '보카', label: '영어 &gt; 보카' },
     { cat: '교과', label: '교과' },
+    { cat: '코딩·AI', label: '코딩·AI' },
     { cat: '수학', label: '수학' },
     { cat: '한자', label: '한자' },
     { cat: R.LEGACY_ENGLISH, label: '영어 (예전 기록)' }
@@ -6886,6 +6888,7 @@
     { key: 'english', label: '영어 합계', color: '#5E8C74', sum: true },
     { key: 'kobook', label: '한글책', color: '#D9704F' },
     { key: 'subject', label: '교과', color: '#B9863F' },
+    { key: 'coding', label: '코딩·AI', color: '#3D7A80' },
     { key: 'math', label: '수학', color: '#5A7FA8' },
     { key: 'calc', label: '연산', color: '#8E6FA8' },
     { key: 'arts', label: '음미체', color: '#C97B9A' },
@@ -7405,7 +7408,7 @@
       '</div>';
   }
 
-  // 한 번에 입력·하나씩 추가 창의 항목 목록: 기본 13개 + 내가 추가해 켜 둔 항목
+  // 한 번에 입력·하나씩 추가 창의 항목 목록: 기본 14개 + 내가 추가해 켜 둔 항목
   function inputCatKeys() {
     var extra = R.studyCats().filter(function (it) { return it.custom && it.on && !it.noTime; }).map(function (it) { return it.id; });
     return R.STUDY_CATS.concat(extra);
