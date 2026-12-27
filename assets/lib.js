@@ -345,6 +345,7 @@
     s.wish = Array.isArray(raw.wish) ? raw.wish.filter(Boolean).map(normWish) : [];
     s.updatedAt = raw.updatedAt || null;
     syncStudyColors(s.studyCats);
+    migrateExternalListening(s);   // v62 에서 학습노트에만 들어간 외부 흘려듣기 기록을 들은목록에도 (제자리, 중복 없음)
     return s;
   }
 
@@ -374,8 +375,11 @@
     };
   }
 
+  // 흘려듣기 영역(종류) — My기록의 '영역별 보기' 표에 쓰는 이름
+  var ENJOY_AREAS = ['그림책영상', '애니메이션', '시리즈애니', '영화', '드라마', '유튜브/TED', '다큐멘터리', '어린이프로', '비영어권 영화'];
+
   function normListening(l) {
-    return {
+    var out = {
       id: l.id || uid('ls'),
       type: l.type === 'passive' ? 'passive' : 'focus',
       minutes: clamp(Math.round(num(l.minutes)), 0, 1440),
@@ -390,6 +394,12 @@
       coverMode: normCoverMode(l.coverMode),
       media: l.media === 'audio' ? 'audio' : ''
     };
+    // 🔗 외부 흘려듣기 TV 기록과 이어 준 표시 — 있을 때만 넣어 기존 기록 모양은 그대로 둔다
+    if (l.extId) out.extId = String(l.extId).slice(0, 64);
+    if (l.level) { var lv = String(l.level).toUpperCase(); if (/^JD\d{1,2}$/.test(lv)) out.level = lv; }
+    if (l.category) out.category = String(l.category).replace(/\s+/g, ' ').trim().slice(0, 20);
+    if (Array.isArray(l.items) && l.items.length) out.items = normExtItems(l.items);
+    return out;
   }
 
   /* 학습노트 한 줄.
@@ -1779,6 +1789,59 @@
         (a.key.length - b.key.length) || String(a.title).localeCompare(String(b.title));
     });
     return hits.slice(0, max);
+  }
+
+  /* 🔍 학습노트 '책 찾기' — 제목·지은이·출판사·ISBN(13자리·10자리)으로 내 기록·책장·책 목록·공용 사전·기본 목록에서 찾는다.
+     카드에 맞는 언어(한글책 카드→ko, 영어책 카드→en)를 먼저 보고, 거기에 없을 때만 전체에서 찾는다.
+     검색어가 비어 있으면 최근에 읽은 책부터 돌려준다. */
+  function searchCatalogSmart(q, limit, lang) {
+    var max = limit || 8;
+    var raw = String(q == null ? '' : q).trim();
+    var all = catalogEntries();
+    var lg = (lang === 'ko' || lang === 'en') ? lang : '';
+    var pool = lg ? all.filter(function (e) { return e.lang === lg; }) : all.slice();
+    if (!raw) {
+      // 빈 검색어 — 내 기록·책장·책 목록·공용 사전에 있는 책 중 최근 읽은 책부터 (기본 베스트 목록은 뺌)
+      var mine = pool.filter(function (e) {
+        return (e.sources || []).some(function (s) { return s !== 'krbest'; });
+      });
+      return (mine.length ? mine : pool).sort(function (a, b) {
+        return String(b.lastDate || '').localeCompare(String(a.lastDate || '')) ||
+          (b.readCount || 0) - (a.readCount || 0) || String(a.title).localeCompare(String(b.title), 'ko');
+      }).slice(0, max);
+    }
+    var nk = titleKey(raw);
+    var nq = raw.toLowerCase().replace(/\s+/g, '');
+    var isbnQ = normIsbn(raw);
+    var isbnDigits = isbnQ || (/^[0-9Xx\- ]{9,17}$/.test(raw) ? raw.replace(/[^0-9Xx]/g, '') : '');
+    function scoreOf(e) {
+      var s = 0;
+      if (isbnDigits && e.isbn) {
+        var eis = normIsbn(e.isbn) || '';
+        if (eis && (eis === isbnDigits || isbn10to13(eis) === isbnDigits || eis === isbn10to13(isbnDigits))) s = 100;
+        else if (eis && eis.indexOf(isbnDigits) === 0) s = Math.max(s, 60);
+      }
+      if (nk) {
+        var key = e.key || titleKey(e.title);
+        if (key === nk) s = Math.max(s, 90);
+        else if (key.indexOf(nk) === 0) s = Math.max(s, 70);
+        else if (key.indexOf(nk) >= 0) s = Math.max(s, 50);
+      }
+      var au = String(e.author || '').toLowerCase().replace(/\s+/g, '');
+      if (au && nq && au.indexOf(nq) >= 0) s = Math.max(s, 40);
+      var pb = String(e.publisher || '').toLowerCase().replace(/\s+/g, '');
+      if (pb && nq && pb.indexOf(nq) >= 0) s = Math.max(s, 20);
+      return s;
+    }
+    var hits = [];
+    pool.forEach(function (e) { var sc = scoreOf(e); if (sc > 0) hits.push({ e: e, s: sc }); });
+    if (!hits.length && lg) {
+      all.forEach(function (e) { var sc = scoreOf(e); if (sc > 0) hits.push({ e: e, s: sc }); });
+    }
+    hits.sort(function (a, b) {
+      return b.s - a.s || (b.e.readCount || 0) - (a.e.readCount || 0) || String(a.e.title).localeCompare(String(b.e.title), 'ko');
+    });
+    return hits.slice(0, max).map(function (h) { return h.e; });
   }
 
   function findCatalog(title) {
@@ -3195,13 +3258,102 @@
     return parts.join(' · ').slice(0, 1000);
   }
 
+  /* ── 외부 흘려듣기 TV 기록 → 책벌레 > 흘려듣기(들은목록) ──
+     같은 extId 를 가진 듣기 기록이 있으면 그 자리에서 고치고(새 줄 없음), 없으면 하나 만든다.
+     제목·날짜·시간(분)·평균 별점(⭐1~5 → 1~5점)·영상 항목(items: 단계·초·별점·소감)을 그대로 담는다. */
+  function isPassiveExtRecord(r) {
+    if (!r) return false;
+    if (extCategoryId(r.category) === '흘듣') return true;
+    if (/^englisten-/i.test(String(r.id || ''))) return true;
+    return /흘려듣기/.test(String(r.sourceApp || ''));
+  }
+
+  function extRating(score) {
+    var sc = Number(score);
+    if (!isFinite(sc) || sc <= 0) return 0;
+    return clamp(Math.round(sc), 1, 5);
+  }
+
+  function extListeningFor(prev, src) {
+    var items = src.items || [];
+    var bits = [];
+    if (src.title) bits.push(src.title);
+    if (items.length) bits.push('영상 ' + items.length + '편');
+    if (src.score !== '' && src.score != null) bits.push('평균 ⭐' + src.score);
+    if (src.sourceApp) bits.push(src.sourceApp);
+    return normListening({
+      id: prev ? prev.id : undefined,
+      type: 'passive',
+      minutes: src.minutes,
+      title: src.title || (prev && prev.title) || '영어 흘려듣기',
+      date: src.date,
+      rating: extRating(src.score),
+      memo: bits.join(' · ').slice(0, 300),
+      status: 'done',
+      extId: src.extId || (prev && prev.extId) || '',
+      level: (prev && prev.level) || '',
+      category: (prev && prev.category) || '',
+      items: items
+    });
+  }
+
+  function sameListening(a, b) {
+    if (!a || !b) return false;
+    return a.type === b.type && (a.minutes || 0) === (b.minutes || 0) && a.title === b.title && a.date === b.date &&
+      (a.rating || 0) === (b.rating || 0) && (a.memo || '') === (b.memo || '') &&
+      (a.extId || '') === (b.extId || '') &&
+      JSON.stringify(a.items || []) === JSON.stringify(b.items || []);
+  }
+
+  // r(또는 학습노트 항목)을 듣기 기록으로 제자리 생성/갱신한다. 바뀐 게 있으면 true
+  function upsertExtListening(src, out) {
+    if (!src || !src.extId) return false;
+    var cur = null;
+    for (var i = 0; i < state.listening.length; i++) {
+      if (state.listening[i] && state.listening[i].extId === src.extId) { cur = state.listening[i]; break; }
+    }
+    var next = extListeningFor(cur, src);
+    if (!next.minutes && !(next.items || []).length) return false;
+    if (cur) {
+      if (sameListening(cur, next)) return false;
+      state.listening[state.listening.indexOf(cur)] = next;
+      if (out) out.listeningUpdated = (out.listeningUpdated || 0) + 1;
+      return true;
+    }
+    state.listening.push(next);
+    if (out) out.listeningAdded = (out.listeningAdded || 0) + 1;
+    return true;
+  }
+
+  // 예전(v62)에 학습노트에만 들어간 외부 흘려듣기 기록을 듣기 기록으로도 옮긴다 (여러 번 불러도 안전)
+  function migrateExternalListening(st) {
+    if (!st || !Array.isArray(st.study) || !Array.isArray(st.listening)) return 0;
+    var have = {};
+    st.listening.forEach(function (l) { if (l && l.extId) have[l.extId] = 1; });
+    var moved = 0;
+    st.study.forEach(function (s) {
+      if (!s || !s.extId || have[s.extId]) return;
+      if (s.category !== '흘듣' && !/흘려듣기/.test(String(s.sourceApp || ''))) return;
+      var rec = extListeningFor(null, {
+        extId: s.extId, date: s.date, minutes: s.minutes || 0, title: s.title || '',
+        score: s.score == null ? '' : s.score, sourceApp: s.sourceApp || '', items: s.items || []
+      });
+      if (!rec.minutes && !(rec.items || []).length) return;
+      st.listening.push(rec);
+      have[s.extId] = 1;
+      moved += 1;
+    });
+    return moved;
+  }
+
   // 외부 기록 목록을 지금 프로필의 학습노트(studyLogs)에 합친다.
   // 같은 id(extId)는 새 줄을 만들지 않고 그 줄을 그 자리에서 고친다(내용이 같으면 건너뜀).
+  // 흘려듣기 기록은 책벌레 > 흘려듣기(들은목록)에도 같은 extId 로 들어간다.
   // 저장(save)은 부르는 쪽에서 한다.
   function importExternalStudy(list) {
-    var out = { ok: true, added: 0, updated: 0, skipped: 0, items: [] };
+    var out = { ok: true, added: 0, updated: 0, skipped: 0, listeningAdded: 0, listeningUpdated: 0, items: [] };
     if (!Array.isArray(list)) {
-      return { ok: false, added: 0, updated: 0, skipped: 0, items: [], message: '받은 기록이 없어요.' };
+      return { ok: false, added: 0, updated: 0, skipped: 0, listeningAdded: 0, listeningUpdated: 0, items: [], message: '받은 기록이 없어요.' };
     }
     var byExt = {};
     state.study.forEach(function (s) { if (s && s.extId) byExt[s.extId] = s; });
@@ -3212,7 +3364,13 @@
       if (isNoTimeCat(cat)) r.minutes = 0;
       var memo = buildExtMemo(r);
       if (!r.minutes && !memo) return;
+      // 📻 흘려듣기 기록이면 책벌레 들은목록에도 제자리 생성·갱신
+      if (isPassiveExtRecord(r)) {
+        upsertExtListening({ extId: r.id, date: r.date, minutes: r.minutes, title: r.title, score: r.score, sourceApp: r.sourceApp, items: r.items || [] }, out);
+      }
       var html = (r.items && r.items.length) ? extItemsHtml(r) : '';
+      // 저장되는 html 은 cleanStudyHtml 을 거친 모양(따옴표·기호가 바로잡힘)이라 비교도 같은 모양으로
+      var htmlClean = html ? cleanStudyHtml(html) : '';
       var wantMemo = html ? htmlToText(html) : memo;
       var items = r.items || [];
       if (r.id && byExt[r.id]) {
@@ -3220,7 +3378,7 @@
         var same = e.date === r.date && e.category === cat && (e.minutes || 0) === r.minutes &&
           (e.memo || '') === wantMemo && (e.title || '') === r.title &&
           String(e.score == null ? '' : e.score) === String(r.score) && (e.sourceApp || '') === r.sourceApp &&
-          (e.html || '') === html && JSON.stringify(e.items || []) === JSON.stringify(items);
+          (e.html || '') === htmlClean && JSON.stringify(e.items || []) === JSON.stringify(items);
         if (same) { out.skipped += 1; return; }
         var idx = state.study.indexOf(e);
         var upd = normStudy({
@@ -5061,6 +5219,8 @@
     applyStudyNote: applyStudyNote, cleanStudyHtml: cleanStudyHtml, htmlToText: htmlToText,
     normPhotoList: normPhotoList,
     EXT_INBOX_KEY: EXT_INBOX_KEY, extCategoryId: extCategoryId, normExternalRecord: normExternalRecord, normExtItems: normExtItems, extItemsHtml: extItemsHtml, fmtExtSec: fmtExtSec,
+    ENJOY_AREAS: ENJOY_AREAS, extRating: extRating, isPassiveExtRecord: isPassiveExtRecord, upsertExtListening: upsertExtListening, migrateExternalListening: migrateExternalListening,
+    searchCatalogSmart: searchCatalogSmart,
     CODING_AI_CAT: CODING_AI_CAT, migrateCodingAiStudy: migrateCodingAiStudy,
     importExternalStudy: importExternalStudy, readExternalInbox: readExternalInbox,
     clearExternalInbox: clearExternalInbox, parseExternalQuery: parseExternalQuery,

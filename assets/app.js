@@ -314,6 +314,7 @@
     else head = '🔄 외부 학습기록 <b>' + upd + '건</b>을 최신 내용으로 새로 고쳤어요!';
     return '<div class="card ext-banner" id="extBanner">' +
       '<span>' + head +
+      (b.listening ? ' · <b>책벌레 흘려듣기 들은목록</b>에도 ' + b.listening + '건 담았어요' : '') +
       (b.skipped ? ' <small>(이미 있던 ' + b.skipped + '건은 건넜어요)</small>' : '') + '</span>' +
       '<button type="button" class="icon-btn" data-act="ext-banner-close" aria-label="배너 닫기">✕</button>' +
     '</div>';
@@ -351,13 +352,15 @@
     }
     var upd = res.updated || 0;
     if (res.added || upd) {
-      ui.extBanner = { count: res.added + upd, added: res.added, updated: upd, skipped: res.skipped || 0, at: new Date().toISOString() };
+      var lsync = (res.listeningAdded || 0) + (res.listeningUpdated || 0);
+      ui.extBanner = { count: res.added + upd, added: res.added, updated: upd, skipped: res.skipped || 0, listening: lsync, at: new Date().toISOString() };
       noteCache = {};   // 학습노트 카드가 새 기록([JD] 칩·합산 시간)으로 다시 그려지게
       noteSkipCapture = true;   // 다시 그리기 전 옛 화면(빈 카드)을 캐시로 덮어쓰지 않게
       saveOrWarn();
       var msg = res.added
         ? ('🔗 외부 학습기록 ' + res.added + '건이 포트폴리오에 저장됐어요!' + (upd ? ' (' + upd + '건은 새로 고침)' : '') + (res.skipped ? ' (이미 있던 ' + res.skipped + '건은 건넜어요)' : ''))
         : ('🔄 외부 학습기록 ' + upd + '건을 최신 내용으로 새로 고쳤어요!');
+      if (lsync) msg += ' · 책벌레 흘려듣기 들은목록에도 ' + lsync + '건 담았어요';
       toast(msg);
       if (!O.skipRender) render();
     } else if (res.skipped && !O.silent) {
@@ -627,7 +630,8 @@
       audio: !!meta.audio, shelfId: meta.shelfId || '', bookId: meta.bookId || '',
       startPage: start, endPage: end, minutes: minutes, rating: 0, date: bwDate(),
       coverMode: (last && last.coverMode) || 'single',
-      media: area === 'passive' && ui.bwPassiveAudio ? 'audio' : ''
+      media: area === 'passive' && ui.bwPassiveAudio ? 'audio' : '',
+      category: item.category || ''
     };
     render();
     try { window.scrollTo(0, 0); } catch (e) { /* 무시 */ }
@@ -666,7 +670,8 @@
       date: R.isValidIso(rec.date) ? rec.date : R.todayStr(),
       coverMode: rec.coverMode || 'single',
       media: rec.media || '',
-      memo: rec.memo || ''
+      memo: rec.memo || '',
+      category: rec.category || ''
     };
     render();
     try { window.scrollTo(0, 0); } catch (e) { /* 무시 */ }
@@ -684,6 +689,8 @@
     if (tp && String(tp.value) !== '') e.endPage = R.normPageNum(tp.value);
     var dt = $('#bweDate');
     if (dt && R.isValidIso(dt.value)) e.date = dt.value;
+    var ar = $('#bweArea');
+    if (ar && e.area === 'passive') e.category = String(ar.value || '');
   }
 
   function bwEntryPaintTime() {
@@ -721,6 +728,18 @@
       '</li>';
     }).join('') : '<li class="bwe-dempty">아직 기록이 없어요.</li>';
     return '<div class="bwe-detail"><h4>' + label + '</h4><ol class="bwe-dlist">' + rows + '</ol></div>';
+  }
+
+  // 흘려듣기 입력칸의 '영역' 고르기 — My기록의 영역별 보기 표에 쓰인다
+  function bwAreaSelectHtml(cur) {
+    var list = R.ENJOY_AREAS || [];
+    return '<div class="bwe-sec bwe-areasec">' +
+        '<label class="bwe-k" for="bweArea">영역</label>' +
+        '<select id="bweArea" aria-label="흘려듣기 영역">' +
+          '<option value="">선택 안 함</option>' +
+          list.map(function (a) { return '<option value="' + R.esc(a) + '"' + (cur === a ? ' selected' : '') + '>' + R.esc(a) + '</option>'; }).join('') +
+        '</select>' +
+      '</div>';
   }
 
   // 잠수네식 입력칸 — 선택한 책 정보 · 표지 · 쪽수 구간 · 시간/빠른 버튼 · 평가 · 날짜 · 완료 버튼 · 세부기록
@@ -814,6 +833,7 @@
           '</button>';
         }).join('') + '</div>' +
       '</div>' +
+      (isPassive ? bwAreaSelectHtml(e.category || '') : '') +
       '<div class="bwe-sec bwe-date">' +
         '<label class="bwe-k" for="bweDate">' + dateLabel + ' :</label>' +
         '<input type="date" id="bweDate" value="' + R.esc(e.date) + '">' +
@@ -897,7 +917,11 @@
         memo: oldL ? oldL.memo : '',
         status: st,
         startPage: e.startPage, endPage: e.endPage, coverMode: e.coverMode,
-        media: isPassive && e.media === 'audio' ? 'audio' : ''
+        media: isPassive && e.media === 'audio' ? 'audio' : '',
+        extId: oldL ? oldL.extId : '',
+        level: oldL ? oldL.level : '',
+        category: isPassive ? (e.category || '') : (oldL ? oldL.category : ''),
+        items: oldL ? oldL.items : null
       });
       if (oldL) R.state.listening = R.state.listening.map(function (l) { return l.id === e.editId ? recL : l; });
       else R.state.listening.push(recL);
@@ -978,9 +1002,10 @@
         (scan ? '<button type="button" class="bw-scanbtn" data-act="bw-scan" aria-label="바코드 스캔">📷</button>' : '') +
       '</div>';
 
-    // 집중듣기 검색 화면: 다음 입력에 미리 채워 둘 들린 시간 (시간/분 + 빠른 버튼)
+    // 집중듣기·흘려듣기 검색 화면: 다음 입력에 미리 채워 둘 들린 시간 (시간/분 + 빠른 버튼)
+    // 흘려듣기도 제목을 새로 적어 담을 때 시간이 있어야 저장되므로 같은 시간칸을 보여 준다.
     var timeRow = '';
-    if (area === 'focus') {
+    if (area === 'focus' || area === 'passive') {
       var m = Math.max(0, Math.round(Number(ui.bwListen.minutes) || 0));
       var needTime = !m && !!R.normIsbn(ui.bwQ);
       timeRow = '<div class="bw-timerow' + (needTime ? ' need' : '') + '">' +
@@ -1996,7 +2021,8 @@
 
   /* ── My기록 ─────────────────────────── */
 
-  function bwMyHtml() {
+  function bwMyHtml(area) {
+    if (area === 'passive') return bwPassiveMyHtml();
     var S = R.state;
     var st = R.bookStats();
     var goalKo = Math.max(1, S.settings.goalKo);
@@ -2029,6 +2055,180 @@
         '<button type="button" class="btn block" style="margin-top:10px" data-act="goto-stats">📊 통계 화면에서 더 자세히</button>' +
       '</div>' +
     '</div>';
+  }
+
+  /* ── 흘려듣기 My기록 ─────────────────────────
+     학년도(3월~다음 해 2월)의 흘려듣기 시간을 월별 막대 · 단계별(JD10~JD1·JD-) · 영역별 표로 모은다.
+     숫자는 모두 이 기기의 들은목록(state.listening 의 passive 기록 — 직접 입력 + 영어 흘려듣기 TV 에서 온 items)에서
+     그때그때 집계한다(개인 기록을 코드에 적어 두지 않는다). */
+
+  function bwAyMonths(year) {
+    var out = [];
+    for (var i = 0; i < 12; i++) {
+      var m = ((3 + i - 1) % 12) + 1;
+      var y = m >= 3 ? year : year + 1;
+      out.push({ ym: y + '-' + (m < 10 ? '0' : '') + m, y: y, m: m, label: m + '월', days: new Date(y, m, 0).getDate() });
+    }
+    return out;
+  }
+
+  function bwPassiveData(year) {
+    var months = bwAyMonths(year);
+    var idxByYm = {};
+    months.forEach(function (mo, i) { idxByYm[mo.ym] = i; });
+    var levels = ['JD10', 'JD9', 'JD8', 'JD7', 'JD6', 'JD5', 'JD4', 'JD3', 'JD2', 'JD1', 'JD-'];
+    var areas = (R.ENJOY_AREAS || []).slice();
+    function zero() { var a = []; for (var i = 0; i < 12; i++) a.push(0); return a; }
+    var data = { months: months, levels: levels, areas: areas, byLevel: {}, byArea: {}, other: zero(), total: zero(), count: 0 };
+    levels.forEach(function (lv) { data.byLevel[lv] = zero(); });
+    areas.forEach(function (ar) { data.byArea[ar] = zero(); });
+    (R.state.listening || []).forEach(function (l) {
+      if (!l || l.type !== 'passive') return;
+      var i = idxByYm[R.monthKey(l.date)];
+      if (i == null) return;
+      data.count += 1;
+      var items = (l.items && l.items.length) ? l.items : null;
+      var area = (l.category && areas.indexOf(l.category) >= 0) ? l.category : '';
+      function add(lv, sec) {
+        if (!(sec > 0)) return;
+        if (levels.indexOf(lv) < 0) lv = 'JD-';
+        data.byLevel[lv][i] += sec;
+        data.total[i] += sec;
+        if (area) data.byArea[area][i] += sec; else data.other[i] += sec;
+      }
+      if (items) {
+        items.forEach(function (it) {
+          var lv = (it.level && it.level !== 'ADD') ? String(it.level).toUpperCase() : 'JD-';
+          add(lv, Number(it.seconds) || 0);
+        });
+      } else {
+        var lv2 = (l.level && /^JD\d{1,2}$/.test(l.level)) ? l.level : 'JD-';
+        add(lv2, (Number(l.minutes) || 0) * 60);
+      }
+    });
+    return data;
+  }
+
+  // '5h53m' · '42m' · '-' (0이면 -)
+  function bwFmtHm(sec) {
+    var s = Math.round(Number(sec) || 0);
+    if (s <= 0) return '-';
+    var m = Math.round(s / 60);
+    if (m < 60) return m + 'm';
+    var h = Math.floor(m / 60), mm = m % 60;
+    return h + 'h' + (mm ? (mm < 10 ? '0' : '') + mm + 'm' : '');
+  }
+
+  function bwPassiveChartHtml(data) {
+    var max = Math.max.apply(null, data.total.concat([1]));
+    return '<div class="bwmy-chart" role="img" aria-label="월별 흘려듣기 시간 막대그래프">' +
+      data.months.map(function (mo, i) {
+        var sec = data.total[i];
+        var h = sec > 0 ? Math.max(4, Math.round(sec / max * 100)) : 0;
+        return '<div class="bwmy-col' + (sec > 0 ? ' on' : '') + '" title="' + mo.y + '년 ' + mo.m + '월 ' + R.fmtMinShort(Math.round(sec / 60)) + '">' +
+          '<div class="bwmy-v">' + (sec > 0 ? '<span>' + bwFmtHm(sec) + '</span>' : '') + '</div>' +
+          '<div class="bwmy-track"><i style="height:' + h + '%"></i></div>' +
+          '<div class="bwmy-m">' + mo.label + '</div>' +
+        '</div>';
+      }).join('') +
+    '</div>';
+  }
+
+  function bwPassiveTableHtml(data, rowDefs, byMap, footing) {
+    var months = data.months;
+    var years = [];
+    months.forEach(function (mo) {
+      var last = years[years.length - 1];
+      if (!last || last.y !== mo.y) years.push({ y: mo.y, n: 1 }); else last.n += 1;
+    });
+    function sum(arr) { return arr.reduce(function (a, b) { return a + b; }, 0); }
+    var head = '<tr><th rowspan="2">' + (footing.label) + '</th>' +
+        years.map(function (yy) { return '<th colspan="' + yy.n + '">' + yy.y + '년</th>'; }).join('') +
+        '<th rowspan="2">계<br>(시간)</th></tr>' +
+      '<tr>' + months.map(function (mo) { return '<th>' + mo.label + '</th>'; }).join('') + '</tr>';
+    var body = rowDefs.map(function (rd) {
+      var arr = byMap[rd.key] || [];
+      var tot = sum(arr);
+      return '<tr><th>' + R.esc(rd.label) + '</th>' +
+        months.map(function (mo, i) {
+          var sec = arr[i] || 0;
+          return sec > 0 ? '<td class="n">' + bwFmtHm(sec) + '</td>' : '<td class="z">-</td>';
+        }).join('') +
+        '<td class="sum">' + bwFmtHm(tot) + '</td></tr>';
+    }).join('');
+    var foot = footing.rows.map(function (fr) {
+      return '<tr class="' + (fr.cls || 'sum') + '"><th>' + R.esc(fr.label) + '</th>' +
+        fr.cells.map(function (v) { return '<td' + (v.cls ? ' class="' + v.cls + '"' : '') + '>' + v.txt + '</td>'; }).join('') +
+        '<td class="sum">' + (fr.total || '-') + '</td></tr>';
+    }).join('');
+    return '<div class="bw-tblwrap bwmy-tbl"><table><thead>' + head + '</thead><tbody>' + body + foot + '</tbody></table></div>';
+  }
+
+  function bwPassiveMyHtml() {
+    var S = R.state;
+    var curY = R.academicYearOf(R.todayStr());
+    // 학년도 목록 — 지금 학년도 + 들은 기록이 있는 학년도
+    var years = {};
+    years[curY] = 1;
+    (S.listening || []).forEach(function (l) {
+      if (l && l.type === 'passive' && R.isValidIso(l.date)) years[R.academicYearOf(l.date)] = 1;
+    });
+    var yList = Object.keys(years).map(Number).sort(function (a, b) { return b - a; });
+    var year = Number(ui.bwMyYear) || curY;
+    if (yList.indexOf(year) < 0) year = curY;
+    var data = bwPassiveData(year);
+    var months = data.months;
+    function sum(arr) { return arr.reduce(function (a, b) { return a + b; }, 0); }
+    var grandSec = sum(data.total);
+    var grandMin = Math.round(grandSec / 60);
+
+    var yearSel = '<label class="bwmy-year"><span>학년도</span>' +
+      '<select id="bwMyYear" aria-label="학년도 선택">' +
+        yList.map(function (y) {
+          return '<option value="' + y + '"' + (y === year ? ' selected' : '') + '>' + y + '학년도 (' + y + '.3 ~ ' + (y + 1) + '.2)</option>';
+        }).join('') +
+      '</select></label>';
+
+    var totalDays = months.reduce(function (a, mo) { return a + mo.days; }, 0);
+
+    // 1) 월별 막대
+    var chartCard = '<div class="card bwmy-card">' +
+        '<div class="card-title"><h3>■ 흘려듣기 시간</h3>' + yearSel + '</div>' +
+        '<p class="tiny muted bwmy-sub">' + year + '학년도(' + year + '.3 ~ ' + (year + 1) + '.2) · 모두 ' + data.count + '건 · ' + R.fmtMinShort(grandMin) + '</p>' +
+        (grandSec > 0 ? bwPassiveChartHtml(data) : emptyBox('🎵', '이 학년도에는 아직 흘려듣기 기록이 없어요. <b>입력</b>에서 영상·시간을 담으면 여기에 쌓여요.')) +
+      '</div>';
+
+    // 2) 단계별 보기
+    var levelFoot = [
+      { label: '총시간', cls: 'sum', cells: data.total.map(function (s) { return { txt: bwFmtHm(s), cls: s > 0 ? 'n' : 'z' }; }), total: bwFmtHm(grandSec) },
+      { label: '일평균 시간', cls: 'avg', cells: data.total.map(function (s, i) { return { txt: s > 0 ? R.fmtMinShort(Math.round(s / 60 / months[i].days)) : '-', cls: s > 0 ? 'n' : 'z' }; }), total: grandSec > 0 ? R.fmtMinShort(Math.round(grandMin / totalDays)) : '-' }
+    ];
+    var levelRows = data.levels.map(function (lv) { return { key: lv, label: lv }; });
+    var levelCard = (grandSec > 0 || data.count)
+      ? '<div class="card bwmy-card">' +
+          '<div class="card-title"><h3>■ 흘려듣기 단계별 보기</h3><span class="hint">단위: 시간</span></div>' +
+          bwPassiveTableHtml(data, levelRows, data.byLevel, { label: '단계', rows: levelFoot }) +
+          '<p class="tiny muted bwmy-sub">영어 흘려듣기 TV 에서 온 기록은 영상마다의 단계(JD3~JD6)·시간을, 직접 적은 기록은 적은 단계(없으면 JD-)를 셉니다.</p>' +
+        '</div>'
+      : '';
+
+    // 3) 영역별 보기
+    var areaRows = data.areas.map(function (ar) { return { key: ar, label: ar }; });
+    var hasOther = sum(data.other) > 0;
+    if (hasOther) areaRows.push({ key: '__other', label: '미분류' });
+    var areaMap = {};
+    data.areas.forEach(function (ar) { areaMap[ar] = data.byArea[ar]; });
+    areaMap['__other'] = data.other;
+    var areaFoot = [{ label: '계', cls: 'sum', cells: data.total.map(function (s) { return { txt: bwFmtHm(s), cls: s > 0 ? 'n' : 'z' }; }), total: bwFmtHm(grandSec) }];
+    var areaCard = (grandSec > 0 || data.count)
+      ? '<div class="card bwmy-card">' +
+          '<div class="card-title"><h3>■ 흘려듣기 영역별 보기</h3><span class="hint">단위: 시간</span></div>' +
+          bwPassiveTableHtml(data, areaRows, areaMap, { label: '영역', rows: areaFoot }) +
+          '<p class="tiny muted bwmy-sub">영역은 흘려듣기 입력칸에서 책·영상에 맞게 고를 수 있어요. 안 고른 기록은 미분류로 보여요.</p>' +
+        '</div>'
+      : '';
+
+    return '<div class="bw-my bw-my-passive">' + chartCard + levelCard + areaCard + '</div>';
   }
 
   /* ── 도전! ─────────────────────────── */
@@ -2909,6 +3109,9 @@
      제목만 직접 적어 저장하면 다음부터 그 ISBN으로 바로 불러온다. */
 
   var SCAN_CDN = 'https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js';
+  // 사진 바코드 읽기 보강용 ZXing(TRY_HARDER) — 사진을 찍었을 때만 필요할 때 불러온다
+  var ZXING_CDN = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
+  var zxingState = { promise: null };
   var ISBN_HINT_DEFAULT = '책 뒤쪽 바코드를 찍거나 ISBN을 적고 <b>ISBN 찾기</b>를 누르면 제목·지은이·쪽수를 찾아 채워요.';
 
   var isbnState = { seq: 0, busy: false, lastIsbn: '', lastFilled: {} };
@@ -2920,7 +3123,8 @@
     cameraId: '',       // 지금 열려 있는 카메라 deviceId (getCameras 로 열었을 때)
     torch: false,       // 🔦 손전등 켜짐 여부
     torchOk: '',        // '' 아직 모름 · 'yes' 지원 · 'no' 지원 안 함
-    target: ''          // 'bw' 이면 책벌레 입력 화면으로 결과를 보낸다
+    target: '',         // 'bw' 이면 책벌레 입력 화면으로, 'note' 면 학습노트 카드 검색칸으로 결과를 보낸다
+    noteCat: ''         // 'note' 일 때 결과를 보낼 학습노트 카드의 data-cat
   };
 
   function isbnInputEl() { return $(fieldIds().isbn); }
@@ -3149,6 +3353,8 @@
     scanResetStage();
     scanState.tier = '';
     scanState.starting = false;
+    scanState.target = '';
+    scanState.noteCat = '';
     scanMsg('');
   }
 
@@ -3433,12 +3639,201 @@
     else startHtml5Scan();
   }
 
+  /* ── 📷 사진에서 바코드 읽기 (여러 번 쪼개고 다듬어 다시 찾기) ──
+     사진 한 장에 바코드가 작게 찍혔거나 테이프·빛반사·그림자가 있어도 읽히도록:
+     ① 원본·축소본  ② 가운데·좌우 중간·위아래 띠  ③ 3×3 격자 타일(슬라이딩) 로 쪼개서
+     ②③에는 지역 평균을 빼는 하이패스(대비 강조)를 입혀 회색조로 바꾸고 ZXing(TRY_HARDER)으로 읽는다.
+     EAN-13(978/979)을 먼저 보고, 10·13자리 ISBN이 나오면 바로 돌려준다. */
+
+  function loadZxingLib() {
+    if (typeof window !== 'undefined' && window.ZXing) return Promise.resolve(window.ZXing);
+    if (!zxingState.promise) {
+      zxingState.promise = new Promise(function (resolve, reject) {
+        var s = document.createElement('script');
+        s.src = ZXING_CDN;
+        s.async = true;
+        s.onload = function () { resolve(window.ZXing || null); };
+        s.onerror = function () { reject(new Error('cdn')); };
+        document.head.appendChild(s);
+      });
+    }
+    return zxingState.promise.catch(function (e) { zxingState.promise = null; throw e; });
+  }
+
+  function barcGray(data, w, h) {
+    var out = new Float32Array(w * h);
+    var p = 0;
+    for (var i = 0; i < w * h; i++, p += 4) {
+      out[i] = data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114;
+    }
+    return out;
+  }
+
+  // 박스 블러 평균(적분 영상) — 반경 r 안의 밝기 평균
+  function barcBoxMean(src, w, h, r) {
+    var W = w + 1;
+    var sum = new Float64Array(W * (h + 1));
+    var x, y;
+    for (y = 0; y < h; y++) {
+      var row = 0;
+      for (x = 0; x < w; x++) {
+        row += src[y * w + x];
+        sum[(y + 1) * W + (x + 1)] = sum[y * W + (x + 1)] + row;
+      }
+    }
+    var out = new Float32Array(w * h);
+    for (y = 0; y < h; y++) {
+      var y0 = Math.max(0, y - r), y1 = Math.min(h - 1, y + r);
+      for (x = 0; x < w; x++) {
+        var x0 = Math.max(0, x - r), x1 = Math.min(w - 1, x + r);
+        var a = sum[(y1 + 1) * W + (x1 + 1)] - sum[y0 * W + (x1 + 1)] - sum[(y1 + 1) * W + x0] + sum[y0 * W + x0];
+        out[y * w + x] = a / ((y1 - y0 + 1) * (x1 - x0 + 1));
+      }
+    }
+    return out;
+  }
+
+  // 지역 평균 빼기(하이패스) — 빛반사·그림자·종이색 차이를 지우고 막대 대비를 살린다
+  function barcHighpass(gray, w, h, r, gain) {
+    var m = barcBoxMean(gray, w, h, r);
+    var out = new Uint8ClampedArray(w * h);
+    for (var i = 0; i < w * h; i++) out[i] = 128 + (gray[i] - m[i]) * gain;
+    return out;
+  }
+
+  // 사진의 영역(sx,sy,sw,sh: 원본 픽셀)을 outW 폭으로 그려 → 하이패스(대비 강조) → 캔버스
+  function barcPrepCanvas(img, sx, sy, sw, sh, outW, r, gain) {
+    var W0 = img.naturalWidth || img.width, H0 = img.naturalHeight || img.height;
+    sx = Math.max(0, Math.min(W0 - 1, sx)); sy = Math.max(0, Math.min(H0 - 1, sy));
+    sw = Math.max(8, Math.min(W0 - sx, sw)); sh = Math.max(8, Math.min(H0 - sy, sh));
+    var outH = Math.max(1, Math.round(sh * outW / sw));
+    var c = document.createElement('canvas');
+    c.width = outW; c.height = outH;
+    var ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
+    if (!r) return c;
+    var id = ctx.getImageData(0, 0, outW, outH);
+    var gray = barcGray(id.data, outW, outH);
+    var hp = barcHighpass(gray, outW, outH, r, gain);
+    for (var i = 0, p = 0; i < outW * outH; i++, p += 4) {
+      id.data[p] = id.data[p + 1] = id.data[p + 2] = hp[i];
+      id.data[p + 3] = 255;
+    }
+    ctx.putImageData(id, 0, 0);
+    return c;
+  }
+
+  function barcDecodeCanvas(canvas, Z) {
+    if (!canvas || !Z) return '';
+    try {
+      var hints = new Map();
+      hints.set(Z.DecodeHintType.TRY_HARDER, true);
+      hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A]);
+      var reader = new Z.MultiFormatReader();
+      reader.setHints(hints);
+      var src = new Z.HTMLCanvasElementLuminanceSource(canvas);
+      var bmp = new Z.BinaryBitmap(new Z.HybridBinarizer(src));
+      var res = reader.decodeWithState(bmp);
+      return res && res.getText ? String(res.getText()) : '';
+    } catch (e) { return ''; }
+  }
+
+  // 사진 사진에서 시도할 영역 목록 — 전체(축소) → 가운데·좌우·띠 → 3×3 타일 → 2×2 판
+  function barcPhotoPasses() {
+    var list = [
+      { x: 0, y: 0, w: 1, h: 1, r: 0, gain: 1 },              // 원본(축소본)
+      { x: 0.2, y: 0.2, w: 0.6, h: 0.6, r: 25, gain: 1.5 },   // 가운데
+      { x: 0, y: 0.25, w: 0.6, h: 0.5, r: 25, gain: 1.5 },     // 왼쪽 가운데
+      { x: 0.4, y: 0.25, w: 0.6, h: 0.5, r: 25, gain: 1.5 },   // 오른쪽 가운데
+      { x: 0.05, y: 0.25, w: 0.9, h: 0.5, r: 41, gain: 2.0 },  // 가운데 가로 띠
+      { x: 0.05, y: 0.45, w: 0.9, h: 0.5, r: 25, gain: 1.5 }   // 아래쪽 가로 띠
+    ];
+    var gy, gx;
+    for (gy = 0; gy < 3; gy++) {
+      for (gx = 0; gx < 3; gx++) {
+        list.push({ x: gx / 3, y: gy / 3, w: 1 / 3, h: 1 / 3, r: 25, gain: 1.5 });
+      }
+    }
+    for (gy = 0; gy < 2; gy++) {
+      for (gx = 0; gx < 2; gx++) {
+        list.push({ x: gx * 0.5, y: gy * 0.5, w: 0.5, h: 0.5, r: 41, gain: 2.0 });
+      }
+    }
+    return list;
+  }
+
+  // 사진에서 단계별로 바코드를 찾는다 — 찾은 ISBN(문자열) 또는 '' 을 돌려준다
+  function scanPhotoDeep(file) {
+    var loadImg = new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () { resolve({ img: img, url: url }); };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('image')); };
+      img.src = url;
+    });
+    return loadImg.then(function (got) {
+      var img = got.img;
+      var W0 = img.naturalWidth || img.width, H0 = img.naturalHeight || img.height;
+      var passes = barcPhotoPasses();
+      var idx = 0;
+      // ① 브라우저 BarcodeDetector 가 있으면 먼저 (안드로이드 크롬 등) — 없으면 건너뜀
+      var detTry = Promise.resolve('');
+      if (typeof window !== 'undefined' && 'BarcodeDetector' in window && typeof window.BarcodeDetector === 'function') {
+        try {
+          var det = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a'] });
+          var c0 = barcPrepCanvas(img, 0, 0, W0, H0, Math.min(1400, Math.max(800, W0)), 0, 1);
+          detTry = Promise.resolve(det.detect(c0)).then(function (codes) {
+            var list = codes || [];
+            for (var i = 0; i < list.length; i++) {
+              var n = isbnFromCode(list[i] && list[i].rawValue);
+              if (n) return n;
+            }
+            return '';
+          }).catch(function () { return ''; });
+        } catch (e) { detTry = Promise.resolve(''); }
+      }
+      return detTry.then(function (hit) {
+        if (hit) return hit;
+        return loadZxingLib().then(function (Z) {
+          if (!Z) return '';
+          return new Promise(function (resolve) {
+            function step() {
+              if (idx >= passes.length) { resolve(''); return; }
+              var p = passes[idx];
+              idx += 1;
+              if (idx > 1) scanMsg('사진에서 바코드를 찾는 중… (' + idx + '/' + passes.length + ')');
+              var sw = p.w * W0, sh = p.h * H0;
+              var longSide = Math.max(sw, sh);
+              var outLong = longSide < 900 ? Math.min(1300, Math.round(longSide * 2)) : 1100;
+              var outW = Math.max(240, Math.round(outLong * (sw >= sh ? 1 : sw / sh)));
+              var cv, text = '';
+              try {
+                cv = barcPrepCanvas(img, p.x * W0, p.y * H0, sw, sh, outW, p.r, p.gain);
+                text = barcDecodeCanvas(cv, Z);
+              } catch (e) { text = ''; }
+              var n = isbnFromCode(text);
+              if (n) { resolve(n); return; }
+              setTimeout(step, 0);   // 화면의 '찾는 중…' 글씨가 바뀌도록 잠깐 쉰다
+            }
+            step();
+          });
+        }, function () { return ''; });   // ZXing 을 못 불러오면 여기서는 포기
+      }).then(function (isbn) {
+        try { URL.revokeObjectURL(got.url); } catch (e) { /* 무시 */ }
+        return isbn || '';
+      });
+    }, function () { return ''; });
+  }
+
   /* 인앱 브라우저·카메라 권한 거부에서도 되는 길 — 찍어 둔 사진에서 바코드를 읽는다.
-     Html5Qrcode.scanFile 은 <input type="file" accept="image/*" capture="environment"> 로 받은
-     파일을 카메라 스캔과 똑같이 ISBN 으로 바꿔 준다. */
+     Html5Qrcode.scanFile 로 먼저 읽고(깨끗한 사진), 못 읽으면 여러 영역·대비 강조로 다시 읽는다. */
   function scanPhoto(file) {
     if (!file) return Promise.resolve(false);
-    scanMsg('사진에서 바코드를 읽는 중…');
+    scanMsg('사진에서 바코드를 찾는 중…');
     scanTorchReset();
     scanStopCamera();
     return scanStopHtml5().then(function () {
@@ -3467,18 +3862,25 @@
       });
     }).then(function (text) {
       var isbn = isbnFromCode(text);
-      if (!isbn) {
-        scanMsg('사진에서 ISBN 바코드를 찾지 못했어요. 바코드가 크게 보이게 다시 찍어 주세요.', 'warn');
+      if (isbn) { scanFound(isbn); return true; }
+      // 깨끗한 사진에서 못 읽었어요 → 여러 영역으로 쪼개 대비를 살려 다시 찾는다
+      scanMsg('사진에서 바코드를 찾는 중… 조금만 기다려 주세요');
+      return scanPhotoDeep(file).then(function (deepIsbn) {
+        if (deepIsbn) { scanFound(deepIsbn); return true; }
+        scanMsg('사진에서 ISBN 바코드를 찾지 못했어요. 바코드를 가까이·크게 찍고, 빛반사·테이프 반사는 피해서 한 번 더 찍어 주세요. 책 뒤 ISBN 13자리를 직접 쳐도 돼요.', 'warn');
         return false;
-      }
-      scanFound(isbn);
-      return true;
+      });
     }, function (err) {
       if (typeof window.Html5Qrcode === 'undefined') scanState.libPromise = null;  // 다음에 다시 받아 온다
-      scanMsg(/sdk|cannot load|cdn/i.test(errText(err))
+      var msg = /sdk|cannot load|cdn/i.test(errText(err))
         ? '바코드 읽기 도구를 불러오지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.'
-        : '사진에서 바코드를 읽지 못했어요. 바코드가 크게 보이게 다시 찍어 주세요.', 'warn');
-      return false;
+        : '사진에서 바코드를 읽지 못했어요. 바코드가 크게 보이게 다시 찍어 주세요.';
+      // 도구를 못 불러와도 사진을 쪼개 다시 찾아 본다
+      return scanPhotoDeep(file).then(function (deepIsbn) {
+        if (deepIsbn) { scanFound(deepIsbn); return true; }
+        scanMsg(msg + ' 빛반사·테이프 반사는 피해서 다시 찍어 보세요. ISBN 13자리를 직접 쳐도 돼요.', 'warn');
+        return false;
+      });
     });
   }
 
@@ -3491,6 +3893,26 @@
       setTimeout(closeScanner, 220);
       render();
       bwSearch();
+      return;
+    }
+    // 학습노트 카드 검색창의 📷 — 그 카드의 검색칸에 ISBN을 넣고 바로 찾아 보여 준다
+    if (scanState.target === 'note') {
+      var ncat = scanState.noteCat || '';
+      scanState.target = '';
+      scanState.noteCat = '';
+      scanFlash('ISBN ' + isbn + ' 을(를) 읽었어요');
+      setTimeout(closeScanner, 220);
+      var ncard = document.querySelector('.note-card[data-cat="' + ncat + '"]');
+      if (ncard) {
+        var nbox = $('.note-findbox', ncard);
+        var nin = $('.note-find-in', nbox);
+        if (nbox && nin) {
+          nbox.hidden = false;
+          nin.value = isbn;
+          noteFindRender(nin);
+          noteFindReveal(nbox);
+        }
+      }
       return;
     }
     var el = isbnInputEl();
@@ -4270,6 +4692,9 @@
         '<div class="field"><label for="mdDate">날짜</label><input type="date" id="mdDate" name="date" value="' + R.esc(v.date) + '"></div>' +
       '</div>' +
       '<div class="field"><label for="mdTitle">제목</label><input type="text" id="mdTitle" name="title" maxlength="120" value="' + R.esc(v.title) + '"></div>' +
+      '<div class="field"><label for="mdArea">영역 (흘려듣기)</label><select id="mdArea" name="category"><option value="">선택 안 함</option>' +
+        (R.ENJOY_AREAS || []).map(function (a) { return '<option value="' + R.esc(a) + '"' + (v.category === a ? ' selected' : '') + '>' + R.esc(a) + '</option>'; }).join('') +
+      '</select></div>' +
       '<div class="field"><span class="field-label">평가</span><div class="rate-row">' + R.RATES.map(function (r) {
         return '<label class="rate-opt"><input type="radio" name="rating" value="' + r.v + '"' + (v.rating === r.v ? ' checked' : '') + '><span><span class="face">' + r.face + '</span>' + r.label + '</span></label>';
       }).join('') + '</div></div>' +
@@ -6463,8 +6888,13 @@
       '<div class="note-editor" contenteditable="true" role="textbox" aria-multiline="true" data-ph="' + R.esc(def.ph || '내용을 입력해 주세요') + '">' + (c.html || '') + '</div>' +
       '<div class="note-photos">' + notePhotosHtml(c.photos) + '</div>' +
       '<div class="note-findbox" hidden>' +
-        '<div class="ac-wrap">' +
-          '<input type="text" class="note-find-in" placeholder="내 기록·책장·책 목록에서 찾기" aria-label="책 검색어" autocomplete="off">' +
+        '<div class="note-find-row">' +
+          '<input type="text" class="note-find-in" placeholder="책 제목·지은이·ISBN (또는 📷)" aria-label="책 검색어" autocomplete="off" enterkeyhint="search">' +
+          '<button type="button" class="nf-go" data-act="note-find-go">🔎 검색</button>' +
+        '</div>' +
+        '<div class="note-find-acts">' +
+          '<button type="button" class="nf-scan" data-act="note-find-scan">📷 바코드로 찾기</button>' +
+          '<span class="nf-hint">책을 누르면 바로 위 칸에 들어가요</span>' +
         '</div>' +
         '<div class="note-find-list"></div>' +
       '</div>' +
@@ -6865,25 +7295,110 @@
     noteMarkDirty();
   }
 
+  /* 검색창(🔍)에서 쓰는 도우미 — 카드의 과목에 맞는 언어·듣기 종류를 고른다 */
+  function noteFindCardLang(card) {
+    var cat = card ? card.getAttribute('data-cat') : '';
+    if (cat === '한글책읽기') return 'ko';
+    if (cat === '영어책' || cat === '리딩' || cat === '보카' || cat === '흘듣' || cat === '집듣' || cat === R.LEGACY_ENGLISH) return 'en';
+    return '';
+  }
+  function noteFindListenType(card) {
+    var cat = card ? card.getAttribute('data-cat') : '';
+    if (cat === '흘듣') return 'passive';
+    if (cat === '집듣') return 'focus';
+    return '';
+  }
+  // 그 영역에서 전에 들은 제목 (책벌레 들은목록·학습노트에 담긴 listening 기록에서)
+  function noteListenCandidates(q, type, limit) {
+    var key = R.titleKey(q || '');
+    var ql = String(q || '').toLowerCase().replace(/\s+/g, '');
+    var seen = {}, out = [];
+    R.state.listening.filter(function (l) { return l.type === type; })
+      .slice().sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || (b.minutes || 0) - (a.minutes || 0); })
+      .forEach(function (l) {
+        var t = String(l.title || '').trim();
+        if (!t) return;
+        var k = R.titleKey(t);
+        if (!k || seen[k]) return;
+        if (key || ql) {
+          var hit = k.indexOf(key) >= 0 || (ql && t.toLowerCase().replace(/\s+/g, '').indexOf(ql) >= 0);
+          if (!hit) return;
+        }
+        seen[k] = 1;
+        var rows = R.state.listening.filter(function (x) { return x.type === type && R.titleKey(x.title) === k; });
+        out.push({ title: t, listen: true, level: l.level || '', minutes: R.sum(rows, function (x) { return x.minutes; }), n: rows.length });
+      });
+    return out.slice(0, limit || 6);
+  }
+  // 후보 한 줄 — 탭하면 data-* 값을 그대로 메모 칸에 넣는다
+  function noteFindItemHtml(it) {
+    var tag = it.tag || '';
+    var meta = [it.level, it.pages ? it.pages + '쪽' : '', it.author || '', it.minutes ? R.fmtMinShort(it.minutes) : '', it.reading ? '읽는 중' : ''].filter(Boolean).join(' · ');
+    return '<button type="button" class="nf-item" data-act="note-find-pick" data-title="' + R.esc(it.title) + '"' +
+      ' data-level="' + R.esc(it.level || '') + '" data-pages="' + (it.pages || '') + '"' +
+      (tag ? ' data-tag="' + R.esc(tag) + '"' : '') + '>' +
+      '<span class="t">' + (it.listen ? '🎧 ' : '') + R.esc(it.title) + '</span>' +
+      (meta ? '<span class="m">' + R.esc(meta) + '</span>' : '') +
+    '</button>';
+  }
+  function noteFindCatalogHtml(entries) {
+    return (entries || []).map(function (e) {
+      return noteFindItemHtml({ title: e.title, level: e.level || '', pages: e.pages || 0, author: e.author || '', reading: !!e.reading });
+    }).join('');
+  }
+
+  /* 검색 결과·안내를 그린다. 빈 검색어일 때도 최근 책/들은 제목 후보와 안내를 바로 보여 준다. */
   function noteFindRender(input) {
     var card = input.closest ? input.closest('.note-card') : null;
     var list = card ? $('.note-find-list', card) : null;
     if (!list) return;
     var q = String(input.value || '').trim();
-    if (!q) { list.innerHTML = '<p class="tiny muted nf-empty">제목·지은이로 찾아보세요.</p>'; return; }
-    var items = R.searchCatalog(q, 6);
-    if (!items.length) {
-      list.innerHTML = '<p class="tiny muted nf-empty">찾는 책이 없어요. 책벌레에 먼저 담아 두면 여기서 바로 넣을 수 있어요.</p>';
+    var lang = noteFindCardLang(card);
+    var ltype = noteFindListenType(card);
+    if (!q) {
+      var recent = R.searchCatalogSmart('', 4, lang);
+      var lis = ltype ? noteListenCandidates('', ltype, 4) : [];
+      var out = '<p class="nf-guide">책 제목·지은이·ISBN을 입력하거나 <b>📷 바코드로 찾기</b>를 눌러 보세요.</p>';
+      if (lis.length) {
+        out += '<div class="nf-sec">최근 ' + (ltype === 'passive' ? '흘려들었던' : '집중들었던') + ' 제목</div>' +
+          lis.map(noteFindItemHtml).join('');
+      }
+      if (recent.length) {
+        out += '<div class="nf-sec">' + (lang === 'en' ? '최근 읽은 영어책' : lang === 'ko' ? '최근 읽은 한글책' : '최근 읽은 책') + '</div>' +
+          noteFindCatalogHtml(recent);
+      }
+      list.innerHTML = out;
       return;
     }
-    list.innerHTML = items.map(function (e) {
-      var meta = [e.level, e.pages ? e.pages + '쪽' : '', e.author || ''].filter(Boolean).join(' · ');
-      return '<button type="button" class="nf-item" data-act="note-find-pick" data-title="' + R.esc(e.title) + '"' +
-        ' data-level="' + R.esc(e.level) + '" data-pages="' + (e.pages || '') + '">' +
-        '<span class="t">' + R.esc(e.title) + '</span>' +
-        (meta ? '<span class="m">' + R.esc(meta) + '</span>' : '') +
-      '</button>';
-    }).join('');
+    var entries = R.searchCatalogSmart(q, ltype ? 4 : 8, lang);
+    var hits = [];
+    if (ltype) {
+      noteListenCandidates(q, ltype, 4).forEach(function (l) {
+        hits.push({ title: l.title, listen: true, level: l.level, pages: 0, author: '', minutes: l.minutes });
+      });
+    }
+    entries.forEach(function (e) {
+      var dup = hits.some(function (h) { return R.titleKey(h.title) === R.titleKey(e.title); });
+      if (dup) return;
+      hits.push({ title: e.title, level: e.level || '', pages: e.pages || 0, author: e.author || '', reading: !!e.reading });
+    });
+    hits = hits.slice(0, 8);
+    if (!hits.length) {
+      list.innerHTML = '<p class="tiny muted nf-empty">“' + R.esc(q) + '” — 내 기록·책장·책 목록에서 찾지 못했어요.</p>' +
+        '<p class="nf-guide">책벌레에 먼저 담아 두면 여기서 바로 고를 수 있어요. 바코드 숫자(ISBN 13자리)로도 찾아요.</p>';
+      return;
+    }
+    list.innerHTML = '<div class="nf-sec">검색 결과 ' + hits.length + '개</div>' + hits.map(noteFindItemHtml).join('');
+  }
+
+  /* 검색칸과 결과가 iOS 키보드에 가리지 않게 검색칸을 화면 맨 위로 올린다 */
+  function noteFindReveal(box) {
+    if (!box || box.hidden) return;
+    var move = function () {
+      try { box.scrollIntoView({ block: 'start', behavior: 'auto' }); } catch (e) { try { box.scrollIntoView(); } catch (e2) { /* 무시 */ } }
+    };
+    move();
+    setTimeout(move, 320);
   }
 
   function noteInsertBook(btn) {
@@ -6893,8 +7408,10 @@
     var title = btn.getAttribute('data-title') || '';
     var level = btn.getAttribute('data-level') || '';
     var pages = btn.getAttribute('data-pages') || '';
+    var tag = btn.getAttribute('data-tag') || '';
     if (!ed || !title) return;
-    ed.insertAdjacentHTML('beforeend', '<div class="nrow"><span class="ntag">' + R.esc('[' + (level || '책') + ']') +
+    if (!tag) tag = '[' + (level || '책') + ']';
+    ed.insertAdjacentHTML('beforeend', '<div class="nrow"><span class="ntag">' + R.esc(tag) +
       '</span> <span>' + R.esc(title) + '</span>' + (pages ? ' <span class="nl">' + R.esc(pages) + '쪽</span>' : '') + '</div>');
     var fb = $('.note-findbox', card);
     if (fb) fb.hidden = true;
@@ -9114,8 +9631,25 @@
       if (fBox) {
         fBox.hidden = !fBox.hidden;
         var fIn = $('.note-find-in', fBox);
-        if (fIn && !fBox.hidden) fIn.focus();
+        if (fIn && !fBox.hidden) {
+          noteFindRender(fIn);
+          noteFindReveal(fBox);
+          try { fIn.focus({ preventScroll: true }); } catch (e) { fIn.focus(); }
+        }
       }
+      return;
+    }
+    if (act === 'note-find-go') {
+      var gCard = btn.closest('.note-card');
+      var gIn = gCard ? $('.note-find-in', gCard) : null;
+      if (gIn) { noteFindRender(gIn); noteFindReveal(gCard ? $('.note-findbox', gCard) : null); }
+      return;
+    }
+    if (act === 'note-find-scan') {
+      var sCard = btn.closest('.note-card');
+      scanState.target = 'note';
+      scanState.noteCat = sCard ? (sCard.getAttribute('data-cat') || '') : '';
+      openScanner();
       return;
     }
     if (act === 'note-find-pick') { noteInsertBook(btn); return; }
@@ -9585,7 +10119,8 @@
         title: fn.get('title') || '',
         date: fn.get('date'),
         rating: fn.get('rating'),
-        memo: fn.get('memo') || ''
+        memo: fn.get('memo') || '',
+        category: fn.get('type') === 'passive' ? (fn.get('category') || '') : ''
       });
       if (!nrec.minutes) { toast('시간을 적어 주세요'); return; }
       if (!nrec.title) { toast('영상·오디오 제목을 적어 주세요'); return; }
@@ -9800,6 +10335,7 @@
     if (kind.indexOf('listen-edit') === 0) {
       var f6 = new FormData(form);
       var id6 = kind.split(':')[1];
+      var oldL6 = R.state.listening.filter(function (l) { return l.id === id6; })[0] || null;
       var upd = R.normListening({
         id: id6,
         type: f6.get('type') === 'passive' ? 'passive' : 'focus',
@@ -9807,7 +10343,11 @@
         title: f6.get('title'),
         date: f6.get('date'),
         rating: f6.get('rating'),
-        memo: f6.get('memo')
+        memo: f6.get('memo'),
+        category: f6.get('type') === 'passive' ? (f6.get('category') || '') : '',
+        extId: oldL6 ? oldL6.extId : '',
+        level: oldL6 ? oldL6.level : '',
+        items: oldL6 ? oldL6.items : null
       });
       if (!upd.minutes) { toast('시간을 적어 주세요'); return; }
       R.state.listening = R.state.listening.map(function (l) { return l.id === id6 ? upd : l; });
@@ -9918,6 +10458,7 @@
 
   function onChange(e) {
     var t = e.target;
+    if (t && t.id === 'bwMyYear') { ui.bwMyYear = Number(t.value) || R.academicYearOf(R.todayStr()); render(); return; }
     if (t && t.id === 'qtAddCat') { ui.questAddCat = t.value; return; }
     if (t && t.id === 'qtPhotoInput') { qtAddPhotos(t); return; }
     if (t && t.classList && t.classList.contains('qt-check')) { return; }
@@ -10219,6 +10760,15 @@
     });
     document.addEventListener('input', onInput);
 
+    /* 학습노트 검색칸에 커서가 들어오면(키보드가 올라오면) 검색칸을 위로 올려 결과가 가리지 않게 */
+    document.addEventListener('focusin', function (e) {
+      var ft = e.target;
+      if (ft && ft.classList && ft.classList.contains('note-find-in')) {
+        var fbox = ft.closest ? ft.closest('.note-findbox') : null;
+        if (fbox) noteFindReveal(fbox);
+      }
+    });
+
     $('#sheetClose').addEventListener('click', closeSheet);
     var scanCloseBtn = $('#scanClose');
     if (scanCloseBtn) scanCloseBtn.addEventListener('click', closeScanner);
@@ -10240,6 +10790,12 @@
       if (e.target && e.target.id === 'bwQ' && e.key === 'Enter') {
         e.preventDefault();
         bwSearch();
+        return;
+      }
+      if (e.target && e.target.classList && e.target.classList.contains('note-find-in') && e.key === 'Enter') {
+        e.preventDefault();
+        noteFindRender(e.target);
+        noteFindReveal(e.target.closest ? e.target.closest('.note-findbox') : null);
         return;
       }
       if (e.target && (e.target.id === 'bkIsbn' || e.target.id === 'shIsbn') && e.key === 'Enter') {
