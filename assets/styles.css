@@ -948,10 +948,43 @@ table.lv-table tr.total th, table.lv-table tr.total td {
 
 /* ── 📝 학습노트 쓰기 ─────────────────── */
 .seg.pane span { padding: 7px 12px; font-size: 13.5px; }
-.note-top { padding: 14px 14px 10px; }
+.note-top { padding: 12px 12px 12px; }
+
+/* ── 📅 학습노트 날짜 한 줄 · 달력 접기/열기 (기본 접힘) ── */
+.note-daybar { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.note-daynav {
+  display: inline-flex; align-items: center; justify-content: center; gap: 2px; flex: 0 0 auto;
+  min-height: 44px; min-width: 44px; padding: 0 9px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--bg); color: var(--ink-soft); font-size: 12.5px; font-weight: 700; white-space: nowrap;
+  cursor: pointer; touch-action: manipulation;
+  transition: background .15s ease, border-color .15s ease, transform .06s ease;
+}
+.note-daynav:hover { background: var(--bg-soft); }
+.note-daynav:active { transform: scale(.96); background: var(--primary-soft); }
+.note-daycur { display: inline-flex; align-items: center; justify-content: center; gap: 5px; flex: 1 1 auto; min-width: 0; }
+.note-daytxt { font-size: 15.5px; font-weight: 800; letter-spacing: -.01em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.note-today-tag { font-size: 11px; font-weight: 800; color: var(--primary-dark); background: var(--primary-soft); border-radius: 999px; padding: 2px 7px; white-space: nowrap; }
+.note-today-btn {
+  min-height: 44px; padding: 0 4px; border: none; background: none; color: var(--primary-dark);
+  font-size: 12px; font-weight: 800; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; white-space: nowrap;
+}
+.note-top-acts { display: flex; align-items: stretch; gap: 6px; margin-top: 8px; }
+.note-top-acts .btn.import-btn { margin-top: 0; flex: 1 1 auto; min-width: 0; min-height: 44px; padding: 8px 10px; font-size: 13.5px; }
+.note-cal-toggle {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  min-height: 44px; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: 999px;
+  background: #fff; color: var(--ink-soft); font-size: 13px; font-weight: 800; white-space: nowrap;
+  cursor: pointer; touch-action: manipulation;
+  transition: background .15s ease, border-color .15s ease, color .15s ease, transform .06s ease;
+}
+.note-cal-toggle:hover { background: var(--bg-soft); }
+.note-cal-toggle:active { transform: scale(.96); }
+.note-cal-toggle[aria-expanded="true"] { background: var(--primary-soft); border-color: var(--primary); color: var(--primary-dark); }
+.note-cal-panel { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); animation: noteCalIn .18s ease both; }
+@keyframes noteCalIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 .note-cal-nav { display: flex; align-items: center; justify-content: center; gap: 1px; margin-bottom: 6px; }
 .note-cal-nav .label { font-size: 16.5px; font-weight: 800; letter-spacing: -.01em; padding: 0 4px; min-width: 118px; text-align: center; }
-.note-cal-nav .icon-btn { width: 34px; height: 34px; font-size: 17px; color: var(--ink-soft); }
+.note-cal-nav .icon-btn { width: 40px; height: 40px; font-size: 17px; color: var(--ink-soft); }
 .note-top .cal { margin-top: 2px; }
 
 .bug-panel { margin-top: 10px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--bg); }
@@ -965,8 +998,6 @@ table.lv-table tr.total th, table.lv-table tr.total td {
 
 .btn.import-btn { margin-top: 10px; background: #C0392B; border-color: #C0392B; color: #fff; font-weight: 800; letter-spacing: -.01em; }
 .btn.import-btn:hover { background: #A8301F; border-color: #A8301F; }
-.note-fold { display: block; margin: 8px auto -2px; width: 54px; height: 22px; border: none; border-radius: 8px; background: var(--bg-soft); color: var(--muted); font-size: 14px; line-height: 1; cursor: pointer; }
-.note-fold:hover { color: var(--ink); }
 
 .note-form { padding: 0; overflow: hidden; }
 .note-bar { display: flex; align-items: center; gap: 2px; background: #C0392B; color: #fff; padding: 3px 6px; }

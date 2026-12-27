@@ -27,7 +27,7 @@
     pfYear: R.academicYearOf(R.todayStr()),
     pfGraphHiddenEn: {},
     pfGraphHiddenAll: {},
-    noteCollapsed: false,            // 쓰기 화면에서 달력·책벌레 상태를 접기
+    noteCollapsed: true,             // 쓰기 화면에서 달력·책벌레 상태는 기본 접힘 (필요할 때만 펼침)
     noteExtraOpen: false,            // 영어책·흘듣·집듣·한글책·연산·음미체·엄마공부·MEMO 밖의 예전 영역 펼치기
     questAddCat: '',                 // 🎮 퀘스트 추가에서 고른 공부 항목
     questAddMin: 20,                 // 🎮 퀘스트 목표 시간(분)
@@ -6507,11 +6507,29 @@
       '<button type="button" class="icon-btn" data-act="note-year-next" aria-label="다음 해">»</button>' +
     '</div>';
 
-    return '<div class="card note-top">' +
-        nav +
-        (ui.noteCollapsed ? '' : calendarHtml(ym, iso) + bugPanelHtml(iso)) +
-        '<button type="button" class="btn import-btn block" data-act="note-import">' + R.fmtDateShort(iso) + ' 책벌레 불러오기</button>' +
-        '<button type="button" class="note-fold" data-act="note-fold" aria-label="' + (ui.noteCollapsed ? '달력 펼치기' : '달력 접기') + '">' + (ui.noteCollapsed ? '⌄' : '⌃') + '</button>' +
+    /* 달력은 기본 접힘 — 날짜 한 줄(이전 날 · 12/27(일) · 다음 날)과 '📅 달력 열기' 로 필요할 때만 펼친다.
+       접혀 있을 때는 바로 아래 '영어 > 흘려듣기' 등 오늘 기록 카드가 첫 화면에 보인다. */
+    var calOpen = !ui.noteCollapsed;
+    var isToday = iso === R.todayStr();
+    /* 접혀 있어도 달력은 hidden 으로 품고 있다(화면에만 안 보이고 높이 0) — 펼치면 그대로 보인다 */
+    var calPanel = '<div class="note-cal-panel" id="noteCal"' + (calOpen ? '' : ' hidden') + '>' +
+      nav + calendarHtml(ym, iso) + bugPanelHtml(iso) +
+    '</div>';
+
+    return '<div class="card note-top' + (calOpen ? ' is-open' : ' is-collapsed') + '" id="noteTop">' +
+        '<div class="note-daybar" role="group" aria-label="날짜 고르기">' +
+          '<button type="button" class="note-daynav" data-act="note-prev-day" aria-label="이전 날">‹ 이전 날</button>' +
+          '<div class="note-daycur">' +
+            '<b class="note-daytxt">' + R.fmtDateShort(iso) + '(' + R.weekdayName(iso) + ')</b>' +
+            (isToday ? '<span class="note-today-tag">오늘</span>' : '<button type="button" class="note-today-btn" data-act="note-today">오늘로</button>') +
+          '</div>' +
+          '<button type="button" class="note-daynav" data-act="note-next-day" aria-label="다음 날">다음 날 ›</button>' +
+        '</div>' +
+        '<div class="note-top-acts">' +
+          '<button type="button" class="btn import-btn" data-act="note-import">📚 ' + R.fmtDateShort(iso) + ' 책벌레 불러오기</button>' +
+          '<button type="button" class="note-cal-toggle" data-act="note-fold" aria-expanded="' + (calOpen ? 'true' : 'false') + '" aria-controls="noteCal" aria-label="' + (calOpen ? '달력 접기' : '달력 열기') + '">' + (calOpen ? '📅 달력 접기' : '📅 달력 열기') + '</button>' +
+        '</div>' +
+        calPanel +
       '</div>' +
 
       '<div class="card note-form" id="noteForm" data-note-date="' + iso + '">' +
@@ -9005,6 +9023,24 @@
       render();
       return;
     }
+    if (act === 'note-prev-day' || act === 'note-next-day') {
+      noteCapture();
+      var dayStep = (act === 'note-next-day') ? 1 : -1;
+      var dayBase = R.isValidIso(ui.studyDate) ? ui.studyDate : R.todayStr();
+      ui.studyDate = R.shiftDays(dayBase, dayStep);
+      ui.studyMonth = R.monthKey(ui.studyDate);
+      noteSkipCapture = true;
+      render();
+      return;
+    }
+    if (act === 'note-today') {
+      noteCapture();
+      ui.studyDate = R.todayStr();
+      ui.studyMonth = R.monthKey(ui.studyDate);
+      noteSkipCapture = true;
+      render();
+      return;
+    }
     if (act === 'note-month-prev' || act === 'note-month-next' || act === 'note-year-prev' || act === 'note-year-next') {
       noteCapture();
       var nDir = (act === 'note-month-next' || act === 'note-year-next') ? 1 : -1;
@@ -10280,13 +10316,19 @@
       if (el && el.closest && el.closest('.note-editor')) noteSel.range = r.cloneRange();
     });
 
+    /* 주소의 해시로 탭 열기 — #study(학습노트). 예전에 다른 앱들이 쓰던 #portfolio 도 학습노트로 잇는다. */
+    function tabFromHash() {
+      var h = String(location.hash || '').replace(/^#/, '').split('?')[0];
+      if (h === 'portfolio') h = 'study';
+      return TABS.indexOf(h) >= 0 ? h : '';
+    }
     window.addEventListener('hashchange', function () {
-      var tab = location.hash.replace('#', '');
-      if (TABS.indexOf(tab) >= 0 && tab !== ui.tab) setTab(tab);
+      var tab = tabFromHash();
+      if (tab && tab !== ui.tab) setTab(tab);
     });
 
-    var initial = location.hash.replace('#', '');
-    setTab(TABS.indexOf(initial) >= 0 ? initial : 'books');
+    var initial = tabFromHash();
+    setTab(initial || 'books');
 
     /* 🔗 외부 학습 웹앱이 인박스에 넣은 기록(또는 ?importStudy=…)이 있으면 바로 학습노트에 합친다 */
     try { extCheckOnOpen({ skipRender: true }); render(); } catch (e) { /* 못 읽어도 앱은 그대로 */ }
