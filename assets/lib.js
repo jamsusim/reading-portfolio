@@ -413,6 +413,7 @@
     if (s && s.title) out.title = String(s.title).replace(/\s+/g, ' ').trim().slice(0, 80);
     if (s && s.score != null && s.score !== '') out.score = (typeof s.score === 'number' && isFinite(s.score)) ? s.score : String(s.score).replace(/\s+/g, ' ').trim().slice(0, 20);
     if (s && s.sourceApp) out.sourceApp = String(s.sourceApp).replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (s && Array.isArray(s.items) && s.items.length) out.items = normExtItems(s.items);
     return out;
   }
 
@@ -3105,6 +3106,26 @@
     return '교과';
   }
 
+  // 외부 앱이 보낸 영상 항목 — [{ level:'JD4', title, seconds, stars, reaction, note }]
+  function normExtItems(list) {
+    if (!Array.isArray(list)) return [];
+    var out = [];
+    list.slice(0, 40).forEach(function (it) {
+      if (!it || typeof it !== 'object') return;
+      var lv = String(it.level == null ? '' : it.level).toUpperCase().slice(0, 4);
+      if (!/^JD[3-6]$/.test(lv)) lv = 'ADD';
+      out.push({
+        level: lv,
+        title: String(it.title == null ? '' : it.title).replace(/\s+/g, ' ').trim().slice(0, 80),
+        seconds: clamp(Math.round(num(it.seconds) || 0), 0, 86400),
+        stars: clamp(Math.round(num(it.stars) || 0), 0, 5),
+        reaction: String(it.reaction == null ? '' : it.reaction).replace(/\s+/g, ' ').trim().slice(0, 20),
+        note: String(it.note == null ? '' : it.note).replace(/\s+/g, ' ').trim().slice(0, 100)
+      });
+    });
+    return out;
+  }
+
   function normExternalRecord(r) {
     if (!r || typeof r !== 'object') return null;
     var id = String(r.id == null ? '' : r.id).trim().slice(0, 64);
@@ -3117,40 +3138,107 @@
       : ((typeof r.score === 'number' && isFinite(r.score)) ? Math.round(r.score * 100) / 100 : String(r.score).replace(/\s+/g, ' ').trim().slice(0, 20));
     var memo = String(r.memo == null ? '' : r.memo).trim().slice(0, 500);
     var createdAt = String(r.createdAt || '').slice(0, 40);
-    if (!id && !title && !minutes && !memo) return null;
-    return { id: id, date: date, category: rawCat, title: title, minutes: minutes, score: score, memo: memo, sourceApp: sourceApp, createdAt: createdAt };
+    var items = normExtItems(r.items);
+    if (!id && !title && !minutes && !memo && !items.length) return null;
+    var out = { id: id, date: date, category: rawCat, title: title, minutes: minutes, score: score, memo: memo, sourceApp: sourceApp, createdAt: createdAt };
+    if (items.length) out.items = items;
+    return out;
   }
 
-  // 외부 기록 목록을 지금 프로필의 학습노트(studyLogs)에 합친다. 같은 id(extId)는 건넌다.
+  function escExt(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+
+  // '5분 12초' / '1시간 05분 12초'
+  function fmtExtSec(sec) {
+    sec = Math.max(0, Math.round(Number(sec) || 0));
+    var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), ss = sec % 60;
+    function p2(n) { return (n < 10 ? '0' : '') + n; }
+    if (h > 0) return h + '시간 ' + p2(m) + '분 ' + p2(ss) + '초';
+    return m + '분 ' + p2(ss) + '초';
+  }
+
+  /* 외부 기록의 항목(items)을 학습노트 카드의 [JD4] 칩 줄로 그린다 — 책벌레의 [J4] 칩과 같은 모양.
+     글자만 읽어도(htmlToText) 메모와 같은 글이 되도록 ' · '·'—' 를 글자로 넣어 둔다. */
+  function extItemsHtml(r) {
+    if (!r || !Array.isArray(r.items) || !r.items.length) return '';
+    var head = [];
+    if (r.sourceApp) head.push('[' + escExt(r.sourceApp) + ']');
+    if (r.title) head.push(escExt(r.title));
+    if (r.score !== '' && r.score != null) head.push('점수 ' + escExt(String(r.score)));
+    if (r.memo) head.push(escExt(String(r.memo).split('\n')[0]));
+    var rows = ['<div class="nrow ext-head"><b>' + head.join(' · ') + '</b></div>'];
+    r.items.forEach(function (it) {
+      var tag = it.level === 'ADD' ? '[추가]' : ('[' + it.level + ']');
+      var bits = [];
+      bits.push('<span class="ntag">' + escExt(tag) + '</span>');
+      bits.push('<span class="bt">' + escExt(it.title) + '</span>');
+      bits.push('<span>—</span>');
+      bits.push('<span class="nl">' + escExt(fmtExtSec(it.seconds)) + '</span>');
+      if (it.stars) { bits.push('<span>·</span>'); bits.push('<span class="nstar">⭐' + it.stars + '</span>'); }
+      if (it.reaction) { bits.push('<span>·</span>'); bits.push('<span class="nchip">' + escExt(it.reaction) + '</span>'); }
+      if (it.note) { bits.push('<span>·</span>'); bits.push('<span class="nmemo">소감: ' + escExt(it.note) + '</span>'); }
+      rows.push('<div class="nrow ext-row">' + bits.join(' ') + '</div>');
+    });
+    return rows.join('');
+  }
+
+  // reading-portfolio 가 외부 기록을 학습노트로 담을 때 만드는 글 (english-listen 의 composeEntryMemo 와 같은 모양)
+  function buildExtMemo(r) {
+    var parts = [];
+    if (r.sourceApp) parts.push('[' + r.sourceApp + ']');
+    if (r.title) parts.push(r.title);
+    if (r.score !== '') parts.push('점수 ' + r.score);
+    if (r.memo) parts.push(r.memo);
+    return parts.join(' · ').slice(0, 1000);
+  }
+
+  // 외부 기록 목록을 지금 프로필의 학습노트(studyLogs)에 합친다.
+  // 같은 id(extId)는 새 줄을 만들지 않고 그 줄을 그 자리에서 고친다(내용이 같으면 건너뜀).
   // 저장(save)은 부르는 쪽에서 한다.
   function importExternalStudy(list) {
-    var out = { ok: true, added: 0, skipped: 0, items: [] };
+    var out = { ok: true, added: 0, updated: 0, skipped: 0, items: [] };
     if (!Array.isArray(list)) {
-      return { ok: false, added: 0, skipped: 0, items: [], message: '받은 기록이 없어요.' };
+      return { ok: false, added: 0, updated: 0, skipped: 0, items: [], message: '받은 기록이 없어요.' };
     }
-    var seen = {};
-    state.study.forEach(function (s) { if (s && s.extId) seen[s.extId] = 1; });
+    var byExt = {};
+    state.study.forEach(function (s) { if (s && s.extId) byExt[s.extId] = s; });
     list.forEach(function (raw) {
       var r = normExternalRecord(raw);
       if (!r) return;
-      if (r.id) {
-        if (seen[r.id]) { out.skipped += 1; return; }
-        seen[r.id] = 1;
-      }
       var cat = extCategoryId(r.category);
       if (isNoTimeCat(cat)) r.minutes = 0;
-      var parts = [];
-      if (r.sourceApp) parts.push('[' + r.sourceApp + ']');
-      if (r.title) parts.push(r.title);
-      if (r.score !== '') parts.push('점수 ' + r.score);
-      if (r.memo) parts.push(r.memo);
-      var memo = parts.join(' · ').slice(0, 1000);
+      var memo = buildExtMemo(r);
       if (!r.minutes && !memo) return;
+      var html = (r.items && r.items.length) ? extItemsHtml(r) : '';
+      var wantMemo = html ? htmlToText(html) : memo;
+      var items = r.items || [];
+      if (r.id && byExt[r.id]) {
+        var e = byExt[r.id];
+        var same = e.date === r.date && e.category === cat && (e.minutes || 0) === r.minutes &&
+          (e.memo || '') === wantMemo && (e.title || '') === r.title &&
+          String(e.score == null ? '' : e.score) === String(r.score) && (e.sourceApp || '') === r.sourceApp &&
+          (e.html || '') === html && JSON.stringify(e.items || []) === JSON.stringify(items);
+        if (same) { out.skipped += 1; return; }
+        var idx = state.study.indexOf(e);
+        var upd = normStudy({
+          id: e.id, date: r.date, category: cat, minutes: r.minutes, memo: memo, html: html, photos: e.photos,
+          extId: r.id, title: r.title, score: r.score, sourceApp: r.sourceApp, items: items
+        });
+        state.study[idx] = upd;
+        byExt[r.id] = upd;
+        out.updated += 1;
+        out.items.push(upd);
+        return;
+      }
       var entry = normStudy({
-        date: r.date, category: cat, minutes: r.minutes, memo: memo,
-        extId: r.id || uid('ext'), title: r.title, score: r.score, sourceApp: r.sourceApp
+        date: r.date, category: cat, minutes: r.minutes, memo: memo, html: html,
+        extId: r.id || uid('ext'), title: r.title, score: r.score, sourceApp: r.sourceApp, items: items
       });
       state.study.push(entry);
+      if (r.id) byExt[r.id] = entry;
       out.added += 1;
       out.items.push(entry);
     });
@@ -4972,7 +5060,7 @@
     addStudyBatch: addStudyBatch, addBooksForDay: addBooksForDay, saveDayBatch: saveDayBatch,
     applyStudyNote: applyStudyNote, cleanStudyHtml: cleanStudyHtml, htmlToText: htmlToText,
     normPhotoList: normPhotoList,
-    EXT_INBOX_KEY: EXT_INBOX_KEY, extCategoryId: extCategoryId, normExternalRecord: normExternalRecord,
+    EXT_INBOX_KEY: EXT_INBOX_KEY, extCategoryId: extCategoryId, normExternalRecord: normExternalRecord, normExtItems: normExtItems, extItemsHtml: extItemsHtml, fmtExtSec: fmtExtSec,
     CODING_AI_CAT: CODING_AI_CAT, migrateCodingAiStudy: migrateCodingAiStudy,
     importExternalStudy: importExternalStudy, readExternalInbox: readExternalInbox,
     clearExternalInbox: clearExternalInbox, parseExternalQuery: parseExternalQuery,

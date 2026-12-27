@@ -305,9 +305,16 @@
      지금 프로필 학습노트에 합친다. 같은 id 는 한 번만 들어가고, 인박스는 쓰고 비운다. */
   function extBannerHtml() {
     if (!ui.extBanner) return '';
+    var b = ui.extBanner;
+    var added = b.added != null ? b.added : (b.count || 0);
+    var upd = b.updated || 0;
+    var head;
+    if (added && upd) head = '🔗 외부 학습기록 <b>' + added + '건</b>이 저장되고 <b>' + upd + '건</b>이 새로 고쳐졌어요!';
+    else if (added) head = '🔗 외부 학습기록 <b>' + added + '건</b>이 포트폴리오(학습노트)에 저장됐어요!';
+    else head = '🔄 외부 학습기록 <b>' + upd + '건</b>을 최신 내용으로 새로 고쳤어요!';
     return '<div class="card ext-banner" id="extBanner">' +
-      '<span>🔗 외부 학습기록 <b>' + (ui.extBanner.count || 0) + '건</b>이 포트폴리오(학습노트)에 저장됐어요!' +
-      (ui.extBanner.skipped ? ' <small>(이미 있던 ' + ui.extBanner.skipped + '건은 건넜어요)</small>' : '') + '</span>' +
+      '<span>' + head +
+      (b.skipped ? ' <small>(이미 있던 ' + b.skipped + '건은 건넜어요)</small>' : '') + '</span>' +
       '<button type="button" class="icon-btn" data-act="ext-banner-close" aria-label="배너 닫기">✕</button>' +
     '</div>';
   }
@@ -342,10 +349,16 @@
         if (history && history.replaceState) history.replaceState(null, '', String(loc.pathname || '') + (ns === '?' ? '' : ns) + nh);
       } catch (e) { /* 주소 정리는 못 해도 바로 된다 */ }
     }
-    if (res.added) {
-      ui.extBanner = { count: res.added, skipped: res.skipped || 0, at: new Date().toISOString() };
+    var upd = res.updated || 0;
+    if (res.added || upd) {
+      ui.extBanner = { count: res.added + upd, added: res.added, updated: upd, skipped: res.skipped || 0, at: new Date().toISOString() };
+      noteCache = {};   // 학습노트 카드가 새 기록([JD] 칩·합산 시간)으로 다시 그려지게
+      noteSkipCapture = true;   // 다시 그리기 전 옛 화면(빈 카드)을 캐시로 덮어쓰지 않게
       saveOrWarn();
-      toast('🔗 외부 학습기록 ' + res.added + '건이 포트폴리오에 저장됐어요!' + (res.skipped ? ' (이미 있던 ' + res.skipped + '건은 건넜어요)' : ''));
+      var msg = res.added
+        ? ('🔗 외부 학습기록 ' + res.added + '건이 포트폴리오에 저장됐어요!' + (upd ? ' (' + upd + '건은 새로 고침)' : '') + (res.skipped ? ' (이미 있던 ' + res.skipped + '건은 건넜어요)' : ''))
+        : ('🔄 외부 학습기록 ' + upd + '건을 최신 내용으로 새로 고쳤어요!');
+      toast(msg);
       if (!O.skipRender) render();
     } else if (res.skipped && !O.silent) {
       toast('이미 저장된 외부 학습기록이에요 (' + res.skipped + '건)');
@@ -5533,7 +5546,7 @@
         }).join('') + '</div></div>' : '') +
 
         (day.study.length ? '<div class="log-group"><h4>✏️ 학습 기록</h4><div class="log-list">' + day.study.map(function (s) {
-          return '<div class="log-row"><div style="min-width:0"><div class="t"><span class="dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + (R.STUDY_COLORS[s.category] || '#A79B8F') + ';margin-right:6px"></span>' + R.esc(s.category) + '</div>' +
+          return '<div class="log-row"><div style="min-width:0"><div class="t"><span class="dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + (R.STUDY_COLORS[s.category] || '#A79B8F') + ';margin-right:6px"></span>' + R.esc(s.category) + (s.score !== '' && s.score != null ? ' <span class="log-score">⭐' + R.esc(String(s.score)) + '</span>' : '') + '</div>' +
             (s.memo ? '<div class="m">' + R.esc(s.memo) + '</div>' : '') + '</div>' +
             '<div class="row" style="gap:2px;flex:0 0 auto"><span class="r">' + (s.minutes ? R.fmtMinShort(s.minutes) : '메모') + '</span>' +
             '<button class="icon-btn" data-act="edit-study" data-id="' + s.id + '" aria-label="수정">✎</button>' +

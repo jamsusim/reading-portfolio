@@ -284,6 +284,10 @@ location.href = '/reading-portfolio/#portfolio?importStudy=1';
   이미 항목을 바꿔 둔 프로필에도 `코딩·AI` 기본 항목이 자동으로 채워지고 기존 항목·기록은 유지됩니다.
 - 인박스는 병합 후 비워지고, 주소의 `importStudy` 도 한 번 쓰고 정리됩니다.
   탭으로 돌아올 때(`focus`)와 다른 탭이 인박스에 쓸 때(`storage`)도 자동으로 확인합니다.
+- **같은 `id` 를 다시 받으면(예: 영어 흘려듣기 TV 의 `englisten-YYYY-MM-DD` 하루 한 줄) 새 줄을 만들지 않고 그 줄을 제자리에서 고칩니다** — `date·category·minutes·score·title·sourceApp·memo·html·items` 가 하나라도 다르면 갱신(`updated`), 같으면 건너뜀(`skipped`).
+- **`items` (선택) — 영상 목록을 구조화해 보내면 학습노트 카드에 칩 줄로 그려집니다**:
+  `items: [{ level: 'JD4', title, seconds, stars, reaction, note }]` → 흘려듣기 카드에 `[JD4]` 칩(책벌레 `[J4]` 칩과 같은 모양) · `8분 20초` · `⭐5` · 한마디 · `소감: …` 이 줄마다 표시되고, `minutes`(합산 분)가 h/m 입력칸에 채워집니다.
+  예: 영어 흘려듣기 TV(`Study-archive/english-listen/`)가 하루 영상들을 합산해 이 모양으로 보냅니다.
 
 ## 파일 구성
 
