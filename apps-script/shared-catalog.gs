@@ -460,7 +460,7 @@ function cleanIsbn_(v) {
   return (s.indexOf('X') >= 0 && s.indexOf('X') !== 9) ? '' : s;
 }
 
-// 단계는 잠수네식 — 한글책 JK0~JK10, 영어책 J1~J10. 종류에 맞지 않는 접두사는 종류 쪽으로 맞춘다
+// 단계 표기 — 한글책 JK0~JK10, 영어책 J1~J10. 종류에 맞지 않는 접두사는 종류 쪽으로 맞춘다
 function cleanLevel_(v, kind) {
   var s = String(v == null ? '' : v).toUpperCase().replace(/\s+/g, '');
   if (!s) return '';

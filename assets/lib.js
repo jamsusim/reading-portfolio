@@ -14,7 +14,7 @@
 
   var LANGS = { ko: '한글책', en: '영어책' };
 
-  // 단계 표기는 잠수네식 — 한글책은 JK0~JK10, 영어책은 J1~J10
+  // 단계 표기 — 한글책은 JK0~JK10, 영어책은 J1~J10
   var LEVELS = {
     ko: ['JK0', 'JK1', 'JK2', 'JK3', 'JK4', 'JK5', 'JK6', 'JK7', 'JK8', 'JK9', 'JK10'],
     en: ['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9', 'J10']
@@ -378,6 +378,57 @@
   // 흘려듣기 영역(종류) — My기록의 '영역별 보기' 표에 쓰는 이름
   var ENJOY_AREAS = ['그림책영상', '애니메이션', '시리즈애니', '영화', '드라마', '유튜브/TED', '다큐멘터리', '어린이프로', '비영어권 영화'];
 
+  /* ── 흘려듣기 영상 카탈로그 ──────────────────────────────
+     assets/videos-catalog.js 가 window.RP_VIDEO_CATALOG 로 넣어 두는 [제목, 단계(JD), 영역] 목록.
+     출처 사이트의 설명 문구·주소·개인정보 없이 영상 제목·단계·영역만 담는다. */
+  var VIDEO_RAW = (global && Array.isArray(global.RP_VIDEO_CATALOG)) ? global.RP_VIDEO_CATALOG : [];
+  var videoMemo = null;
+
+  function videoEntries() {
+    if (videoMemo) return videoMemo;
+    videoMemo = VIDEO_RAW.map(function (r) {
+      var title = String((r && r[0]) || '').trim();
+      var lv = String((r && r[1]) || '').toUpperCase();
+      if (!/^JD\d{1,2}$/.test(lv)) lv = '';
+      var area = String((r && r[2]) || '').trim();
+      if (area && ENJOY_AREAS.indexOf(area) < 0) area = '';
+      return { title: title, level: lv, area: area, key: titleKey(title) };
+    }).filter(function (e) { return !!e.title; });
+    return videoMemo;
+  }
+
+  // 제목으로 영상 카탈로그를 찾는다 — 'Emily' → Emily's Wonder Lab(JD5), 'Sheriff' → Sheriff Labrador(JD3)
+  function videoSearch(q, limit) {
+    var raw = String(q == null ? '' : q).trim();
+    if (!raw) return [];
+    var low = raw.toLowerCase().replace(/\s+/g, ' ');
+    var compact = titleKey(raw);
+    var tokens = low.split(' ').filter(Boolean);
+    var hits = [];
+    videoEntries().forEach(function (e) {
+      var tl = e.title.toLowerCase();
+      var s = 0;
+      if (compact && e.key === compact) s = 100;
+      else if (compact && e.key.indexOf(compact) === 0) s = 86;
+      else if (tl.indexOf(low) >= 0) s = 80;
+      else if (compact && e.key.indexOf(compact) >= 0) s = 70;
+      else if (tokens.length > 1 && tokens.every(function (tk) { return tl.indexOf(tk) >= 0; })) s = 60;
+      if (!s) return;
+      hits.push({ e: e, s: s - Math.min(9, Math.floor(tl.length / 30)) });
+    });
+    hits.sort(function (a, b) { return b.s - a.s || a.e.title.localeCompare(b.e.title, 'en'); });
+    return hits.slice(0, Math.max(1, limit || 8)).map(function (h) {
+      return { title: h.e.title, level: h.e.level, area: h.e.area, category: h.e.area, video: true, n: 0, minutes: 0 };
+    });
+  }
+
+  function videoInfo() {
+    var all = videoEntries();
+    var by = {};
+    all.forEach(function (e) { var k = e.level || 'JD-'; by[k] = (by[k] || 0) + 1; });
+    return { count: all.length, byLevel: by };
+  }
+
   function normListening(l) {
     var out = {
       id: l.id || uid('ls'),
@@ -396,7 +447,11 @@
     };
     // 🔗 외부 흘려듣기 TV 기록과 이어 준 표시 — 있을 때만 넣어 기존 기록 모양은 그대로 둔다
     if (l.extId) out.extId = String(l.extId).slice(0, 64);
-    if (l.level) { var lv = String(l.level).toUpperCase(); if (/^JD\d{1,2}$/.test(lv)) out.level = lv; }
+    // 흘려듣기는 JD 단계, 집중듣기는 책 단계(J1~J10)를 저장한다
+    if (l.level) {
+      var lv = String(l.level).toUpperCase();
+      if (/^JD\d{1,2}$/.test(lv) || (/^J\d{1,2}$/.test(lv) && out.type === 'focus')) out.level = lv;
+    }
     if (l.category) out.category = String(l.category).replace(/\s+/g, ' ').trim().slice(0, 20);
     if (Array.isArray(l.items) && l.items.length) out.items = normExtItems(l.items);
     return out;
@@ -1395,7 +1450,7 @@
     };
   }
 
-  // 예전 앱은 한글책을 J0~J10, 영어책을 JK1~JK10으로 저장했다. 잠수네식(JK=한글책, J=영어책)과
+  // 예전 앱은 한글책을 J0~J10, 영어책을 JK1~JK10으로 저장했다. 이 앱의 표기(JK=한글책, J=영어책)와
   // 접두사가 반대라, 책 종류(lang)에 맞지 않는 접두사는 여기서 한 번만 바꾼다.
   // 이미 제 접두사로 저장된 값은 그대로라 여러 번 불러도 같은 값이 나온다(멱등).
   function normLevel(v, lang) {
@@ -1697,7 +1752,7 @@
   }
 
   // '대표 제목' — 앞에 붙은 시리즈 괄호와, 한글 제목의 ' : ' 뒤 부제를 뗀 제목.
-  // 도서관 서지정보·소장검색은 같은 책을 '잠수네 초등 1, 2학년 공부법 : 영어/수학/국어'처럼
+  // 도서관 서지정보·소장검색은 같은 책을 '초등 1, 2학년 공부법 : 영어/수학/국어'처럼
   // 부제까지 붙여 주기도 해서, 이렇게 줄인 제목으로 같은 책을 알아본다.
   function titleCore(t) {
     var s = String(t == null ? '' : t).trim();
@@ -1856,7 +1911,7 @@
 
   // 제목으로 내 기록(책벌레·책장·가져온 목록·공용 사전)에서 단계·영역·쪽수 찾기
   //  · 정규화된 제목이 같거나, 한쪽이 다른 쪽의 '대표 제목'이면 같은 책으로 본다
-  //    ('잠수네 초등 1, 2학년 공부법' ↔ '잠수네 초등 1, 2학년 공부법 : 영어/수학/국어')
+  //    ('초등 1, 2학년 공부법' ↔ '초등 1, 2학년 공부법 : 영어/수학/국어')
   //  · 둘 다 부제를 달고 있고 부제가 서로 다르면 다른 책으로 본다 (시리즈의 다른 권)
   //  · 단계는 그 책의 언어에 맞춰 보고(JK3↔J3), 값이 여럿이면 단계·영역·쪽수가 찬 책을 먼저 쓴다
   function matchCatalogMeta(title, lang) {
@@ -2537,7 +2592,7 @@
         if (!k || seen[k]) return;
         if (it.isbn && seenIsbn[it.isbn]) return;
         // 한쪽 제목이 다른 쪽의 '대표 제목'이면 부제만 다른 같은 책이다
-        // ('잠수네 초등 1, 2학년 공부법' 과 '잠수네 초등 1, 2학년 공부법 : 영어/수학/국어')
+        // ('초등 1, 2학년 공부법' 과 '초등 1, 2학년 공부법 : 영어/수학/국어')
         var base = titleCore(it.title);
         if (baseOf[k]) return;
         if (base && base !== k && seen[base]) return;
@@ -3676,7 +3731,7 @@
     if (/한글|국어|korean/i.test(s)) return 'ko';
     if (/^ko$/i.test(s)) return 'ko';
     if (/^en$/i.test(s)) return 'en';
-    // 잠수네식 단계 — JK는 한글책, J는 영어책
+    // 단계 표기 — JK는 한글책, J는 영어책
     var lv = String(level || '').toUpperCase().replace(/\s+/g, '');
     if (/^JK\d/.test(lv)) return 'ko';
     if (/^J\d/.test(lv)) return 'en';
@@ -3790,7 +3845,7 @@
       if (kind === 'book' && !title) { skipped++; continue; }
 
       if (kind === 'book') {
-        // 잠수네처럼 제목 앞에 [JK8]·[J3] 단계가 붙어 있으면 단계 칸으로 옮긴다
+        // 제목 앞에 [JK8]·[J3] 단계가 붙어 있으면 단계 칸으로 옮긴다
         var titleLevel = String(title).match(/^\s*[\[\(（]\s*(JK?\s?\d{1,2})\s*[\]\)）]\s*(.+)$/i);
         if (titleLevel) {
           title = titleLevel[2].trim();
@@ -5220,6 +5275,7 @@
     normPhotoList: normPhotoList,
     EXT_INBOX_KEY: EXT_INBOX_KEY, extCategoryId: extCategoryId, normExternalRecord: normExternalRecord, normExtItems: normExtItems, extItemsHtml: extItemsHtml, fmtExtSec: fmtExtSec,
     ENJOY_AREAS: ENJOY_AREAS, extRating: extRating, isPassiveExtRecord: isPassiveExtRecord, upsertExtListening: upsertExtListening, migrateExternalListening: migrateExternalListening,
+    videoEntries: videoEntries, videoSearch: videoSearch, videoInfo: videoInfo,
     searchCatalogSmart: searchCatalogSmart,
     CODING_AI_CAT: CODING_AI_CAT, migrateCodingAiStudy: migrateCodingAiStudy,
     importExternalStudy: importExternalStudy, readExternalInbox: readExternalInbox,

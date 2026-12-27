@@ -49,8 +49,9 @@
     bwTodayOpen: false,              // 입력 화면 '오늘 입력 내용보기' 펼침
     bwTipOpen: false,                // 입력 화면 '바코드가 안 찍혀요~' 도움말 펼침
     bwListen: { minutes: 20 },       // 듣기 입력에서 고른 들린 시간
-    bwEntry: null,                   // 책벌레 입력 화면에서 쓰고 있는 책 (잠수네식 입력칸)
+    bwEntry: null,                   // 책벌레 입력 화면에서 쓰고 있는 책 (입력칸)
     bwPassiveAudio: false,           // 흘려듣기: 오디오 흘려듣기 입력 모드
+    bwMyBaseEdit: '',                // My기록 '우리 목표 기준선' 편집 중인 영역 ('' 이면 보기만)
     quickQ: '',                      // (예전) 빠른 책 검색어
     studyDate: R.todayStr(),
     studyMonth: R.monthKey(R.todayStr()),
@@ -408,7 +409,7 @@
   }
 
   /* ══ 책벌레 ══════════════════════════════════════════════════════
-     잠수네 책벌레 화면처럼 ① 한글책 · 영어책 · 집중듣기 · 흘려듣기 · 우리집책장 영역 바,
+     책벌레 화면처럼 ① 한글책 · 영어책 · 집중듣기 · 흘려듣기 · 우리집책장 영역 바,
      ② 입력 · 읽은책목록 · My기록 · 도전! 서브 탭으로 나눈다.
      입력 화면은 ISBN·제목 검색이나 바코드 한 번으로 '오늘 읽기'까지 끝나고,
      담은 책·듣기는 학습노트의 '책벌레 불러오기'로 그대로 들어간다. */
@@ -476,7 +477,7 @@
 
   /* ── 입력 ───────────────────────────── */
 
-  /* 잠수네 책벌레 입력 화면(입력 → 책 고르기 → 입력칸)처럼 쓰기 위한 작은 도우미들.
+  /* 책벌레 입력 화면(입력 → 책 고르기 → 입력칸)처럼 쓰기 위한 작은 도우미들.
      · bwRecsFor / bwAllRecs : 같은 제목의 읽은책·듣기 기록
      · bwTitleMeta          : 기록·책장·책 목록·기본 오디오 목록에서 책 정보와 오디오 러닝타임 찾기
      · bwEntryHtml          : 선택한 책의 입력칸 (쪽수 구간 · 시간 · 평가 · 날짜 · 1권 다 읽음/읽는 중) */
@@ -602,7 +603,7 @@
     return !!(ui.bwEntry && ui.bwEntry.area === area);
   }
 
-  // 검색 결과에서 책을 고르면 잠수네식 입력칸을 연다
+  // 검색 결과에서 책을 고르면 입력칸을 연다
   function bwOpenEntry(item, area) {
     if (!item) return;
     var t = String(item.title || '').trim();
@@ -619,10 +620,13 @@
       if (!pages || nextStart <= pages) start = nextStart;
     }
     var minutes = isBook ? 0 : Math.max(0, Math.round(Number(ui.bwListen.minutes) || 0));
+    // 책은 J/JK 단계, 흘려듣기 영상은 JD 단계, 집중듣기는 책 단계(J)를 그대로 쓴다
+    var lvl = isBook ? (bwPickedLevel(item) || item.level || meta.level || '')
+      : (item.level || (area === 'focus' ? meta.level : '') || '');
     ui.bwEntry = {
       area: area, editId: '',
       title: t, lang: lang,
-      level: bwPickedLevel(item) || item.level || meta.level || '', series: item.series || meta.series || '',
+      level: lvl, series: item.series || meta.series || '',
       author: item.author || meta.author || '', publisher: item.publisher || meta.publisher || '',
       pages: pages, category: item.category || meta.category || '',
       isbn: R.normIsbn(item.isbn) || meta.isbn || '',
@@ -630,8 +634,7 @@
       audio: !!meta.audio, shelfId: meta.shelfId || '', bookId: meta.bookId || '',
       startPage: start, endPage: end, minutes: minutes, rating: 0, date: bwDate(),
       coverMode: (last && last.coverMode) || 'single',
-      media: area === 'passive' && ui.bwPassiveAudio ? 'audio' : '',
-      category: item.category || ''
+      media: area === 'passive' && ui.bwPassiveAudio ? 'audio' : ''
     };
     render();
     try { window.scrollTo(0, 0); } catch (e) { /* 무시 */ }
@@ -691,6 +694,8 @@
     if (dt && R.isValidIso(dt.value)) e.date = dt.value;
     var ar = $('#bweArea');
     if (ar && e.area === 'passive') e.category = String(ar.value || '');
+    var lvSel = $('#bweLevel');
+    if (lvSel && e.area === 'passive') e.level = String(lvSel.value || '');
   }
 
   function bwEntryPaintTime() {
@@ -742,7 +747,20 @@
       '</div>';
   }
 
-  // 잠수네식 입력칸 — 선택한 책 정보 · 표지 · 쪽수 구간 · 시간/빠른 버튼 · 평가 · 날짜 · 완료 버튼 · 세부기록
+  // 흘려듣기 입력칸의 '단계' 고르기 — 영상 카탈로그에서 고르면 JD 단계가 저절로 채워진다
+  function bwLevelSelectHtml(cur) {
+    var list = ['JD1', 'JD2', 'JD3', 'JD4', 'JD5', 'JD6', 'JD7', 'JD8', 'JD9', 'JD10'];
+    var curU = String(cur || '').toUpperCase();
+    return '<div class="bwe-sec bwe-lvsec">' +
+        '<label class="bwe-k" for="bweLevel">단계</label>' +
+        '<select id="bweLevel" aria-label="흘려듣기 단계">' +
+          '<option value="">선택 안 함</option>' +
+          list.map(function (v) { return '<option value="' + v + '"' + (curU === v ? ' selected' : '') + '>' + v + '</option>'; }).join('') +
+        '</select>' +
+      '</div>';
+  }
+
+  // 책벌레 입력칸 — 선택한 책 정보 · 표지 · 쪽수 구간 · 시간/빠른 버튼 · 평가 · 날짜 · 완료 버튼 · 세부기록
   function bwEntryHtml(area) {
     var e = ui.bwEntry;
     var isBook = area === 'ko' || area === 'en';
@@ -750,7 +768,7 @@
     var isPassive = area === 'passive';
     var headLabel = isBook ? '읽은책 입력' : (isFocus ? '집중듣기 입력' : '흘려듣기 입력');
     var dateLabel = isBook ? '읽은날짜' : (isFocus ? '집중듣기한 날짜' : '흘려듣기한 날짜');
-    var titleTxt = (e.level ? '[' + e.level + '] ' : '') + R.esc(e.title) +
+    var titleTxt = (e.level ? '<span class="bwe-lvchip">[' + R.esc(e.level) + ']</span> ' : '') + R.esc(e.title) +
       (e.series ? ' <span class="bwe-series">(' + R.esc(e.series) + ')</span>' : '');
     var metaBits = [e.author, e.publisher, e.pages ? e.pages + '쪽' : ''].filter(Boolean);
     var meta2 = [];
@@ -807,6 +825,7 @@
     }
 
     if (!isBook) {
+      if (isPassive) html += bwLevelSelectHtml(e.level);
       html += '<div class="bwe-sec bwe-time">' +
         '<div class="bwe-time-row">' +
           '<input type="number" class="bwe-num" id="bweHours" inputmode="numeric" min="0" max="24" value="' + (hrs || '') + '" aria-label="시간"> <span>시간</span> ' +
@@ -919,7 +938,7 @@
         startPage: e.startPage, endPage: e.endPage, coverMode: e.coverMode,
         media: isPassive && e.media === 'audio' ? 'audio' : '',
         extId: oldL ? oldL.extId : '',
-        level: oldL ? oldL.level : '',
+        level: (e.level || (oldL ? oldL.level : '') || ''),
         category: isPassive ? (e.category || '') : (oldL ? oldL.category : ''),
         items: oldL ? oldL.items : null
       });
@@ -1033,7 +1052,7 @@
 
   /* ── 입력 화면 가운데: 읽는 중 · 바코드 도움말 · 오늘 입력 내용 · 도전 배너 ── */
 
-  // 잠수네처럼 '읽는 중'인 책을 검색칸 바로 아래에 모아 두고 한 번에 마무리한다
+  // '읽는 중'인 책을 검색칸 바로 아래에 모아 두고 한 번에 마무리한다
   function bwReadingNowHtml(area) {
     if (area !== 'ko' && area !== 'en') return '';
     var list = R.state.books.filter(function (b) { return b.lang === area && b.status === 'reading'; })
@@ -1060,7 +1079,7 @@
       '</div>';
   }
 
-  // 바코드가 안 읽힐 때의 안내 (잠수네와 같은 내용) — 책 입력·집중듣기에서 함께 쓴다
+  // 바코드가 안 읽힐 때의 안내 — 책 입력·집중듣기에서 함께 쓴다
   function bwTipHtml() {
     var open = !!ui.bwTipOpen;
     return '<div class="bw-tip' + (open ? ' open' : '') + '">' +
@@ -1076,7 +1095,7 @@
       '</div>';
   }
 
-  // 오늘 담은 내용을 그 자리에서 확인 (잠수네 '오늘 입력 내용보기 + My 책등록목록')
+  // 오늘 담은 내용을 그 자리에서 확인 ('오늘 입력 내용보기 + My 책등록목록')
   function bwTodayHtml(area) {
     var book = (area === 'ko' || area === 'en');
     var t = R.todayStr();
@@ -1332,8 +1351,14 @@
     if (e.n) bits.push(e.n + '번 들음');
     if (e.minutes) bits.push('최근 ' + R.fmtMin(e.minutes));
     if (e.date) bits.push(R.fmtDateShort(e.date));
+    if (e.category) bits.push(e.category);
     var lv = e.level || meta.level;
-    if (lv) bits.push(R.normLevel(lv, e.lang || meta.lang || 'ko'));
+    var lvUp = String(lv || '').toUpperCase();
+    var jd = /^JD\d{1,2}$/.test(String(e.level || '').toUpperCase()) ? String(e.level).toUpperCase() : '';
+    if (lv) {
+      var lvTxt = /^JD\d{1,2}$/.test(lvUp) ? '' : R.normLevel(lv, e.lang || meta.lang || 'ko');
+      if (lvTxt) bits.push(lvTxt);
+    }
     var pg = e.pages || meta.pages;
     if (pg) bits.push(pg + '쪽');
     var au = e.author || meta.author;
@@ -1341,15 +1366,24 @@
     if (e.fromShelf) bits.push('내 책장');
     if (e.source) bits.push(e.source + '에서 찾음');
     var am = Number(e.audioMinutes) || meta.audioMinutes || R.lookupAudioMinutes(e.title) || 0;
-    var icon = e.book ? '📖' : (bwArea() === 'passive' ? '🎵' : '🎧');
-    return '<div class="bw-res">' +
+    var icon = e.video ? '🎬' : (e.book ? '📖' : (bwArea() === 'passive' ? '🎵' : '🎧'));
+    return '<div class="bw-res' + (e.video ? ' bw-res-video' : '') + '">' +
       '<div class="bw-res-main">' +
-        '<div class="bw-res-t"><span class="bw-lv ls" aria-hidden="true">' + icon + '</span>' + R.esc(e.title) + '</div>' +
+        '<div class="bw-res-t"><span class="bw-lv ls" aria-hidden="true">' + icon + '</span>' +
+          (jd ? '<span class="bw-jd">[' + jd + ']</span> ' : '') + R.esc(e.title) + '</div>' +
         (bits.length ? '<div class="bw-res-m">' + R.esc(bits.join(' · ')) + '</div>' : '') +
         (am > 0 ? '<div class="bw-res-s">🎧 ' + R.esc(R.fmtMin(am)) + '</div>' : '') +
       '</div>' +
       '<button type="button" class="bw-add" data-act="bw-open" data-i="' + i + '">오늘 듣기</button>' +
     '</div>';
+  }
+
+  // 흘려듣기 영상 카탈로그(제목·JD단계·영역)에서 찾는다 — 'Emily' → [JD5] Emily's Wonder Lab
+  function bwVideoItems(q) {
+    if (!R.videoSearch) return [];
+    return R.videoSearch(q, 8).map(function (v) {
+      return { title: v.title, level: v.level, category: v.area || '', video: true, lang: 'en', n: 0, minutes: 0 };
+    });
   }
 
   /* 집중듣기는 기록이 '제목'으로 남는다. 바코드를 찍거나 ISBN을 넣으면
@@ -1380,13 +1414,24 @@
   }
 
   // 집중듣기 검색 결과 = 전에 들은 제목 + 그 책을 찾은 결과 + 인터넷에서 찾은 책
+  // 흘려듣기 검색 결과 = 내 기록 + 영상 카탈로그(제목·JD단계·영역) + 책 목록에서 찾은 것
   function bwFocusItems(q) {
     var key = String(q || '').trim();
     var out = bwListenLocal(key);
     if (!key) return out;
+    var isPassive = bwArea() === 'passive';
     var isbn = R.normIsbn(key);
     var seen = {};
     out.forEach(function (r) { var k = R.titleKey(r.title); if (k) seen[k] = 1; });
+    var vids = [];
+    if (isPassive) {
+      bwVideoItems(key).forEach(function (v) {
+        var k = R.titleKey(v.title);
+        if (!k || seen[k]) return;
+        seen[k] = 1;
+        vids.push(v);
+      });
+    }
     var books = bwFocusBookHits(key, isbn).concat((bwState.focusRemote || []).map(function (r) {
       return {
         title: r.title, lang: r.lang, level: '', author: r.author, pages: r.pages,
@@ -1400,7 +1445,7 @@
       seen[k] = 1;
       fresh.push(b);
     });
-    var list = isbn ? fresh.concat(out) : out.concat(fresh);
+    var list = isbn ? fresh.concat(out) : out.concat(vids, fresh);
     return list.slice(0, 16);
   }
 
@@ -1472,9 +1517,11 @@
         return lout;
       }
       if (litems.length) {
+        var vidHit = litems.filter(function (r) { return r.video; }).length;
         var head = !lq ? '자주 듣는 제목'
-          : bookHit ? '책·내 기록에서 찾은 제목 ' + litems.length + '개'
-            : '내 기록·책장에서 찾은 제목 ' + litems.length + '개';
+          : vidHit ? '내 기록·영상 목록에서 찾은 제목 ' + litems.length + '개'
+            : bookHit ? '책·내 기록에서 찾은 제목 ' + litems.length + '개'
+              : '내 기록·책장에서 찾은 제목 ' + litems.length + '개';
         lout += '<div class="bw-rsec-h">' + head + '</div>' + litems.map(bwListenRow).join('');
       }
       if (bwState.loading) {
@@ -1502,6 +1549,12 @@
         lout += '<p class="bw-hint">아직 들은 기록이 없어요. 위에 제목을 적고 <b>오늘 듣기</b>를 누르면 한 줄로 담기고, 📷로 책 바코드를 찍으면 그 책 제목을 찾아 줘요.</p>';
       }
       if (bwState.err) lout += '<p class="bw-hint">' + R.esc(bwState.err) + '</p>';
+      if (lq) {
+        lout += '<div class="bw-laddwrap">' +
+          '<button type="button" class="bw-add wide bw-ladd" data-act="bw-listen-raw">+ "' + R.esc(lq) + '" 그대로 추가</button>' +
+          '<p class="bw-hint">목록에 없는 새 영상도 이 버튼으로 제목·JD 단계·영역·시간·평점을 골라 담을 수 있어요.</p>' +
+        '</div>';
+      }
       lout += '<p class="bw-hint">' + (bwArea() === 'passive' ? '🎵' : '🎧') + ' 제목은 나중에 학습노트·통계에서 그대로 보여요.</p>';
       return lout;
     }
@@ -1811,7 +1864,7 @@
     return (area === 'ko' || area === 'en') ? bwBookListHtml(area) : bwListenListHtml(area);
   }
 
-  // 잠수네 읽은책목록 위의 기간 칩 — 오늘 · D-1 · D-2 · D-3 · 1주일 · 직접 고른 기간
+  // 읽은책목록 위의 기간 칩 — 오늘 · D-1 · D-2 · D-3 · 1주일 · 직접 고른 기간
   function bwWhenRange() {
     var t = R.todayStr();
     var w = ui.bwWhen || 'all';
@@ -1963,9 +2016,11 @@
     var total = R.sum(all, function (l) { return l.minutes; });
     var rows = shown.length
       ? (shown.map(function (l) {
+        var jd = /^JD\d{1,2}$/.test(String(l.level || '').toUpperCase()) ? String(l.level).toUpperCase() : '';
         return '<div class="bw-row">' +
           '<div class="bw-row-main">' +
             '<div class="bw-row-t"><span class="bw-lv ls" aria-hidden="true">' + (l.type === 'passive' ? '🎵' : '🎧') + '</span>' +
+              (jd ? '<span class="bw-jd">[' + jd + ']</span> ' : '') +
               '<span class="bw-tt">' + R.esc(l.title || '제목 없음') + '</span></div>' +
             (l.memo ? '<div class="bw-row-m">' + R.esc(l.memo) + '</div>' : '') +
           '</div>' +
@@ -2019,48 +2074,87 @@
     if (cnt) cnt.textContent = pack.count;
   }
 
-  /* ── My기록 ─────────────────────────── */
+  /* ── My기록 ───────────────────────────
+     집중듣기 · 영어책 · 한글책 · 흘려듣기 모두 같은 틀을 쓴다:
+     학년도 드롭다운 → 3월~2월 월별 막대(우리 목표 기준선과 나란히 비교) → 단계별 표 → 영역별/종류별 표.
+     숫자는 모두 이 기기의 기록에서 그때그때 집계한다(개인 기록을 코드에 적어 두지 않는다).
+     외부 통계와는 비교하지 않고, 사용자가 직접 적는 '우리 목표 기준선'만 견준다. */
 
   function bwMyHtml(area) {
     if (area === 'passive') return bwPassiveMyHtml();
-    var S = R.state;
-    var st = R.bookStats();
-    var goalKo = Math.max(1, S.settings.goalKo);
-    var goalEn = Math.max(1, S.settings.goalEn);
-    var done = S.books.filter(function (b) { return b.status === 'done'; });
-    var ym = R.monthKey(R.todayStr());
-    var mKo = done.filter(function (b) { return b.lang === 'ko' && R.monthKey(b.date) === ym; });
-    var mEn = done.filter(function (b) { return b.lang === 'en' && R.monthKey(b.date) === ym; });
-    var mFocus = S.listening.filter(function (l) { return l.type === 'focus' && R.monthKey(l.date) === ym; });
-    var mPassive = S.listening.filter(function (l) { return l.type === 'passive' && R.monthKey(l.date) === ym; });
-
-    function stat(lang, label, count, goal, pct, pages, reading) {
-      return statCard(lang, label, count, goal, pct, pages, reading);
-    }
-
-    return '<div class="bw-my">' +
-      '<div class="stat-grid">' +
-        stat('ko', '한글책', st.koBooks, goalKo, st.koBooks / goalKo, st.koPages, st.readingKo) +
-        stat('en', '영어책', st.enBooks, goalEn, st.enBooks / goalEn, st.enPages, st.readingEn) +
-      '</div>' +
-      levelCardHtml(R.levelBreakdown(done), '단계별 읽은 책 · 쪽수', '완료한 책 기준') +
-      '<div class="card">' +
-        '<div class="card-title"><h3>이번 달</h3><span class="hint">' + R.monthLabel(ym) + '</span></div>' +
-        '<div class="bw-mini">' +
-          '<div class="bw-mini-row"><span class="k">한글책</span><span class="v">' + mKo.length + '권 · ' + R.sum(mKo, function (b) { return b.pages; }).toLocaleString() + '쪽</span></div>' +
-          '<div class="bw-mini-row"><span class="k">영어책</span><span class="v">' + mEn.length + '권 · ' + R.sum(mEn, function (b) { return b.pages; }).toLocaleString() + '쪽</span></div>' +
-          '<div class="bw-mini-row"><span class="k">집중듣기</span><span class="v">' + mFocus.length + '건 · ' + R.fmtMinShort(R.sum(mFocus, function (l) { return l.minutes; })) + '</span></div>' +
-          '<div class="bw-mini-row"><span class="k">흘려듣기</span><span class="v">' + mPassive.length + '건 · ' + R.fmtMinShort(R.sum(mPassive, function (l) { return l.minutes; })) + '</span></div>' +
-        '</div>' +
-        '<button type="button" class="btn block" style="margin-top:10px" data-act="goto-stats">📊 통계 화면에서 더 자세히</button>' +
-      '</div>' +
-    '</div>';
+    if (area === 'focus') return bwFocusMyHtml();
+    return bwBookMyHtml(area === 'en' ? 'en' : 'ko');
   }
 
-  /* ── 흘려듣기 My기록 ─────────────────────────
-     학년도(3월~다음 해 2월)의 흘려듣기 시간을 월별 막대 · 단계별(JD10~JD1·JD-) · 영역별 표로 모은다.
-     숫자는 모두 이 기기의 들은목록(state.listening 의 passive 기록 — 직접 입력 + 영어 흘려듣기 TV 에서 온 items)에서
-     그때그때 집계한다(개인 기록을 코드에 적어 두지 않는다). */
+  var BW_BASE_KEY = 'readingPortfolio.bwmyBaseline.v1';
+  var BW_METRIC_KEY = 'readingPortfolio.bwmyMetric.v1';
+
+  function bwZero12() { var a = []; for (var i = 0; i < 12; i++) a.push(0); return a; }
+  function bwSumArr(arr) { return (arr || []).reduce(function (a, b) { return a + b; }, 0); }
+
+  // 탭별로 고른 월별 보기 기준 — 집중듣기는 시간/건수, 영어책·한글책은 쪽수/권수, 흘려듣기는 시간
+  function bwMetricsOf(area) {
+    if (area === 'focus') return [['time', '시간'], ['count', '건수']];
+    if (area === 'en' || area === 'ko') return [['pages', '쪽수'], ['books', '권수']];
+    return [['time', '시간']];
+  }
+  function bwMetricLabel(metric) {
+    return metric === 'count' ? '건수' : metric === 'pages' ? '쪽수' : metric === 'books' ? '권수' : '시간';
+  }
+  function bwMetricUnit(metric) {
+    return metric === 'time' ? '분' : metric === 'count' ? '건' : metric === 'pages' ? '쪽' : metric === 'books' ? '권' : '';
+  }
+  function bwMetricAll() {
+    try { var raw = localStorage.getItem(BW_METRIC_KEY); var d = raw ? JSON.parse(raw) : {}; return (d && typeof d === 'object') ? d : {}; } catch (e) { return {}; }
+  }
+  function bwMetricOf(area) {
+    var defs = bwMetricsOf(area);
+    var cur = bwMetricAll()[area];
+    var ok = defs.some(function (m) { return m[0] === cur; });
+    return ok ? cur : defs[0][0];
+  }
+  function bwMetricSet(area, val) {
+    var all = bwMetricAll(); all[area] = val;
+    try { localStorage.setItem(BW_METRIC_KEY, JSON.stringify(all)); } catch (e) { /* 못 저장해도 화면은 그대로 */ }
+  }
+
+  /* 우리 목표 기준선 — 월마다(3월~2월) 우리가 정한 목표 수치. 탭·보기 기준별로 따로 저장(localStorage).
+     단위: 시간은 '분'(막대는 초로 바꿔 그림), 나머지는 쪽·권·건 그대로. */
+  function bwBaseAll() {
+    try { var raw = localStorage.getItem(BW_BASE_KEY); var d = raw ? JSON.parse(raw) : {}; return (d && typeof d === 'object') ? d : {}; } catch (e) { return {}; }
+  }
+  function bwBaseFor(area, metric) {
+    var t = (bwBaseAll()[area] || {})[metric];
+    var out = [];
+    for (var i = 0; i < 12; i++) out.push(Math.max(0, Math.round(Number(t && t[i]) || 0)));
+    return out;
+  }
+  function bwBaseSave(area, metric, arr) {
+    var all = bwBaseAll();
+    if (!all[area] || typeof all[area] !== 'object') all[area] = {};
+    all[area][metric] = arr.map(function (v) { return Math.max(0, Math.round(Number(v) || 0)); });
+    try { localStorage.setItem(BW_BASE_KEY, JSON.stringify(all)); return true; } catch (e) { return false; }
+  }
+
+  function bwMyYearList(rows) {
+    var curY = R.academicYearOf(R.todayStr());
+    var ys = {}; ys[curY] = 1;
+    (rows || []).forEach(function (r) { if (r && R.isValidIso(r.date)) ys[R.academicYearOf(r.date)] = 1; });
+    return Object.keys(ys).map(Number).sort(function (a, b) { return b - a; });
+  }
+  function bwMyYearPick(yList) {
+    var curY = R.academicYearOf(R.todayStr());
+    var y = Number(ui.bwMyYear) || curY;
+    return yList.indexOf(y) >= 0 ? y : curY;
+  }
+  function bwMyYearSelectHtml(yList, year) {
+    return '<label class="bwmy-year"><span>학년도</span>' +
+      '<select id="bwMyYear" aria-label="학년도 선택">' +
+        yList.map(function (y) {
+          return '<option value="' + y + '"' + (y === year ? ' selected' : '') + '>' + y + '학년도 (' + y + '.3 ~ ' + (y + 1) + '.2)</option>';
+        }).join('') +
+      '</select></label>';
+  }
 
   function bwAyMonths(year) {
     var out = [];
@@ -2071,6 +2165,117 @@
     }
     return out;
   }
+
+  // '5h53m' · '42m' · '-' (0이면 -)
+  function bwFmtHm(sec) {
+    var s = Math.round(Number(sec) || 0);
+    if (s <= 0) return '-';
+    var m = Math.round(s / 60);
+    if (m < 60) return m + 'm';
+    var h = Math.floor(m / 60), mm = m % 60;
+    return h + 'h' + (mm ? (mm < 10 ? '0' : '') + mm + 'm' : '');
+  }
+
+  // 월별 막대 — 내 기록 막대 옆에 '우리 목표 기준선' 막대를 나란히 세운다(기준선을 적은 달만)
+  function bwMyChartHtml(months, vals, opt) {
+    opt = opt || {};
+    var bases = opt.baseVals || null;
+    var hasBase = false;
+    if (bases) for (var j = 0; j < 12; j++) if ((bases[j] || 0) > 0) hasBase = true;
+    var max = Math.max.apply(null, (vals || []).concat(bases || []).concat([1]));
+    var fmt = opt.fmt || function (v) { return String(v); };
+    var bfmt = opt.baseFmt || fmt;
+    return '<div class="bwmy-chart' + (hasBase ? ' has-base' : '') + '" role="img" aria-label="' + R.esc(opt.aria || '월별 막대그래프') + '">' +
+      months.map(function (mo, i) {
+        var v = Number(vals[i]) || 0;
+        var b = bases ? (Number(bases[i]) || 0) : 0;
+        var h = v > 0 ? Math.max(4, Math.round(v / max * 100)) : 0;
+        var bh = b > 0 ? Math.max(4, Math.round(b / max * 100)) : 0;
+        var tip = mo.y + '년 ' + mo.m + '월 · ' + (v > 0 ? fmt(v) : '기록 없음') + (b > 0 ? ' · 목표 ' + bfmt(b) : '');
+        return '<div class="bwmy-col' + (v > 0 ? ' on' : '') + (b > 0 ? ' has-base' : '') + '" title="' + R.esc(tip) + '">' +
+          '<div class="bwmy-v">' + (v > 0 ? '<span>' + R.esc(fmt(v)) + '</span>' : '') + '</div>' +
+          '<div class="bwmy-track">' +
+            '<i class="bwmy-act" style="height:' + h + '%"></i>' +
+            (hasBase ? (b > 0 ? '<i class="bwmy-base" style="height:' + bh + '%"></i>' : '<i class="bwmy-base none"></i>') : '') +
+          '</div>' +
+          '<div class="bwmy-m">' + mo.label + '</div>' +
+        '</div>';
+      }).join('') +
+    '</div>';
+  }
+
+  function bwChartLegendHtml(hasBase) {
+    if (!hasBase) return '';
+    return '<div class="bwmy-legend"><span><i class="act"></i>내 기록</span><span><i class="base"></i>우리 목표 기준선</span></div>';
+  }
+
+  // '우리 목표 기준선' 카드 — 보기 모드에서는 월별 값 칩, 편집 모드에서는 3월~2월 입력칸
+  function bwBaseCardHtml(area, metric, months, baseArr) {
+    var editing = ui.bwMyBaseEdit === area;
+    var unit = bwMetricUnit(metric);
+    var setN = (baseArr || []).filter(function (v) { return v > 0; }).length;
+    var cells = months.map(function (mo, i) {
+      var v = baseArr[i] || 0;
+      if (editing) {
+        return '<label class="bwmy-bf"><span>' + mo.label + '</span>' +
+          '<input type="number" inputmode="numeric" min="0" max="99999" data-bwmy-base="' + i + '" value="' + (v || '') + '" aria-label="' + mo.m + '월 목표 기준선"></label>';
+      }
+      return '<span class="bwmy-bp' + (v > 0 ? ' on' : '') + '"><b>' + mo.label + '</b> ' + (v > 0 ? R.esc(v.toLocaleString() + unit) : '–') + '</span>';
+    }).join('');
+    return '<div class="card bwmy-card bwmy-basecard" id="bwMyBaseCard">' +
+      '<div class="card-title"><h3>■ 우리 목표 기준선</h3>' +
+        (editing
+          ? '<span class="bwmy-btns"><button type="button" class="btn small primary" data-act="bwmy-base-save">저장</button>' +
+            '<button type="button" class="btn small" data-act="bwmy-base-close">닫기</button></span>'
+          : '<button type="button" class="btn small" data-act="bwmy-base-edit">목표 기준선 편집</button>') +
+      '</div>' +
+      '<p class="tiny muted bwmy-sub">월마다 우리가 정한 목표 수치(지난달 기록·목표 분량 등)를 적어 두면 월별 막대 옆에 나란히 보여 줘요. ' +
+        '다른 사람이나 외부 통계와는 비교하지 않아요. · 단위: ' + unit + (setN ? ' · 저장한 달 ' + setN + '개' : ' · 아직 정한 기준선이 없어요') + '</p>' +
+      (editing
+        ? '<div class="bwmy-basegrid" id="bwMyBaseForm">' + cells + '</div>' +
+          '<div class="bwmy-baseacts"><span class="tiny muted">비워 두면 그 달은 기준선 없음</span>' +
+            '<button type="button" class="link-btn" data-act="bwmy-base-clear">모두 지우기</button></div>'
+        : '<div class="bwmy-basepills">' + cells + '</div>') +
+    '</div>';
+  }
+
+  function bwPassiveTableHtml(data, rowDefs, byMap, footing, opts) {
+    opts = opts || {};
+    var fmt = opts.fmt || bwFmtHm;
+    var totalHead = opts.totalHead || '계<br>(시간)';
+    var months = data.months;
+    var years = [];
+    months.forEach(function (mo) {
+      var last = years[years.length - 1];
+      if (!last || last.y !== mo.y) years.push({ y: mo.y, n: 1 }); else last.n += 1;
+    });
+    function sum(arr) { return arr.reduce(function (a, b) { return a + b; }, 0); }
+    var head = '<tr><th rowspan="2">' + (footing.label) + '</th>' +
+        years.map(function (yy) { return '<th colspan="' + yy.n + '">' + yy.y + '년</th>'; }).join('') +
+        '<th rowspan="2">' + totalHead + '</th></tr>' +
+      '<tr>' + months.map(function (mo) { return '<th>' + mo.label + '</th>'; }).join('') + '</tr>';
+    var body = rowDefs.map(function (rd) {
+      var arr = byMap[rd.key] || [];
+      var tot = sum(arr);
+      return '<tr><th>' + R.esc(rd.label) + '</th>' +
+        months.map(function (mo, i) {
+          var sec = arr[i] || 0;
+          return sec > 0 ? '<td class="n">' + fmt(sec) + '</td>' : '<td class="z">-</td>';
+        }).join('') +
+        '<td class="sum">' + (tot > 0 ? fmt(tot) : '-') + '</td></tr>';
+    }).join('');
+    var foot = footing.rows.map(function (fr) {
+      return '<tr class="' + (fr.cls || 'sum') + '"><th>' + R.esc(fr.label) + '</th>' +
+        fr.cells.map(function (v) { return '<td' + (v.cls ? ' class="' + v.cls + '"' : '') + '>' + v.txt + '</td>'; }).join('') +
+        '<td class="sum">' + (fr.total || '-') + '</td></tr>';
+    }).join('');
+    return '<div class="bw-tblwrap bwmy-tbl"><table><thead>' + head + '</thead><tbody>' + body + foot + '</tbody></table></div>';
+  }
+
+  /* ── 흘려듣기 My기록 ─────────────────────────
+     학년도(3월~다음 해 2월)의 흘려듣기 시간을 월별 막대 · 단계별(JD10~JD1·JD-) · 영역별 표로 모은다.
+     숫자는 모두 이 기기의 들은목록(state.listening 의 passive 기록 — 직접 입력 + 외부 흘려듣기 TV 에서 온 items)에서
+     그때그때 집계한다(개인 기록을 코드에 적어 두지 않는다). */
 
   function bwPassiveData(year) {
     var months = bwAyMonths(year);
@@ -2109,61 +2314,6 @@
     return data;
   }
 
-  // '5h53m' · '42m' · '-' (0이면 -)
-  function bwFmtHm(sec) {
-    var s = Math.round(Number(sec) || 0);
-    if (s <= 0) return '-';
-    var m = Math.round(s / 60);
-    if (m < 60) return m + 'm';
-    var h = Math.floor(m / 60), mm = m % 60;
-    return h + 'h' + (mm ? (mm < 10 ? '0' : '') + mm + 'm' : '');
-  }
-
-  function bwPassiveChartHtml(data) {
-    var max = Math.max.apply(null, data.total.concat([1]));
-    return '<div class="bwmy-chart" role="img" aria-label="월별 흘려듣기 시간 막대그래프">' +
-      data.months.map(function (mo, i) {
-        var sec = data.total[i];
-        var h = sec > 0 ? Math.max(4, Math.round(sec / max * 100)) : 0;
-        return '<div class="bwmy-col' + (sec > 0 ? ' on' : '') + '" title="' + mo.y + '년 ' + mo.m + '월 ' + R.fmtMinShort(Math.round(sec / 60)) + '">' +
-          '<div class="bwmy-v">' + (sec > 0 ? '<span>' + bwFmtHm(sec) + '</span>' : '') + '</div>' +
-          '<div class="bwmy-track"><i style="height:' + h + '%"></i></div>' +
-          '<div class="bwmy-m">' + mo.label + '</div>' +
-        '</div>';
-      }).join('') +
-    '</div>';
-  }
-
-  function bwPassiveTableHtml(data, rowDefs, byMap, footing) {
-    var months = data.months;
-    var years = [];
-    months.forEach(function (mo) {
-      var last = years[years.length - 1];
-      if (!last || last.y !== mo.y) years.push({ y: mo.y, n: 1 }); else last.n += 1;
-    });
-    function sum(arr) { return arr.reduce(function (a, b) { return a + b; }, 0); }
-    var head = '<tr><th rowspan="2">' + (footing.label) + '</th>' +
-        years.map(function (yy) { return '<th colspan="' + yy.n + '">' + yy.y + '년</th>'; }).join('') +
-        '<th rowspan="2">계<br>(시간)</th></tr>' +
-      '<tr>' + months.map(function (mo) { return '<th>' + mo.label + '</th>'; }).join('') + '</tr>';
-    var body = rowDefs.map(function (rd) {
-      var arr = byMap[rd.key] || [];
-      var tot = sum(arr);
-      return '<tr><th>' + R.esc(rd.label) + '</th>' +
-        months.map(function (mo, i) {
-          var sec = arr[i] || 0;
-          return sec > 0 ? '<td class="n">' + bwFmtHm(sec) + '</td>' : '<td class="z">-</td>';
-        }).join('') +
-        '<td class="sum">' + bwFmtHm(tot) + '</td></tr>';
-    }).join('');
-    var foot = footing.rows.map(function (fr) {
-      return '<tr class="' + (fr.cls || 'sum') + '"><th>' + R.esc(fr.label) + '</th>' +
-        fr.cells.map(function (v) { return '<td' + (v.cls ? ' class="' + v.cls + '"' : '') + '>' + v.txt + '</td>'; }).join('') +
-        '<td class="sum">' + (fr.total || '-') + '</td></tr>';
-    }).join('');
-    return '<div class="bw-tblwrap bwmy-tbl"><table><thead>' + head + '</thead><tbody>' + body + foot + '</tbody></table></div>';
-  }
-
   function bwPassiveMyHtml() {
     var S = R.state;
     var curY = R.academicYearOf(R.todayStr());
@@ -2182,21 +2332,22 @@
     var grandSec = sum(data.total);
     var grandMin = Math.round(grandSec / 60);
 
-    var yearSel = '<label class="bwmy-year"><span>학년도</span>' +
-      '<select id="bwMyYear" aria-label="학년도 선택">' +
-        yList.map(function (y) {
-          return '<option value="' + y + '"' + (y === year ? ' selected' : '') + '>' + y + '학년도 (' + y + '.3 ~ ' + (y + 1) + '.2)</option>';
-        }).join('') +
-      '</select></label>';
-
+    var yearSel = bwMyYearSelectHtml(yList, year);
     var totalDays = months.reduce(function (a, mo) { return a + mo.days; }, 0);
 
+    var baseRaw = bwBaseFor('passive', 'time');
+    var baseSec = baseRaw.map(function (v) { return v * 60; });
+    var hasBase = baseRaw.some(function (v) { return v > 0; });
+
     // 1) 월별 막대
-    var chartCard = '<div class="card bwmy-card">' +
+    var chartCard = '<div class="card bwmy-card bwmy-chartcard">' +
         '<div class="card-title"><h3>■ 흘려듣기 시간</h3>' + yearSel + '</div>' +
         '<p class="tiny muted bwmy-sub">' + year + '학년도(' + year + '.3 ~ ' + (year + 1) + '.2) · 모두 ' + data.count + '건 · ' + R.fmtMinShort(grandMin) + '</p>' +
-        (grandSec > 0 ? bwPassiveChartHtml(data) : emptyBox('🎵', '이 학년도에는 아직 흘려듣기 기록이 없어요. <b>입력</b>에서 영상·시간을 담으면 여기에 쌓여요.')) +
+        (grandSec > 0 ? bwMyChartHtml(months, data.total, { fmt: bwFmtHm, baseVals: hasBase ? baseSec : null, aria: '월별 흘려듣기 시간 막대그래프' }) + bwChartLegendHtml(hasBase) : emptyBox('🎵', '이 학년도에는 아직 흘려듣기 기록이 없어요. <b>입력</b>에서 영상·시간을 담으면 여기에 쌓여요.')) +
       '</div>';
+
+    // 1-2) 우리 목표 기준선
+    var baseCard = bwBaseCardHtml('passive', 'time', months, baseRaw);
 
     // 2) 단계별 보기
     var levelFoot = [
@@ -2208,7 +2359,7 @@
       ? '<div class="card bwmy-card">' +
           '<div class="card-title"><h3>■ 흘려듣기 단계별 보기</h3><span class="hint">단위: 시간</span></div>' +
           bwPassiveTableHtml(data, levelRows, data.byLevel, { label: '단계', rows: levelFoot }) +
-          '<p class="tiny muted bwmy-sub">영어 흘려듣기 TV 에서 온 기록은 영상마다의 단계(JD3~JD6)·시간을, 직접 적은 기록은 적은 단계(없으면 JD-)를 셉니다.</p>' +
+          '<p class="tiny muted bwmy-sub">외부 흘려듣기 TV 에서 온 기록은 영상마다의 단계(JD3~JD6)·시간을, 직접 적은 기록은 적은 단계(없으면 JD-)를 셉니다.</p>' +
         '</div>'
       : '';
 
@@ -2228,7 +2379,221 @@
         '</div>'
       : '';
 
-    return '<div class="bw-my bw-my-passive">' + chartCard + levelCard + areaCard + '</div>';
+    return '<div class="bw-my bw-my-passive">' + chartCard + baseCard + levelCard + areaCard + '</div>';
+  }
+
+  /* ── 집중듣기 My기록 ─────────────────────────
+     학년도(3월~다음 해 2월)의 집중듣기 시간·건수를 월별 막대 · 단계별(J10~J1·미지정) · 종류별 표로 모은다. */
+
+  function bwFocusMyData(year) {
+    var months = bwAyMonths(year);
+    var idxByYm = {};
+    months.forEach(function (mo, i) { idxByYm[mo.ym] = i; });
+    var levels = R.LEVELS.en.slice().reverse();   // J10 ~ J1
+    var data = {
+      months: months, levels: levels, byLevelSec: {}, byLevelCnt: {},
+      cats: [], byCatSec: {}, byCatCnt: {}, sec: bwZero12(), cnt: bwZero12(),
+      count: 0, hasNoLevel: false
+    };
+    levels.forEach(function (lv) { data.byLevelSec[lv] = bwZero12(); data.byLevelCnt[lv] = bwZero12(); });
+    data.byLevelSec.__none = bwZero12(); data.byLevelCnt.__none = bwZero12();
+    var catOrder = R.CATEGORIES || [];
+    var catSeen = {};
+    var metaCache = {};
+    function metaOf(title) {
+      var k = R.titleKey(title);
+      if (!(k in metaCache)) metaCache[k] = bwTitleMeta(title, 'en');
+      return metaCache[k];
+    }
+    (R.state.listening || []).forEach(function (l) {
+      if (!l || l.type !== 'focus') return;
+      var i = idxByYm[R.monthKey(l.date)];
+      if (i == null) return;
+      var meta = metaOf(l.title);
+      var sec = Math.max(0, Math.round((Number(l.minutes) || 0) * 60));
+      var lv = (l.level && levels.indexOf(l.level) >= 0) ? l.level : '';
+      if (!lv && meta.level && levels.indexOf(meta.level) >= 0) lv = meta.level;
+      if (!lv) { lv = '__none'; data.hasNoLevel = true; }
+      var cat = String(l.category || meta.category || '').trim();
+      if (!cat || catOrder.indexOf(cat) < 0) cat = '__nocat';
+      if (!catSeen[cat]) {
+        catSeen[cat] = 1;
+        if (cat !== '__nocat') data.cats.push(cat);
+      }
+      if (!data.byCatSec[cat]) { data.byCatSec[cat] = bwZero12(); data.byCatCnt[cat] = bwZero12(); }
+      data.count += 1;
+      data.sec[i] += sec; data.cnt[i] += 1;
+      data.byLevelSec[lv][i] += sec; data.byLevelCnt[lv][i] += 1;
+      data.byCatSec[cat][i] += sec; data.byCatCnt[cat][i] += 1;
+    });
+    data.cats.sort(function (a, b) { return catOrder.indexOf(a) - catOrder.indexOf(b); });
+    data.hasNoCat = !!catSeen.__nocat;
+    if (data.hasNoCat) data.cats.push('__nocat');
+    return data;
+  }
+
+  function bwFocusMyHtml() {
+    var rows = (R.state.listening || []).filter(function (l) { return l && l.type === 'focus'; });
+    var yList = bwMyYearList(rows);
+    var year = bwMyYearPick(yList);
+    var data = bwFocusMyData(year);
+    var metric = bwMetricOf('focus');
+    var isTime = metric !== 'count';
+    var unit = isTime ? '시간' : '건수';
+    var vals = isTime ? data.sec : data.cnt;
+    var baseRaw = bwBaseFor('focus', metric);   // 시간은 분, 건수는 건
+    var baseVals = isTime ? baseRaw.map(function (v) { return v * 60; }) : baseRaw;
+    var hasBase = baseRaw.some(function (v) { return v > 0; });
+    var total = bwSumArr(vals);
+    var totalDays = data.months.reduce(function (a, mo) { return a + mo.days; }, 0);
+    var fmtCell = isTime ? bwFmtHm : function (v) { return Math.round(v).toLocaleString(); };
+    var fmtTop = isTime ? bwFmtHm : function (v) { return Math.round(v).toLocaleString() + '건'; };
+    var avgTxt = function (v, days) {
+      var d = Math.max(1, days);
+      return isTime ? R.fmtMinShort(Math.round(v / 60 / d)) : (Math.round(v / d * 10) / 10).toLocaleString() + '건';
+    };
+    var yearSel = bwMyYearSelectHtml(yList, year);
+    var metricSeg = '<div class="seg-wrap bwmy-seg">' + segRadios('bwMyMetricFocus', 'bwmy-metric', bwMetricsOf('focus'), metric) + '</div>';
+
+    var chartCard = '<div class="card bwmy-card bwmy-chartcard">' +
+      '<div class="card-title"><h3>■ 집중듣기 ' + unit + '</h3>' + yearSel + '</div>' +
+      '<p class="tiny muted bwmy-sub">' + year + '학년도(' + year + '.3 ~ ' + (year + 1) + '.2) · 모두 ' + data.count + '건 · ' + (total > 0 ? fmtTop(total) : '0') + '</p>' +
+      metricSeg +
+      (data.count > 0
+        ? bwMyChartHtml(data.months, vals, { fmt: fmtTop, baseVals: hasBase ? baseVals : null, aria: '월별 집중듣기 ' + unit + ' 막대그래프' }) + bwChartLegendHtml(hasBase)
+        : emptyBox('🎧', '이 학년도에는 아직 집중듣기 기록이 없어요. <b>입력</b>에서 책·오디오를 담으면 여기에 쌓여요.')) +
+    '</div>';
+
+    var foot = [
+      { label: isTime ? '총시간' : '계', cls: 'sum', cells: vals.map(function (v) { return { txt: v > 0 ? fmtCell(v) : '-', cls: v > 0 ? 'n' : 'z' }; }), total: total > 0 ? fmtCell(total) : '-' },
+      { label: isTime ? '일평균 시간' : '일평균 건수', cls: 'avg', cells: vals.map(function (v, i) { return { txt: v > 0 ? avgTxt(v, data.months[i].days) : '-', cls: v > 0 ? 'n' : 'z' }; }), total: total > 0 ? avgTxt(total, totalDays) : '-' }
+    ];
+    var lvMap = isTime ? data.byLevelSec : data.byLevelCnt;
+    var lvRows = data.levels.map(function (lv) { return { key: lv, label: lv }; });
+    if (data.hasNoLevel) lvRows.push({ key: '__none', label: '미지정' });
+    var levelCard = data.count
+      ? '<div class="card bwmy-card">' +
+          '<div class="card-title"><h3>■ 집중듣기 단계별 보기</h3><span class="hint">단위: ' + (isTime ? '시간' : '건') + '</span></div>' +
+          bwPassiveTableHtml(data, lvRows, lvMap, { label: '단계', rows: foot }, { fmt: fmtCell, totalHead: '계<br>(' + (isTime ? '시간' : '건') + ')' }) +
+          '<p class="tiny muted bwmy-sub">기록에 단계가 없으면 책 목록·책장에서 찾은 그 책의 영어 단계(J1~J10)로 셉니다. 단계를 모르면 미지정으로 모아요.</p>' +
+        '</div>'
+      : '';
+
+    var catRows = data.cats.map(function (c) { return { key: c, label: c === '__nocat' ? '미분류' : c }; });
+    var catCard = data.count
+      ? '<div class="card bwmy-card">' +
+          '<div class="card-title"><h3>■ 집중듣기 종류별 보기</h3><span class="hint">단위: ' + (isTime ? '시간' : '건') + '</span></div>' +
+          bwPassiveTableHtml(data, catRows, isTime ? data.byCatSec : data.byCatCnt, { label: '종류', rows: foot }, { fmt: fmtCell, totalHead: '계<br>(' + (isTime ? '시간' : '건') + ')' }) +
+          '<p class="tiny muted bwmy-sub">종류는 기록에 적은 책 종류(창작·과학·리더스북 등)로 그때그때 모아요. 적지 않은 기록은 미분류로 보여요.</p>' +
+        '</div>'
+      : '';
+
+    return '<div class="bw-my bw-my-focus">' + chartCard + bwBaseCardHtml('focus', metric, data.months, baseRaw) + levelCard + catCard + '</div>';
+  }
+
+  /* ── 영어책 · 한글책 My기록 ─────────────────────────
+     학년도(3월~다음 해 2월)의 쪽수·권수를 월별 막대 · 단계별(영어 J10~J1 / 한글 JK10~JK0) · 종류별 표로 모은다. */
+
+  function bwBookMyData(year, lang) {
+    var months = bwAyMonths(year);
+    var idxByYm = {};
+    months.forEach(function (mo, i) { idxByYm[mo.ym] = i; });
+    var levels = R.LEVELS[lang].slice().reverse();
+    var data = {
+      months: months, levels: levels, byLevelPages: {}, byLevelBooks: {},
+      cats: [], byCatPages: {}, byCatBooks: {}, pages: bwZero12(), books: bwZero12(),
+      count: 0, hasNoLevel: false, hasNoCat: false
+    };
+    levels.forEach(function (lv) { data.byLevelPages[lv] = bwZero12(); data.byLevelBooks[lv] = bwZero12(); });
+    data.byLevelPages.__none = bwZero12(); data.byLevelBooks.__none = bwZero12();
+    var catOrder = R.CATEGORIES || [];
+    var catSeen = {};
+    (R.state.books || []).forEach(function (b) {
+      if (!b || b.lang !== lang || b.status !== 'done') return;
+      var i = idxByYm[R.monthKey(b.date)];
+      if (i == null) return;
+      var pg = Math.max(0, Math.round(Number(b.pages) || 0));
+      var lv = (b.level && levels.indexOf(b.level) >= 0) ? b.level : '__none';
+      if (lv === '__none') data.hasNoLevel = true;
+      var cat = String(b.category || '').trim();
+      if (!cat || catOrder.indexOf(cat) < 0) cat = '__nocat';
+      if (!catSeen[cat]) {
+        catSeen[cat] = 1;
+        if (cat !== '__nocat') data.cats.push(cat);
+      }
+      if (!data.byCatPages[cat]) { data.byCatPages[cat] = bwZero12(); data.byCatBooks[cat] = bwZero12(); }
+      data.count += 1;
+      data.pages[i] += pg; data.books[i] += 1;
+      data.byLevelPages[lv][i] += pg; data.byLevelBooks[lv][i] += 1;
+      data.byCatPages[cat][i] += pg; data.byCatBooks[cat][i] += 1;
+    });
+    data.cats.sort(function (a, b) { return catOrder.indexOf(a) - catOrder.indexOf(b); });
+    data.hasNoCat = !!catSeen.__nocat;
+    if (data.hasNoCat) data.cats.push('__nocat');
+    return data;
+  }
+
+  function bwBookMyHtml(lang) {
+    var area = lang === 'en' ? 'en' : 'ko';
+    var label = lang === 'en' ? '영어책' : '한글책';
+    var rows = (R.state.books || []).filter(function (b) { return b && b.lang === lang && b.status === 'done'; });
+    var yList = bwMyYearList(rows);
+    var year = bwMyYearPick(yList);
+    var data = bwBookMyData(year, lang);
+    var metric = bwMetricOf(area);   // pages | books
+    var isPages = metric !== 'books';
+    var unit = isPages ? '쪽수' : '권수';
+    var unitShort = isPages ? '쪽' : '권';
+    var vals = isPages ? data.pages : data.books;
+    var baseRaw = bwBaseFor(area, metric);
+    var hasBase = baseRaw.some(function (v) { return v > 0; });
+    var total = bwSumArr(vals);
+    var totalDays = data.months.reduce(function (a, mo) { return a + mo.days; }, 0);
+    var fmtCell = function (v) { return Math.round(v).toLocaleString(); };
+    var fmtTop = function (v) { return Math.round(v).toLocaleString() + unitShort; };
+    var avgTxt = function (v, days) {
+      var d = Math.max(1, days);
+      var a = v / d;
+      return (a >= 10 ? Math.round(a).toLocaleString() : (Math.round(a * 10) / 10).toLocaleString()) + unitShort;
+    };
+    var yearSel = bwMyYearSelectHtml(yList, year);
+    var metricSeg = '<div class="seg-wrap bwmy-seg">' + segRadios('bwMyMetric' + area, 'bwmy-metric', bwMetricsOf(area), metric) + '</div>';
+    var levelRange = lang === 'en' ? 'J1~J10' : 'JK0~JK10';
+
+    var chartCard = '<div class="card bwmy-card bwmy-chartcard">' +
+      '<div class="card-title"><h3>■ ' + label + ' ' + unit + '</h3>' + yearSel + '</div>' +
+      '<p class="tiny muted bwmy-sub">' + year + '학년도(' + year + '.3 ~ ' + (year + 1) + '.2) · 모두 ' + data.count + '권 · ' + (total > 0 ? fmtTop(total) : '0' + unitShort) + '</p>' +
+      metricSeg +
+      (data.count > 0
+        ? bwMyChartHtml(data.months, vals, { fmt: fmtTop, baseVals: hasBase ? baseRaw : null, aria: '월별 ' + label + ' ' + unit + ' 막대그래프' }) + bwChartLegendHtml(hasBase)
+        : emptyBox(lang === 'en' ? '📘' : '📗', '이 학년도에는 아직 ' + label + ' 기록이 없어요. <b>입력</b>에서 한 권 담으면 여기에 쌓여요.')) +
+    '</div>';
+
+    var foot = [
+      { label: '계', cls: 'sum', cells: vals.map(function (v) { return { txt: v > 0 ? fmtCell(v) : '-', cls: v > 0 ? 'n' : 'z' }; }), total: total > 0 ? fmtCell(total) : '-' },
+      { label: isPages ? '일평균 쪽수' : '일평균 권수', cls: 'avg', cells: vals.map(function (v, i) { return { txt: v > 0 ? avgTxt(v, data.months[i].days) : '-', cls: v > 0 ? 'n' : 'z' }; }), total: total > 0 ? avgTxt(total, totalDays) : '-' }
+    ];
+    var lvMap = isPages ? data.byLevelPages : data.byLevelBooks;
+    var lvRows = data.levels.map(function (lv) { return { key: lv, label: lv }; });
+    if (data.hasNoLevel) lvRows.push({ key: '__none', label: '미지정' });
+    var levelCard = data.count
+      ? '<div class="card bwmy-card">' +
+          '<div class="card-title"><h3>■ ' + label + ' 단계별 보기</h3><span class="hint">단위: ' + unitShort + '</span></div>' +
+          bwPassiveTableHtml(data, lvRows, lvMap, { label: '단계', rows: foot }, { fmt: fmtCell, totalHead: '계<br>(' + unitShort + ')' }) +
+          '<p class="tiny muted bwmy-sub">완료한 책만 셉니다. 단계 범위는 ' + levelRange + ' 이고, 단계를 비워 두고 담은 책은 미지정으로 모아요.</p>' +
+        '</div>'
+      : '';
+
+    var catRows = data.cats.map(function (c) { return { key: c, label: c === '__nocat' ? '미분류' : c }; });
+    var catCard = data.count
+      ? '<div class="card bwmy-card">' +
+          '<div class="card-title"><h3>■ ' + label + ' 종류별 보기</h3><span class="hint">단위: ' + unitShort + '</span></div>' +
+          bwPassiveTableHtml(data, catRows, isPages ? data.byCatPages : data.byCatBooks, { label: '종류', rows: foot }, { fmt: fmtCell, totalHead: '계<br>(' + unitShort + ')' }) +
+          '<p class="tiny muted bwmy-sub">종류는 책을 담을 때 고른 갈래(창작·과학·리더스북 등)를 그때그때 모은 거예요. 안 고른 책은 미분류로 보여요.</p>' +
+        '</div>'
+      : '';
+
+    return '<div class="bw-my bw-my-book" data-lang="' + lang + '">' + chartCard + bwBaseCardHtml(area, metric, data.months, baseRaw) + levelCard + catCard + '</div>';
   }
 
   /* ── 도전! ─────────────────────────── */
@@ -2259,7 +2624,7 @@
     return Math.round((d2 - d1) / 86400000);
   }
 
-  // 잠수네 '도전! 한글책' 맨 위 — 목표·기간·남은 날짜·진행률
+  // '도전! 한글책' 맨 위 — 목표·기간·남은 날짜·진행률
   function bwGoalHead(lang) {
     var S = R.state;
     var st = R.bookStats();
@@ -2278,7 +2643,7 @@
       '</div>';
   }
 
-  // 잠수네 '도전! 읽기 분석' — 단계 × 영역 표
+  // '도전! 읽기 분석' — 단계 × 영역 표
   function bwGoalTable(lang) {
     var cats = R.CATEGORIES;
     var done = R.state.books.filter(function (b) { return b.lang === lang && b.status === 'done'; });
@@ -3053,7 +3418,7 @@
 
     // 한글 제목에 인증키가 있으면 서지정보와 소장검색에 함께 물어본다.
     // 서지정보는 제목을 앞에서부터 찾아서, 제목 가운데에 낱말이 있는 책
-    // ('초등학교 때 수학 꽉 잡는 법 : 잠수네 아이들의 수학 비밀노트')은 소장검색에만 나온다.
+    // ('초등학교 때 수학 꽉 잡는 법 : 아이들의 수학 비밀노트')은 소장검색에만 나온다.
     var useNl = !!(nlKey && NET_HANGUL.test(q));
     var jobs = [grab('google', R.googleBooksUrl(q)), grab('openlibrary', R.openLibraryUrl(q))];
     if (proxy) jobs.push(grab('naver', R.proxySearchUrl(proxy, q)));
@@ -7347,6 +7712,33 @@
     }).join('');
   }
 
+  // 흘려듣기 영상 카탈로그 후보 — 단계 칩 + 제목 + 평점 선택(1~5점) 형태
+  function noteVideoCandidates(q, limit) {
+    if (!R.videoSearch) return [];
+    var mine = R.state.listening.filter(function (l) { return l.type === 'passive'; });
+    return R.videoSearch(q, limit || 5).map(function (v) {
+      var k = R.titleKey(v.title);
+      var rec = mine.filter(function (l) { return R.titleKey(l.title) === k; })
+        .sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); })[0];
+      return { title: v.title, level: v.level || '', area: v.area || '', video: true, minutes: rec ? (rec.minutes || 0) : 0 };
+    });
+  }
+  function noteFindVideoHtml(it) {
+    var lv = it.level ? '[' + it.level + ']' : '';
+    var attr = ' data-video="1" data-title="' + R.esc(it.title) + '" data-level="' + R.esc(it.level || '') + '" data-area="' + R.esc(it.area || '') + '"';
+    return '<div class="nf-item nf-video" data-title="' + R.esc(it.title) + '" data-level="' + R.esc(it.level || '') + '">' +
+      '<button type="button" class="nf-vmain" data-act="note-find-pick"' + attr + '>' +
+        '<span class="t">' + (lv ? '<span class="ntag">' + R.esc(lv) + '</span> ' : '') + R.esc(it.title) + '</span>' +
+        '<span class="m">흘려듣기 영상' + (it.area ? ' · ' + R.esc(it.area) : '') + (it.minutes ? ' · ' + R.fmtMinShort(it.minutes) : '') + ' · 평점을 누르면 바로 들어가요</span>' +
+      '</button>' +
+      '<span class="nf-rates" role="group" aria-label="평점 선택">' +
+        [1, 2, 3, 4, 5].map(function (n) {
+          return '<button type="button" class="nf-rate" data-act="note-find-pick"' + attr + ' data-rate="' + n + '" aria-label="' + n + '점">' + n + '</button>';
+        }).join('') +
+      '</span>' +
+    '</div>';
+  }
+
   /* 검색 결과·안내를 그린다. 빈 검색어일 때도 최근 책/들은 제목 후보와 안내를 바로 보여 준다. */
   function noteFindRender(input) {
     var card = input.closest ? input.closest('.note-card') : null;
@@ -7373,9 +7765,14 @@
     var entries = R.searchCatalogSmart(q, ltype ? 4 : 8, lang);
     var hits = [];
     if (ltype) {
+      var vids0 = ltype === 'passive' ? noteVideoCandidates(q, 5) : [];
+      var vidKeys = {};
+      vids0.forEach(function (v) { vidKeys[R.titleKey(v.title)] = 1; });
       noteListenCandidates(q, ltype, 4).forEach(function (l) {
+        if (vidKeys[R.titleKey(l.title)]) return;   // 영상 후보(단계 칩 + 평점 선택)로 보여 준다
         hits.push({ title: l.title, listen: true, level: l.level, pages: 0, author: '', minutes: l.minutes });
       });
+      vids0.forEach(function (v) { hits.push(v); });
     }
     entries.forEach(function (e) {
       var dup = hits.some(function (h) { return R.titleKey(h.title) === R.titleKey(e.title); });
@@ -7388,7 +7785,8 @@
         '<p class="nf-guide">책벌레에 먼저 담아 두면 여기서 바로 고를 수 있어요. 바코드 숫자(ISBN 13자리)로도 찾아요.</p>';
       return;
     }
-    list.innerHTML = '<div class="nf-sec">검색 결과 ' + hits.length + '개</div>' + hits.map(noteFindItemHtml).join('');
+    list.innerHTML = '<div class="nf-sec">검색 결과 ' + hits.length + '개</div>' +
+      hits.map(function (h) { return h.video ? noteFindVideoHtml(h) : noteFindItemHtml(h); }).join('');
   }
 
   /* 검색칸과 결과가 iOS 키보드에 가리지 않게 검색칸을 화면 맨 위로 올린다 */
@@ -7401,6 +7799,27 @@
     setTimeout(move, 320);
   }
 
+  /* 학습노트 흘려듣기 검색에서 고른 영상은 책벌레 > 흘려듣기 들은목록에도 같은 제목·단계·평점으로 담는다 */
+  function noteUpsertPassiveVideo(title, level, area, rate) {
+    var form = $('#noteForm');
+    var iso = (form && R.isValidIso(form.getAttribute('data-note-date'))) ? form.getAttribute('data-note-date')
+      : (R.isValidIso(ui.studyDate) ? ui.studyDate : R.todayStr());
+    var k = R.titleKey(title);
+    if (!k) return;
+    var lv = /^JD\d{1,2}$/.test(String(level || '').toUpperCase()) ? String(level).toUpperCase() : '';
+    var rows = R.state.listening.filter(function (l) { return l.type === 'passive' && R.titleKey(l.title) === k && l.date === iso; });
+    if (rows.length) {
+      if (lv) rows[0].level = lv;
+      if (rate) rows[0].rating = R.clamp(Math.round(rate), 0, 5);
+      if (area && !rows[0].category) rows[0].category = area;
+    } else {
+      R.state.listening.push(R.normListening({
+        type: 'passive', title: title, level: lv, rating: rate, date: iso, minutes: 0, category: area || ''
+      }));
+    }
+    saveOrWarn();
+  }
+
   function noteInsertBook(btn) {
     var card = btn.closest('.note-card');
     if (!card) return;
@@ -7409,16 +7828,20 @@
     var level = btn.getAttribute('data-level') || '';
     var pages = btn.getAttribute('data-pages') || '';
     var tag = btn.getAttribute('data-tag') || '';
+    var isVideo = btn.getAttribute('data-video') === '1';
+    var rate = R.clamp(Math.round(Number(btn.getAttribute('data-rate')) || 0), 0, 5);
     if (!ed || !title) return;
-    if (!tag) tag = '[' + (level || '책') + ']';
-    ed.insertAdjacentHTML('beforeend', '<div class="nrow"><span class="ntag">' + R.esc(tag) +
-      '</span> <span>' + R.esc(title) + '</span>' + (pages ? ' <span class="nl">' + R.esc(pages) + '쪽</span>' : '') + '</div>');
+    if (!tag) tag = '[' + (level || (isVideo ? 'JD' : '책')) + ']';
+    if (isVideo) noteUpsertPassiveVideo(title, level, btn.getAttribute('data-area') || '', rate);
+    ed.insertAdjacentHTML('beforeend', '<div class="nrow' + (isVideo ? ' nvrow' : '') + '"><span class="ntag">' + R.esc(tag) +
+      '</span> <span>' + R.esc(title) + '</span>' + (pages ? ' <span class="nl">' + R.esc(pages) + '쪽</span>' : '') +
+      (rate ? ' <span class="nrate">' + rate + '점</span>' : '') + '</div>');
     var fb = $('.note-findbox', card);
     if (fb) fb.hidden = true;
     var fi = card.querySelector('.note-find-in');
     if (fi) fi.value = '';
     noteMarkDirty();
-    toast('책을 넣었어요');
+    toast(isVideo ? ('흘려듣기 기록에 담았어요' + (rate ? ' · ' + rate + '점' : '')) : '책을 넣었어요');
   }
 
   /* ══ 📊 통계 ═══════════════════════════ */
@@ -7791,7 +8214,7 @@
             '<div>' + levelTableHtml(en, metric) + '</div>' +
           '</div>' +
           ratioLineHtml(ko, en, metric)) +
-        '<p class="tiny muted" style="margin-top:8px">단계는 잠수네 표기를 그대로 써요(한글책 JK0~JK10, 영어책 J1~J10). 단계를 비워 두고 담은 책은 <b>미지정</b>으로 모아요.</p>' +
+        '<p class="tiny muted" style="margin-top:8px">단계는 한글책 JK0~JK10, 영어책 J1~J10 표기를 써요. 단계를 비워 두고 담은 책은 <b>미지정</b>으로 모아요.</p>' +
       '</div>';
   }
 
@@ -8268,7 +8691,7 @@
 
   function profilesSheetHtml() {
     var list = R.profiles();
-    var presets = ['시온', '엄마(도연)'].filter(function (n) {
+    var presets = ['아이', '엄마'].filter(function (n) {
       return !list.some(function (p) { return p.name === n; });
     });
     return '<div class="form-grid">' +
@@ -8443,7 +8866,7 @@
       '<div class="card-title"><h3>내 기록 <span class="tiny muted">이 숫자와 책 목록이 친구에게 보여요</span></h3>' +
         '<button type="button" class="btn primary small" data-act="cmp-make">📤 내 비교 코드·링크 만들기</button></div>' +
       '<div class="field"><label for="cmpName">친구에게 보일 이름 <span class="help">(아이 이름 대신 애칭도 좋아요)</span></label>' +
-        '<input type="text" id="cmpName" maxlength="20" value="' + R.esc(name) + '" placeholder="예: 시온, 엄마">' +
+        '<input type="text" id="cmpName" maxlength="20" value="' + R.esc(name) + '" placeholder="예: 아이, 엄마">' +
       '</div>' +
       '<div class="cmp-own">' +
         '<div class="cmp-box"><div class="k">이번 주</div><div class="v">' + mine.week.books + '권</div><div class="s">' + mine.week.pages.toLocaleString() + '쪽 · 영어 듣기 ' + R.fmtMinShort(mine.week.enMin) + '</div></div>' +
@@ -8679,7 +9102,7 @@
               '<button type="button" class="link-btn" data-act="open-profiles">전환·관리</button></div>' +
             '<p class="desc tiny muted" style="margin-bottom:8px">지금은 <b>' + R.esc(profileName()) + '</b> 프로필로 기록하고 있어요(모두 ' + R.profiles().length + '개). 프로필마다 읽은 책·학습노트·책장·목표·시트 연결이 따로 쌓여요.</p>' +
             '<form data-form="profile" novalidate class="row" style="gap:8px">' +
-              '<input type="text" name="profile" maxlength="20" placeholder="예: 시온" value="' + R.esc(profileName()) + '" style="flex:1;min-width:120px" aria-label="프로필 이름">' +
+              '<input type="text" name="profile" maxlength="20" placeholder="예: 아이" value="' + R.esc(profileName()) + '" style="flex:1;min-width:120px" aria-label="프로필 이름">' +
               '<button type="submit" class="btn">이름 저장</button>' +
             '</form>' +
           '</div>' +
@@ -8770,7 +9193,7 @@
           '<li>홈 화면의 아이콘으로 앱처럼 열 수 있어요.</li>' +
         '</ol>' +
         '<div class="notice soft" style="margin-top:12px">기록은 이 브라우저(이 기기)에 저장돼요. 폰·PC를 함께 쓰려면 위의 <b>구글 시트 실시간 동기화</b>를 연결하거나 JSON 파일로 내려받아 옮겨 주세요. 사파리에서 <b>방문 기록 지우기</b>를 하면 기록도 지워질 수 있으니 가끔 꼭 백업해 주세요.</div>' +
-        '<p class="tiny muted" style="margin-top:12px">버전 2.1 · 책벌레(한글·영어·집중듣기·흘려듣기 영역 탭 · 원클릭 입력 · 읽은책목록·형광펜 · My기록 · 도전!) · 듣기 기록 · 📝 학습노트 쓰기(달력·책벌레 불러오기·사진·글자 모양·시간 버튼)·보기(일·주·월·년) · 📊 통계(한 날 vs 안 한 날·월별 누적·내 독서 기록·단계별 분석표) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 📷 바코드 스캔·ISBN 찾기 · 인터넷에서 책 찾기 · 우리집책장(쪽수·인터넷 찾기·🎧 오디오) · 구글 시트 동기화 · 🌐 공용 책 사전 · 👤 프로필 분리 · 🤝 친구 비교 · 백업</p>' +
+        '<p class="tiny muted" style="margin-top:12px">버전 2.2 · 책벌레(한글·영어·집중듣기·흘려듣기 영역 탭 · 영상 카탈로그 검색·그대로 추가 · 원클릭 입력 · 읽은책목록·형광펜 · My기록(집중듣기·영어책·한글책·흘려듣기 · 목표 기준선) · 도전!) · 듣기 기록 · 📝 학습노트 쓰기(달력·책벌레 불러오기·사진·글자 모양·시간 버튼)·보기(일·주·월·년) · 📊 통계(한 날 vs 안 한 날·월별 누적·내 독서 기록·단계별 분석표) · 영어 5종 세분화 · 한자 · 책 바로 입력 · 📷 바코드 스캔·ISBN 찾기 · 인터넷에서 책 찾기 · 우리집책장(쪽수·인터넷 찾기·🎧 오디오) · 구글 시트 동기화 · 🌐 공용 책 사전 · 👤 프로필 분리 · 🤝 친구 비교 · 백업</p>' +
       '</div>';
   }
 
@@ -9225,6 +9648,61 @@
       var od = oi >= 0 ? bwState.items[oi] : null;
       if (!od) return;
       bwOpenEntry(od, bwArea());
+      return;
+    }
+    if (act === 'bw-listen-raw') {
+      // 목록에 없는 새 영상·제목도 막히지 않게 — 검색어를 제목으로 입력칸을 열어 JD 단계·영역·시간·평점을 고르게 한다
+      var rawQ = String(ui.bwQ || '').trim();
+      if (!rawQ) return;
+      bwOpenEntry({ title: rawQ }, bwArea() === 'passive' ? 'passive' : 'focus');
+      return;
+    }
+    /* ── My기록: 목표 기준선 · 월별 보기 기준 ── */
+    if (act === 'bwmy-metric') {
+      var mArea = bwArea();
+      var mVal = btn.value;
+      if (bwMetricsOf(mArea).some(function (x) { return x[0] === mVal; })) {
+        bwMetricSet(mArea, mVal);
+        ui.bwMyBaseEdit = '';
+        render();
+      }
+      return;
+    }
+    if (act === 'bwmy-base-edit') {
+      ui.bwMyBaseEdit = bwArea();
+      render();
+      var firstBase = $('#bwMyBaseForm input');
+      if (firstBase && firstBase.focus) { try { firstBase.focus({ preventScroll: true }); } catch (e) { /* 무시 */ } }
+      return;
+    }
+    if (act === 'bwmy-base-close') {
+      ui.bwMyBaseEdit = '';
+      render();
+      return;
+    }
+    if (act === 'bwmy-base-save') {
+      var sArea = bwArea();
+      var sMetric = bwMetricOf(sArea);
+      var sArr = [];
+      for (var bi = 0; bi < 12; bi++) sArr.push(0);
+      $$('#bwMyBaseForm input[data-bwmy-base]').forEach(function (inp) {
+        var idxB = Number(inp.getAttribute('data-bwmy-base'));
+        if (idxB >= 0 && idxB < 12) sArr[idxB] = Math.max(0, Math.round(Number(inp.value) || 0));
+      });
+      if (!bwBaseSave(sArea, sMetric, sArr)) { toast('목표 기준선을 저장하지 못했어요'); return; }
+      ui.bwMyBaseEdit = '';
+      render();
+      toast('우리 목표 기준선을 저장했어요');
+      return;
+    }
+    if (act === 'bwmy-base-clear') {
+      var cArea = bwArea();
+      var cMetric = bwMetricOf(cArea);
+      var cArr = [];
+      for (var ci = 0; ci < 12; ci++) cArr.push(0);
+      bwBaseSave(cArea, cMetric, cArr);
+      render();
+      toast('목표 기준선을 비웠어요');
       return;
     }
     if (act === 'bw-passive-audio') {
@@ -10537,6 +11015,10 @@
       if (ui.bwEntry) { ui.bwEntry.date = R.isValidIso(t.value) ? t.value : R.todayStr(); render(); }
       return;
     }
+    if (t.id === 'bweLevel') {
+      if (ui.bwEntry) ui.bwEntry.level = String(t.value || '');
+      return;
+    }
     if (t.name === 'bwCover') {
       if (ui.bwEntry) ui.bwEntry.coverMode = t.value === 'series' ? 'series' : 'single';
       return;
@@ -10942,7 +11424,12 @@
       take: function () { return ui.bwTake; },
       openEntry: bwOpenEntry, entry: function () { return ui.bwEntry; }, entryHtml: bwEntryHtml,
       saveEntry: bwEntrySave, editEntry: bwEditEntry, titleMeta: bwTitleMeta,
-      summary: bwSummaryLine, detail: bwDetailHtml, passiveRecent: bwPassiveRecent
+      summary: bwSummaryLine, detail: bwDetailHtml, passiveRecent: bwPassiveRecent,
+      videoItems: bwVideoItems, videoSearch: function (q, l) { return R.videoSearch(q, l); }, videoInfo: R.videoInfo,
+      myData: { focus: bwFocusMyData, book: bwBookMyData, passive: bwPassiveData },
+      base: { get: bwBaseFor, save: bwBaseSave },
+      metric: { get: bwMetricOf, set: bwMetricSet },
+      chart: bwMyChartHtml, baseCard: bwBaseCardHtml
     },
     audio: {
       find: audioFindClick, url: audioSearchUrl, pick: pickItunesAudiobook, minutes: itunesBookMinutes
