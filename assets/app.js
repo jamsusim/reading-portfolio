@@ -37,6 +37,8 @@
     bwArea: bwPref('area', 'en'),     // 책벌레 영역: ko · en · focus · passive
     bwSub: bwPref('sub', 'input'),    // 책벌레 서브 탭: input · list · my · goal
     bwQ: '',                         // 입력 화면 검색어 (ISBN·제목·지은이)
+    bwLastQ: '',                     // 마지막으로 실제 검색한 검색어 (설정에서 키를 저장한 뒤 이어서 찾기)
+    bwLastArea: '',                  // 그 검색을 하던 영역 (ko·en·focus·passive)
     bwDate: R.todayStr(),            // 입력 화면에서 고른 읽은·들은 날짜
     bwFindOpen: false,               // 입력 화면의 '읽은책 검색' 패널
     bwFindQ: '',
@@ -1564,7 +1566,9 @@
       if (lq) {
         lout += '<div class="bw-laddwrap">' +
           '<button type="button" class="bw-add wide bw-ladd" data-act="bw-listen-raw">+ "' + R.esc(lq) + '" 그대로 추가</button>' +
-          '<p class="bw-hint">목록에 없는 새 영상도 이 버튼으로 제목·JD 단계·영역·시간·평점을 골라 담을 수 있어요.</p>' +
+          '<p class="bw-hint">' + (area === 'passive'
+            ? '목록에 없는 새 영상도 이 버튼으로 제목·JD 단계·영역·시간·평점을 골라 담을 수 있어요.'
+            : '목록에 없는 책·오디오도 이 버튼으로 제목·J 단계·시간·평점을 골라 담을 수 있어요.') + '</p>' +
         '</div>';
       }
       lout += '<p class="bw-hint">' + (bwArea() === 'passive' ? '🎵' : '🎧') + ' 제목은 나중에 학습노트·통계에서 그대로 보여요.</p>';
@@ -1657,6 +1661,8 @@
   function bwSearch() {
     var area = bwArea();
     var q = String(ui.bwQ || '').trim();
+    ui.bwLastQ = q;
+    ui.bwLastArea = q ? area : '';
     bwState.q = q;
     bwState.err = '';
     bwState.rateLimited = false;
@@ -9024,6 +9030,8 @@
     if (!res.ok) { toast(res.message || '프로필을 바꾸지 못했어요'); return; }
     ui.bookFilter = { q: '', lang: '', status: '', level: '', category: '' };
     ui.bwQ = '';
+    ui.bwLastQ = '';
+    ui.bwLastArea = '';
     ui.bwFindOpen = false;
     ui.bwListQ = '';
     ui.bwListLevel = '';
@@ -9293,6 +9301,121 @@
   }
 
   /* ══ 설정·백업 ════════════════════════ */
+
+  /* ── 설정에서 키를 저장한 직후: 연결 시험을 자동으로 돌리고, 방금 찾던 책이 있으면
+     책벌레 탭으로 돌아가 그 검색을 바로 이어서 찾아 결과를 보여 준다 ── */
+
+  // 책벌레 입력 화면에서 마지막으로 찾던 검색어·영역이 남아 있으면 돌려준다 (없으면 null)
+  function pendingBwResume() {
+    var typed = String(ui.bwQ || '').trim();
+    var q = typed || String(ui.bwLastQ || '').trim();
+    if (!q) return null;
+    var area = typed ? bwArea() : (ui.bwLastArea || bwArea());
+    if (['ko', 'en', 'focus', 'passive'].indexOf(area) < 0) area = 'en';
+    return { q: q, area: area };
+  }
+
+  // 책벌레 탭으로 돌아가 입력 화면에서 그 검색을 다시 실행한다
+  function resumePendingBwSearch(pending, fromKeySave) {
+    if (!pending || !pending.q) return;
+    ui.bwArea = pending.area;
+    bwPrefSave('area', pending.area);
+    ui.bwSub = 'input';
+    bwPrefSave('sub', 'input');
+    ui.bwQ = pending.q;
+    ui.bwEntry = null;
+    ui.bwFindOpen = false;
+    setTab('books');
+    // 주소 해시(#settings)도 책벌레로 맞춰 둔다 — 안 그러면 아래 메뉴에서 설정을 다시 눌러도 hashchange 가 안 일어난다
+    try {
+      var curHash = String(location.hash || '').replace(/^#/, '');
+      if (TABS.indexOf(curHash) >= 0 && curHash !== 'books' && window.history && window.history.replaceState) {
+        window.history.replaceState(null, '', (location.pathname || '') + (location.search || '') + '#books');
+      }
+    } catch (e) { /* 무시 */ }
+    bwSearch();
+    if (fromKeySave) {
+      toast(R.normIsbn(pending.q)
+        ? '✅ 연결 성공! 방금 ISBN을 바로 찾았어요'
+        : '✅ 연결 성공! 방금 찾던 검색을 바로 이어서 찾았어요');
+    }
+  }
+
+  // 국립중앙도서관 연결 시험 — '연결 시험' 버튼과 인증키 저장 직후 자동 확인이 같이 쓴다.
+  // 돌려주는 값: Promise<{ ok, found, title }>
+  function runNlTest(keyOverride, opts) {
+    var O = opts || {};
+    var nlOut = $('#nlCertResult');
+    var nlKey = R.normNlCert(keyOverride || '') || R.loadNlCert();
+    var nlUrl = R.nlSeojiUrl(nlKey, { title: '지하 100층짜리 집' });
+    if (!nlUrl) {
+      if (nlOut) nlOut.textContent = '먼저 인증키를 저장해 주세요.';
+      if (!O.quiet) toast('인증키를 먼저 저장해 주세요');
+      return Promise.resolve({ ok: false, found: false, reason: 'nokey' });
+    }
+    if (nlOut) nlOut.textContent = '연결 확인 중…';
+    return fetchJson(nlUrl).then(function (data) {
+      var found = R.parseNlSeoji(data, '지하 100층짜리 집');
+      if (found.length) {
+        if (nlOut) {
+          nlOut.innerHTML = '✅ 연결됐어요 · ' + found.length + '권 찾음 (예: ' + R.esc(found[0].title) +
+            (found[0].pages ? ' · ' + found[0].pages + '쪽' : '') + ')';
+        }
+        if (!O.quiet) toast('국립중앙도서관이 연결됐어요');
+        return { ok: true, found: true, title: found[0].title };
+      }
+      if (nlOut) nlOut.textContent = '⚠️ 주소는 열리지만 결과가 비어 있어요. 인증키를 확인해 주세요.';
+      return { ok: true, found: false };
+    }).catch(function () {
+      if (nlOut) nlOut.textContent = '❌ 연결하지 못했어요. 인증키와 인터넷 연결을 확인해 주세요.';
+      return { ok: false, found: false };
+    });
+  }
+
+  // Google Books 연결 시험 — '연결 시험' 버튼과 API 키 저장 직후 자동 확인이 같이 쓴다.
+  // 돌려주는 값: Promise<{ ok, found, title, code }>
+  function runGBooksTest(keyOverride, opts) {
+    var O = opts || {};
+    var gbOut = $('#gbooksKeyResult');
+    var gbIn = $('#gbooksKey');
+    var gbKey = R.normGBooksKey(keyOverride || (gbIn ? gbIn.value : '')) || R.loadGBooksKey();
+    if (!gbKey) {
+      if (gbOut) gbOut.textContent = '먼저 API 키를 넣고 저장해 주세요.';
+      if (!O.quiet) toast('API 키를 먼저 저장해 주세요');
+      return Promise.resolve({ ok: false, found: false, reason: 'nokey' });
+    }
+    if (gbOut) gbOut.textContent = '연결 확인 중…';
+    return fetchJson(R.googleBooksIsbnUrl('9781529097160', gbKey)).then(function (data) {
+      var gbFound = R.parseGoogleBooks(data);
+      if (gbFound.length) {
+        if (gbOut) {
+          gbOut.innerHTML = '✅ 연결 성공! 예: "' + R.esc(gbFound[0].title) + '" 찾았어요.' +
+            (gbFound[0].pages ? ' (' + gbFound[0].pages + '쪽)' : '');
+        }
+        if (!O.quiet) toast('Google Books가 연결됐어요');
+        return { ok: true, found: true, title: gbFound[0].title };
+      }
+      if (gbOut) gbOut.textContent = '⚠️ 연결은 됐지만 시험용 책을 찾지 못했어요. 잠시 뒤 다시 시험해 보거나 키를 확인해 주세요.';
+      if (!O.quiet) toast('연결은 됐어요 · 결과가 비어 있어요');
+      return { ok: true, found: false };
+    }).catch(function (err) {
+      var gbMsg = String(err && err.message || '');
+      var gbCode = (/http (\d+)/.exec(gbMsg) || [])[1] * 1 || 0;
+      var gbText;
+      if (gbCode === 400 || gbCode === 403) {
+        gbText = '❌ API 키가 올바르지 않거나 Google Cloud Console에서 Books API가 사용 설정되지 않았어요. (HTTP ' + gbCode + ')';
+      } else if (gbCode === 429) {
+        gbText = '❌ 호출 한도를 넘었어요(HTTP 429). 잠시 뒤나 내일 다시 시도해 주세요.';
+      } else if (gbMsg === 'timeout') {
+        gbText = '❌ 연결 시간이 너무 길어요. 인터넷 연결을 확인해 주세요.';
+      } else {
+        gbText = '❌ 연결하지 못했어요. 인터넷 연결과 API 키를 확인해 주세요.';
+      }
+      if (gbOut) gbOut.textContent = gbText;
+      if (!O.quiet) toast(gbCode === 400 || gbCode === 403 ? 'API 키를 확인해 주세요' : gbCode === 429 ? '호출 한도를 넘었어요' : '연결하지 못했어요');
+      return { ok: false, found: false, code: gbCode };
+    });
+  }
 
   // 설정 화면의 '국립중앙도서관 책 정보' 카드 — 인증키는 이 기기 저장소에만 둔다
   function nlCertCardHtml() {
@@ -9699,6 +9822,8 @@
       if (!addRes.ok) { toast(addRes.message || '프로필을 만들지 못했어요'); if (newNameEl) newNameEl.focus(); return; }
       ui.bookFilter = { q: '', lang: '', status: '', level: '', category: '' };
       ui.bwQ = '';
+      ui.bwLastQ = '';
+      ui.bwLastArea = '';
       ui.bwFindOpen = false;
       ui.bwListQ = '';
       ui.bwListLevel = '';
@@ -9827,32 +9952,7 @@
       return;
     }
 
-    if (act === 'test-nl') {
-      var nlOut = $('#nlCertResult');
-      var nlKey = R.loadNlCert();
-      var nlUrl = R.nlSeojiUrl(nlKey, { title: '지하 100층짜리 집' });
-      if (!nlUrl) {
-        if (nlOut) nlOut.textContent = '먼저 인증키를 저장해 주세요.';
-        toast('인증키를 먼저 저장해 주세요');
-        return;
-      }
-      if (nlOut) nlOut.textContent = '연결 확인 중…';
-      fetchJson(nlUrl).then(function (data) {
-        var found = R.parseNlSeoji(data, '지하 100층짜리 집');
-        if (found.length) {
-          if (nlOut) {
-            nlOut.innerHTML = '✅ 연결됐어요 · ' + found.length + '권 찾음 (예: ' + R.esc(found[0].title) +
-              (found[0].pages ? ' · ' + found[0].pages + '쪽' : '') + ')';
-          }
-          toast('국립중앙도서관이 연결됐어요');
-        } else {
-          if (nlOut) nlOut.textContent = '⚠️ 주소는 열리지만 결과가 비어 있어요. 인증키를 확인해 주세요.';
-        }
-      }).catch(function () {
-        if (nlOut) nlOut.textContent = '❌ 연결하지 못했어요. 인증키와 인터넷 연결을 확인해 주세요.';
-      });
-      return;
-    }
+    if (act === 'test-nl') { runNlTest(); return; }
     if (act === 'clear-nl') {
       if (!confirm('이 기기에 저장한 국립중앙도서관 인증키를 지울까요?')) return;
       R.saveNlCert('');
@@ -9861,46 +9961,7 @@
       return;
     }
 
-    if (act === 'test-gbooks') {
-      var gbOut = $('#gbooksKeyResult');
-      var gbIn = $('#gbooksKey');
-      var gbKey = R.normGBooksKey(gbIn ? gbIn.value : '') || R.loadGBooksKey();
-      if (!gbKey) {
-        if (gbOut) gbOut.textContent = '먼저 API 키를 넣고 저장해 주세요.';
-        toast('API 키를 먼저 저장해 주세요');
-        return;
-      }
-      if (gbOut) gbOut.textContent = '연결 확인 중…';
-      fetchJson(R.googleBooksIsbnUrl('9781529097160', gbKey)).then(function (data) {
-        var gbFound = R.parseGoogleBooks(data);
-        if (gbFound.length) {
-          if (gbOut) {
-            gbOut.innerHTML = '✅ 연결 성공! 예: "' + R.esc(gbFound[0].title) + '" 찾았어요.' +
-              (gbFound[0].pages ? ' (' + gbFound[0].pages + '쪽)' : '');
-          }
-          toast('Google Books가 연결됐어요');
-        } else {
-          if (gbOut) gbOut.textContent = '⚠️ 연결은 됐지만 시험용 책을 찾지 못했어요. 잠시 뒤 다시 시험해 보거나 키를 확인해 주세요.';
-          toast('연결은 됐어요 · 결과가 비어 있어요');
-        }
-      }).catch(function (err) {
-        var gbMsg = String(err && err.message || '');
-        var gbCode = (/http (\d+)/.exec(gbMsg) || [])[1] * 1 || 0;
-        var gbText;
-        if (gbCode === 400 || gbCode === 403) {
-          gbText = '❌ API 키가 올바르지 않거나 Google Cloud Console에서 Books API가 사용 설정되지 않았어요. (HTTP ' + gbCode + ')';
-        } else if (gbCode === 429) {
-          gbText = '❌ 호출 한도를 넘었어요(HTTP 429). 잠시 뒤나 내일 다시 시도해 주세요.';
-        } else if (gbMsg === 'timeout') {
-          gbText = '❌ 연결 시간이 너무 길어요. 인터넷 연결을 확인해 주세요.';
-        } else {
-          gbText = '❌ 연결하지 못했어요. 인터넷 연결과 API 키를 확인해 주세요.';
-        }
-        if (gbOut) gbOut.textContent = gbText;
-        toast(gbCode === 400 || gbCode === 403 ? 'API 키를 확인해 주세요' : gbCode === 429 ? '호출 한도를 넘었어요' : '연결하지 못했어요');
-      });
-      return;
-    }
+    if (act === 'test-gbooks') { runGBooksTest(); return; }
     if (act === 'clear-gbooks') {
       if (!confirm('이 기기에 저장한 Google Books API 키를 지울까요?')) return;
       R.clearGBooksKey();
@@ -9920,6 +9981,8 @@
         ui.bwArea = bwv;
         bwPrefSave('area', bwv);
         ui.bwQ = '';
+        ui.bwLastQ = '';
+        ui.bwLastArea = '';
         ui.bwFindOpen = false;
         ui.bwListQ = '';
         ui.bwListLevel = '';
@@ -10021,7 +10084,7 @@
       return;
     }
     if (act === 'bw-listen-raw') {
-      // 목록에 없는 새 영상·제목도 막히지 않게 — 검색어를 제목으로 입력칸을 열어 JD 단계·영역·시간·평점을 고르게 한다
+      // 목록에 없는 새 제목도 막히지 않게 — 검색어를 제목으로 입력칸을 열어 단계·영역·시간·평점을 고르게 한다
       var rawQ = String(ui.bwQ || '').trim();
       if (!rawQ) return;
       bwOpenEntry({ title: rawQ }, bwArea() === 'passive' ? 'passive' : 'focus');
@@ -11115,7 +11178,15 @@
       }
       R.saveNlCert(rawCert);
       render();
-      toast(rawCert ? '국립중앙도서관 인증키를 저장했어요' : '국립중앙도서관 인증키를 비웠어요');
+      if (!rawCert) { toast('국립중앙도서관 인증키를 비웠어요'); return; }
+      // 저장하자마자 연결을 자동으로 시험하고, 방금 책벌레에서 찾던 책이 있으면 돌아가 바로 다시 찾아 준다
+      var nlPending = pendingBwResume();
+      runNlTest(rawCert, { quiet: true }).then(function (res) {
+        if (!res || !res.ok) { toast('국립중앙도서관 연결을 확인하지 못했어요'); return; }
+        if (nlPending) resumePendingBwSearch(nlPending, true);
+        else if (res.found) toast('✅ 국립중앙도서관 연결 성공! 이제 ISBN·제목으로 바로 찾아요');
+        else toast('연결은 됐어요 · 결과가 비어 있어요');
+      });
       return;
     }
 
@@ -11128,7 +11199,18 @@
       }
       R.saveGBooksKey(rawGb);
       render();
-      toast(rawGb ? 'Google Books API 키를 저장했어요' : 'Google Books API 키를 비웠어요');
+      if (!rawGb) { toast('Google Books API 키를 비웠어요'); return; }
+      // 저장하자마자 연결을 자동으로 시험하고, 방금 책벌레에서 찾던 책이 있으면 돌아가 바로 다시 찾아 준다
+      var gbPending = pendingBwResume();
+      runGBooksTest(rawGb, { quiet: true }).then(function (res) {
+        if (!res || !res.ok) {
+          toast(res && res.code === 429 ? '호출 한도를 넘었어요' : res && (res.code === 400 || res.code === 403) ? 'API 키를 확인해 주세요' : '연결하지 못했어요');
+          return;
+        }
+        if (gbPending) resumePendingBwSearch(gbPending, true);
+        else if (res.found) toast('✅ 연결 성공! 이제 ISBN만 넣어도 바로 찾아요');
+        else toast('연결은 됐어요 · 결과가 비어 있어요');
+      });
       return;
     }
 
@@ -11519,6 +11601,7 @@
     }
     if (tg.id === 'bwQ') {
       ui.bwQ = tg.value;
+      if (!String(tg.value || '').trim()) { ui.bwLastQ = ''; ui.bwLastArea = ''; }
       bwSearchLocal();
       return;
     }
