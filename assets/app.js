@@ -1550,6 +1550,7 @@
             '<p>' + (isbnQ
               ? '“' + R.esc(lq) + '” — 이 ISBN으로는 책을 찾지 못했어요. 제목 일부로 다시 찾아보거나 📷로 한 번 더 찍어 주세요.'
               : '“' + R.esc(lq) + '” — 목록에 없어도 바로 담을 수 있어요.') + '</p>' +
+            (isbnQ ? isbnExtLinksHtml(isbnQ) : '') +
             (isbnQ ? '' : '<button type="button" class="bw-add wide" data-act="bw-add" data-i="-1">＋ 이 제목으로 ' + BW_LABEL[area] + ' 기록</button>') +
             (isbnQ && !R.loadNlCert()
               ? '<p class="bw-hint">한글책은 설정 → 🇰🇷 국립중앙도서관 책 정보에 인증키를 넣으면 ISBN만으로도 제목을 찾아요.</p>'
@@ -1608,6 +1609,7 @@
       out2 += '<div class="bw-nobook">' +
         '<p>“' + R.esc(q) + '” — 내 기록·책장·책 목록에서 찾지 못했어요.</p>' +
         missNote +
+        (isbnMiss ? isbnExtLinksHtml(isbnMiss) : '') +
         '<div class="bw-nobook-acts">' +
           '<button type="button" class="bw-add" data-act="bw-search">🔍 인터넷에서 다시 찾기</button>' +
         '</div>' +
@@ -1616,6 +1618,17 @@
     }
     if (bwState.err) out2 += '<p class="bw-hint">' + R.esc(bwState.err) + '</p>';
     return out2;
+  }
+
+  // ISBN으로 0건일 때: 앱 밖(구글·알라딘)에서 그 ISBN을 바로 찾아보는 새 탭 링크
+  //  · 책벌레 검색 결과(한글책·영어책·집중듣기·흘려듣기)와 책 추가·책장에 추가 창의 ISBN 안내에서 함께 쓴다
+  function isbnExtLinksHtml(isbn) {
+    var n = R.normIsbn(isbn);
+    if (!n) return '';
+    return '<span class="extlinks" role="group" aria-label="이 ISBN을 앱 밖에서 검색">' +
+      '<a class="extlink" href="https://www.google.com/search?q=' + encodeURIComponent(n) + '" target="_blank" rel="noopener noreferrer">🌐 구글에서 이 ISBN 검색</a>' +
+      '<a class="extlink subtle" href="https://www.aladin.co.kr/search/wsearchresult.aspx?SearchWord=' + encodeURIComponent(n) + '" target="_blank" rel="noopener noreferrer">알라딘 검색</a>' +
+    '</span>';
   }
 
   // 찾는 책이 없을 때 그 자리에서 제목·단계·쪽수만 적어 바로 담는 칸
@@ -4729,7 +4742,7 @@
         if (input) input.value = isbn;
         var offline = failedJobs >= jobs.length;
         if (offline) {
-          isbnHint('인터넷에 연결하지 못했어요 — 이 ISBN 그대로 제목·쪽수만 직접 적어 저장하시면 다음부터 바로 불러와요!', 'warn');
+          isbnHint('인터넷에 연결하지 못했어요 — 이 ISBN 그대로 제목·쪽수만 직접 적어 저장하시면 다음부터 바로 불러와요!' + isbnExtLinksHtml(isbn), 'warn');
           toast('인터넷 연결을 확인해 주세요 · ISBN은 그대로 두었어요');
         } else {
           var gbNote = '';
@@ -4738,7 +4751,7 @@
               ? ' Google Books가 지금 <b>사용량 제한(429)</b>에 걸렸어요. <b>설정·백업 → 📘 Google Books 책 정보</b>에 무료 개인 API 키를 넣으면 풀려요.'
               : ' Google Books가 오늘 <b>호출 한도(429)</b>를 넘었어요. 잠시 뒤나 내일 다시 찾아보세요.';
           }
-          isbnHint('인터넷에서 못 찾았어요 — 책 <b>제목 일부</b>를 제목 칸에 넣고 다시 찾거나, 이 ISBN 그대로 제목·쪽수만 한 번 직접 적어 저장하시면 다음 스캔부터 바로 불러와요!' + gbNote, 'warn');
+          isbnHint('인터넷에서 못 찾았어요 — 책 <b>제목 일부</b>를 제목 칸에 넣고 다시 찾거나, 이 ISBN 그대로 제목·쪽수만 한 번 직접 적어 저장하시면 다음 스캔부터 바로 불러와요!' + gbNote + isbnExtLinksHtml(isbn), 'warn');
           toast('인터넷에서 못 찾았어요 · ISBN은 그대로 두었어요');
         }
         return { ok: false, reason: offline ? 'offline' : 'empty', isbn: isbn };
