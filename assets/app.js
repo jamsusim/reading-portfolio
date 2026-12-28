@@ -20,6 +20,7 @@
     planSel: '',                     // 결과분석에서 고른 계획 id
     planView: 'report',              // 결과분석 보기: report · plan(계획표)
     pfTab: 'area',                   // 포트폴리오 분석 탭: area · month · avg · graph · levels
+    pfAvgMode: 'avg',                // 일 평균 탭 계산: avg(기록일수로 나눈 하루 평균, 기본) · sum(월 합계)
     pfPeriod: 'recent',              // 영역별 기간: recent · lastMonth · thisMonth · custom
     pfFrom: '', pfTo: '',
     pfFilter: '',                    // 영역 필터: '' 전체 · 'en' 영어 · 항목 id
@@ -318,6 +319,8 @@
     return '<div class="card ext-banner" id="extBanner">' +
       '<span>' + head +
       (b.listening ? ' · <b>책벌레 흘려듣기 들은목록</b>에도 ' + b.listening + '건 담았어요' : '') +
+      (b.books ? ' · <b>책벌레 책 기록</b>에 ' + b.books + '권 담았어요' : '') +
+      (b.focus ? ' · <b>집중듣기 기록</b>에 ' + b.focus + '건 담았어요' : '') +
       (b.skipped ? ' <small>(이미 있던 ' + b.skipped + '건은 건넜어요)</small>' : '') + '</span>' +
       '<button type="button" class="icon-btn" data-act="ext-banner-close" aria-label="배너 닫기">✕</button>' +
     '</div>';
@@ -354,16 +357,25 @@
       } catch (e) { /* 주소 정리는 못 해도 바로 된다 */ }
     }
     var upd = res.updated || 0;
-    if (res.added || upd) {
+    var bsync = (res.booksAdded || 0) + (res.booksUpdated || 0);
+    var fsync = (res.focusAdded || 0) + (res.focusUpdated || 0);
+    if (res.added || upd || bsync || fsync) {
       var lsync = (res.listeningAdded || 0) + (res.listeningUpdated || 0);
-      ui.extBanner = { count: res.added + upd, added: res.added, updated: upd, skipped: res.skipped || 0, listening: lsync, at: new Date().toISOString() };
+      ui.extBanner = { count: res.added + upd + bsync + fsync, added: res.added, updated: upd, skipped: res.skipped || 0, listening: lsync, books: bsync, focus: fsync, at: new Date().toISOString() };
       noteCache = {};   // 학습노트 카드가 새 기록([JD] 칩·합산 시간)으로 다시 그려지게
       noteSkipCapture = true;   // 다시 그리기 전 옛 화면(빈 카드)을 캐시로 덮어쓰지 않게
       saveOrWarn();
-      var msg = res.added
-        ? ('🔗 외부 학습기록 ' + res.added + '건이 포트폴리오에 저장됐어요!' + (upd ? ' (' + upd + '건은 새로 고침)' : '') + (res.skipped ? ' (이미 있던 ' + res.skipped + '건은 건넜어요)' : ''))
-        : ('🔄 외부 학습기록 ' + upd + '건을 최신 내용으로 새로 고쳤어요!');
+      var msg;
+      if (res.added) {
+        msg = ('🔗 외부 학습기록 ' + res.added + '건이 포트폴리오에 저장됐어요!' + (upd ? ' (' + upd + '건은 새로 고침)' : '') + (res.skipped ? ' (이미 있던 ' + res.skipped + '건은 건넜어요)' : ''));
+      } else if (upd) {
+        msg = ('🔄 외부 학습기록 ' + upd + '건을 최신 내용으로 새로 고쳤어요!');
+      } else {
+        msg = '🔗 외부 학습기록을 책벌레 기록에 반영했어요';
+      }
       if (lsync) msg += ' · 책벌레 흘려듣기 들은목록에도 ' + lsync + '건 담았어요';
+      if (bsync) msg += ' · 책 기록 ' + bsync + '권';
+      if (fsync) msg += ' · 집중듣기 ' + fsync + '건';
       toast(msg);
       if (!O.skipRender) render();
     } else if (res.skipped && !O.silent) {
@@ -910,7 +922,8 @@
         memo: old ? old.memo : (e.memo || ''),
         highlight: old ? !!old.highlight : false,
         startPage: e.startPage, endPage: e.endPage, coverMode: e.coverMode,
-        audioMinutes: e.audioMinutes
+        audioMinutes: e.audioMinutes,
+        extId: old ? old.extId : '', extSig: old ? old.extSig : ''
       });
       if (old) R.state.books = R.state.books.map(function (b) { return b.id === e.editId ? rec : b; });
       else R.state.books.push(rec);
@@ -939,7 +952,7 @@
         status: st,
         startPage: e.startPage, endPage: e.endPage, coverMode: e.coverMode,
         media: isPassive && e.media === 'audio' ? 'audio' : '',
-        extId: oldL ? oldL.extId : '',
+        extId: oldL ? oldL.extId : '', extSig: oldL ? oldL.extSig : '',
         level: (e.level || (oldL ? oldL.level : '') || ''),
         category: isPassive ? (e.category || '') : (oldL ? oldL.category : ''),
         items: oldL ? oldL.items : null
@@ -7205,6 +7218,14 @@
   function pfAvgTab() {
     var data = R.pfMonthRows(ui.pfYear);
     var cats = data.cats;
+    var mode = ui.pfAvgMode === 'sum' ? 'sum' : 'avg';
+    function cellText(m, v) {
+      if (!(v > 0)) return '';
+      if (mode === 'sum') return planDurationText(v);
+      if (!(m.recordDays > 0)) return '';
+      var av = Math.round(v / m.recordDays);
+      return av > 0 ? planDurationText(av) : '';
+    }
     var head = '<thead><tr><th scope="col" class="pa-l">구분</th>' +
       data.months.map(function (m) { return '<th scope="col">' + m.label + '</th>'; }).join('') + '</tr></thead>';
     var recRow = '<tr class="rec"><th scope="row" class="pa-l">기록일수</th>' +
@@ -7212,16 +7233,27 @@
     var catRows = cats.map(function (it) {
       return '<tr><th scope="row" class="pa-l"><i style="background:' + it.color + '"></i>' + R.esc(it.label) + '</th>' +
         data.months.map(function (m) {
-          var v = m.values[it.id] || 0;
-          return '<td' + (v ? '' : ' class="z"') + '>' + (v ? planDurationText(v) : '–') + '</td>';
+          var txt = cellText(m, m.values[it.id] || 0);
+          return '<td' + (txt ? '' : ' class="z"') + '>' + (txt || '–') + '</td>';
         }).join('') + '</tr>';
     }).join('');
     var enRow = '<tr class="sub"><th scope="row" class="pa-l">영어 소계</th>' +
-      data.months.map(function (m) { return '<td' + (m.en ? '' : ' class="z"') + '>' + (m.en ? planDurationText(m.en) : '–') + '</td>'; }).join('') + '</tr>';
+      data.months.map(function (m) {
+        var txt = cellText(m, m.en);
+        return '<td' + (txt ? '' : ' class="z"') + '>' + (txt || '–') + '</td>';
+      }).join('') + '</tr>';
     var totRow = '<tr class="total"><th scope="row" class="pa-l">총시간</th>' +
-      data.months.map(function (m) { return '<td' + (m.total ? '' : ' class="z"') + '>' + (m.total ? planDurationText(m.total) : '–') + '</td>'; }).join('') + '</tr>';
-    return pfYearNav() +
-      '<p class="tiny muted" style="margin:6px 0 8px">달마다 영역별로 기록한 시간(분) 합계와 기록일수예요. 기록일수는 그 달에 학습노트·듣기 시간을 남긴 날 수예요.</p>' +
+      data.months.map(function (m) {
+        var txt = cellText(m, m.total);
+        return '<td' + (txt ? '' : ' class="z"') + '>' + (txt || '–') + '</td>';
+      }).join('') + '</tr>';
+    var modeSeg = '<div class="seg-wrap" style="margin:2px 0 8px">' +
+      segRadios('pfAvgMode', 'pf-avg-mode', [['avg', '일 평균'], ['sum', '월 합계']], mode) + '</div>';
+    var caption = mode === 'sum'
+      ? '달마다 영역별로 기록한 시간 합계와 기록일수예요.'
+      : '기록한 날(기록일수) 기준으로 나눈 하루 평균 시간이에요. \'월 합계\'로 바꾸면 총합도 볼 수 있어요.';
+    return pfYearNav() + modeSeg +
+      '<p class="tiny muted" style="margin:6px 0 8px">' + caption + '</p>' +
       '<div class="table-scroll"><table class="matrix pa-table">' + head + '<tbody>' + recRow + catRows + enRow + totRow + '</tbody></table></div>';
   }
 
@@ -7298,7 +7330,7 @@
       '<h4 class="sc-title" style="margin-top:18px"><span class="pf-pill small green">전체</span></h4>' +
       '<div class="srs-wrap">' + allSeries.map(function (s) { return pfSeriesToggle(s, 'all', hiddenAllEff); }).join('') + '</div>' +
       pfStackChartHtml(months, allSeries, hiddenAllEff) +
-      '<p class="tiny muted" style="margin-top:8px">가로는 학년도 달, 세로는 시간이에요. 동그라미를 눌러 보고 싶은 영역만 켜 두세요.</p>';
+      '<p class="tiny muted" style="margin-top:8px">가로는 학년도 달, 세로는 그 달 합계 시간(시간)이에요. 동그라미를 눌러 보고 싶은 영역만 켜 두세요.</p>';
   }
 
   function pfLevelsTab() {
@@ -10283,7 +10315,7 @@
       var rid = btn.getAttribute('data-id');
       var rsrc = R.state.books.filter(function (b) { return b.id === rid; })[0];
       if (!rsrc) return;
-      var rcopy = R.normBook(Object.assign({}, rsrc, { id: undefined, date: bwDate(), status: 'done' }));
+      var rcopy = R.normBook(Object.assign({}, rsrc, { id: undefined, date: bwDate(), status: 'done', extId: '', extSig: '' }));
       R.state.books.push(rcopy);
       if (!saveOrWarn()) return;
       render();
@@ -10740,6 +10772,10 @@
     }
     if (act === 'pf-filter') {
       ui.pfFilter = btn.getAttribute('data-val') || '';
+      render(); return;
+    }
+    if (act === 'pf-avg-mode') {
+      ui.pfAvgMode = btn.value === 'sum' ? 'sum' : 'avg';
       render(); return;
     }
     if (act === 'pf-month-prev' || act === 'pf-month-next') {
@@ -11262,7 +11298,8 @@
         endPage: oldBookEdit ? oldBookEdit.endPage : 0,
         coverMode: oldBookEdit ? oldBookEdit.coverMode : '',
         audioMinutes: oldBookEdit ? oldBookEdit.audioMinutes : 0,
-        highlight: oldBookEdit ? oldBookEdit.highlight : false
+        highlight: oldBookEdit ? oldBookEdit.highlight : false,
+        extId: oldBookEdit ? oldBookEdit.extId : '', extSig: oldBookEdit ? oldBookEdit.extSig : ''
       });
       if (kind === 'book-new') {
         R.state.books.push(data);
@@ -11303,7 +11340,7 @@
         rating: f6.get('rating'),
         memo: f6.get('memo'),
         category: f6.get('type') === 'passive' ? (f6.get('category') || '') : '',
-        extId: oldL6 ? oldL6.extId : '',
+        extId: oldL6 ? oldL6.extId : '', extSig: oldL6 ? oldL6.extSig : '',
         level: oldL6 ? oldL6.level : '',
         items: oldL6 ? oldL6.items : null
       });
@@ -11420,6 +11457,11 @@
     if (t && t.id === 'qtAddCat') { ui.questAddCat = t.value; return; }
     if (t && t.id === 'qtPhotoInput') { qtAddPhotos(t); return; }
     if (t && t.classList && t.classList.contains('qt-check')) { return; }
+    if (t && t.getAttribute && t.getAttribute('data-act') === 'pf-avg-mode') {
+      ui.pfAvgMode = t.value === 'sum' ? 'sum' : 'avg';
+      render();
+      return;
+    }
     if (t && t.getAttribute && t.getAttribute('data-act') === 'pf-series') {
       var pfg = t.getAttribute('data-group');
       var pfk = t.getAttribute('data-key');
@@ -11851,6 +11893,8 @@
 
     /* 🔗 외부 학습 웹앱이 인박스에 넣은 기록(또는 ?importStudy=…)이 있으면 바로 학습노트에 합친다 */
     try { extCheckOnOpen({ skipRender: true }); render(); } catch (e) { /* 못 읽어도 앱은 그대로 */ }
+    /* v70: 학습노트에만 글자로 있던 단계 줄을 책·집중듣기 기록으로 채웠으면 이 기기에 한 번 저장해 둔다 */
+    try { if (R.hasPendingStudyBackfill && R.hasPendingStudyBackfill()) R.save({ keepUpdatedAt: true }); } catch (e) { /* 저장 못 해도 화면은 그대로 */ }
     window.addEventListener('focus', function () { try { extCheckOnOpen({}); } catch (e) {} });
     window.addEventListener('storage', function (e) {
       if (e && e.key === R.EXT_INBOX_KEY) { try { extCheckOnOpen({}); } catch (err) {} }

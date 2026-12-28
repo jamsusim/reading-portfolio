@@ -348,11 +348,12 @@
     s.updatedAt = raw.updatedAt || null;
     syncStudyColors(s.studyCats);
     migrateExternalListening(s);   // v62 에서 학습노트에만 들어간 외부 흘려듣기 기록을 들은목록에도 (제자리, 중복 없음)
+    migrateStudyBooks(s);          // v70: 학습노트에 글자로만 들어간 [J#]·[JK#] 책·집중듣기 줄을 책벌레 기록으로도 (제자리, 중복 없음)
     return s;
   }
 
   function normBook(b) {
-    return {
+    var out = {
       id: b.id || uid('bk'),
       lang: b.lang === 'en' ? 'en' : 'ko',
       isbn: normIsbn(b.isbn),
@@ -375,6 +376,10 @@
       coverMode: normCoverMode(b.coverMode),
       audioMinutes: normAudioMinutes(b.audioMinutes)
     };
+    // 🔗 외부 학습기록(?importStudy=)·학습노트 단계 줄에서 만든 책 표시 — 있을 때만 넣어 기존 기록 모양은 그대로 둔다
+    if (b.extId) out.extId = String(b.extId).slice(0, 120);
+    if (b.extSig) out.extSig = String(b.extSig).slice(0, 120);
+    return out;
   }
 
   // 흘려듣기 영역(종류) — My기록의 '영역별 보기' 표에 쓰는 이름
@@ -447,8 +452,9 @@
       coverMode: normCoverMode(l.coverMode),
       media: l.media === 'audio' ? 'audio' : ''
     };
-    // 🔗 외부 흘려듣기 TV 기록과 이어 준 표시 — 있을 때만 넣어 기존 기록 모양은 그대로 둔다
-    if (l.extId) out.extId = String(l.extId).slice(0, 64);
+    // 🔗 외부 흘려듣기 TV 기록·학습노트 집중듣기 줄과 이어 준 표시 — 있을 때만 넣어 기존 기록 모양은 그대로 둔다
+    if (l.extId) out.extId = String(l.extId).slice(0, 120);
+    if (l.extSig) out.extSig = String(l.extSig).slice(0, 120);
     // 흘려듣기는 JD 단계, 집중듣기는 책 단계(J1~J10)를 저장한다
     if (l.level) {
       var lv = String(l.level).toUpperCase();
@@ -3432,14 +3438,339 @@
     return moved;
   }
 
+  /* ── v70: 학습노트의 단계 줄([J2]·[JK7] 등) → 책벌레 책·집중듣기 기록 ──────────────
+     외부 기록(?importStudy=…)이나 학습노트 메모에는 '[J2] 제목 (1~128쪽) 5점' 처럼
+     단계 태그가 붙은 줄이 들어온다. 이 줄을 읽어 state.books(영어책·한글책)와
+     state.listening(type:'focus')에 제자리(extId)로 담아 My기록·책단계분석에 반영한다.
+     [JD3] 같은 흘려듣기 태그는 여기서 다루지 않는다(흘려듣기는 upsertExtListening). */
+
+  var studyBookBackfillPending = false;
+
+  function shortHash(str) {
+    var s = String(str == null ? '' : str), h = 5381, i;
+    for (i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36);
+  }
+
+  // 한 줄에서 [J#]·[JK#] 태그를 찾는다 — [JD#] 는 J 뒤에 D 가 있어 여기서 걸리지 않는다
+  var LEVEL_TAG_LINE = /^\s*\[((?:JK|J)\d{1,2})\]\s*(.+)$/i;
+  var LEVEL_TAG_SPLIT = /\s+\/\s+(?=\[(?:JK|J)\d)/i;
+  var LEVEL_TAG_START = /^\s*\[(?:JK|J)\d{1,2}\]/i;
+
+  /* text 안의 [J1]~[J10] · [JK0]~[JK10] 줄을 구조로 뽑는다.
+     결과: [{ level, lang, title, rating, pages, startPage, endPage, rangeText, note }]
+     · title: 끝의 'N점' 과 '(1~128쪽)'·'(51~200쪽)'·'(N쪽)' 을 뗀 제목
+     · rating: 끝의 N점(0~5) 이 있으면 정수, 없으면 0
+     · pages: (시작~끝쪽) 이면 끝-시작+1, (N쪽) 이면 N, 없으면 0 (임의로 만들지 않음)
+     · note: 태그 줄 뒤에 이어지는 사람이 적은 메모 줄
+     defaultLang 을 주면 그 언어의 태그(J=영어 en, JK=한글 ko)만 담는다. */
+  function parseLevelBookLines(text, defaultLang, opts) {
+    var O = opts || {};
+    var only = O.allLangs ? '' : (O.lang || defaultLang || '');
+    var onlyLang = (only === 'en' || only === 'ko') ? only : '';
+    var out = [];
+    var src = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+    if (!src.replace(/\s+/g, '')) return out;
+    var cur = null;
+    src.split('\n').forEach(function (raw) {
+      var line = String(raw == null ? '' : raw).replace(/\u00a0/g, ' ').trim();
+      if (!line) return;
+      var chunks = line.split(LEVEL_TAG_SPLIT);
+      var anyTag = false;
+      chunks.forEach(function (chunk) {
+        var m = chunk.match(LEVEL_TAG_LINE);
+        if (!m) return;
+        anyTag = true;
+        var lv = String(m[1]).toUpperCase();
+        var isKo = lv.indexOf('JK') === 0;
+        var lang = isKo ? 'ko' : 'en';
+        if (LEVELS[lang].indexOf(lv) < 0) { cur = null; return; }
+        if (onlyLang && lang !== onlyLang) { cur = null; return; }
+        var rest = String(m[2] || '');
+        var rating = 0, pages = 0, startPage = 0, endPage = 0, rangeText = '';
+        for (var pass = 0; pass < 3; pass++) {
+          var did = false;
+          // 끝의 'N점' — 앞 글자가 숫자·점이면(예: '10점') 점수로 보지 않는다
+          var rm = rest.match(/([0-5](?:\.\d+)?)\s*점\s*$/);
+          if (rm && (rm.index === 0 || !/[0-9.]/.test(rest.charAt(rm.index - 1)))) {
+            if (!rating) rating = clamp(Math.round(Number(rm[1])), 0, 5);
+            rest = rest.slice(0, rm.index).trim();
+            did = true;
+            continue;
+          }
+          // 끝의 '(시작~끝쪽)'
+          var pm = rest.match(/[\(（]\s*(\d{1,4})\s*[~〜\-–—]\s*(\d{1,4})\s*쪽\s*[\)）]\s*$/);
+          if (pm) {
+            startPage = Number(pm[1]); endPage = Number(pm[2]);
+            rangeText = '(' + pm[1] + '~' + pm[2] + '쪽)';
+            pages = (endPage >= startPage && startPage > 0) ? (endPage - startPage + 1) : 0;
+            rest = rest.slice(0, pm.index).trim();
+            did = true;
+            continue;
+          }
+          // 끝의 '(N쪽)'
+          var sm = rest.match(/[\(（]\s*(\d{1,4})\s*쪽\s*[\)）]\s*$/);
+          if (sm) {
+            pages = Number(sm[1]); startPage = 1; endPage = pages;
+            rangeText = '(' + sm[1] + '쪽)';
+            rest = rest.slice(0, sm.index).trim();
+            did = true;
+            continue;
+          }
+          if (!did) break;
+        }
+        var title = rest.replace(/\s+/g, ' ').trim();
+        if (!title) return;
+        cur = {
+          level: lv, lang: lang, title: title, rating: rating,
+          pages: pages, startPage: startPage, endPage: endPage, rangeText: rangeText, note: ''
+        };
+        out.push(cur);
+      });
+      if (!anyTag) {
+        // [JD3] 처럼 이 파서가 다루지 않는 태그 줄은 앞 책의 메모로 붙이지 않고 끊는다
+        if (/^\s*\[/.test(line)) { cur = null; return; }
+        if (cur) cur.note = (cur.note ? cur.note + ' ' : '') + line;
+      }
+    });
+    return out;
+  }
+
+  /* 학습노트 한 줄에서 태그가 붙은 책 텍스트를 모은다.
+     · 요즘(합친 기록): memo 안에 '[J2] 제목 5점' 줄들이 그대로 있다
+     · 예전(처음 12/27 링크): title 칸에 '[J4] 제목', memo 칸에 '(시리즈) 5점' 이 나뉘어 있다 → 합쳐서 한 줄로 */
+  function studyTagText(s) {
+    var memo = String((s && s.memo) || '').replace(/\r\n?/g, '\n');
+    var title = String((s && s.title) || '').trim();
+    if (title && LEVEL_TAG_START.test(title)) {
+      if (LEVEL_TAG_START.test(memo)) return memo;
+      return title + (memo.trim() ? ' ' + memo.replace(/^\s+/, '') : '');
+    }
+    return memo;
+  }
+
+  // 이 기기의 기록·책장·책 목록·한글책 베스트 목록에서 같은 제목의 책 정보(영역·쪽수 등)를 찾아 빈 칸만 채운다
+  // excludeExtId: 지금 채우려는 책 자신의 기록은 빼고 찾는다(사용자가 고친 쪽수가 다시 원천값으로 되돌아가지 않게)
+  function findBookMetaInState(st, title, lang, excludeExtId) {
+    var k = titleKey(title);
+    if (!k) return null;
+    var core = titleCore(title);
+    var lg = lang === 'en' ? 'en' : (lang === 'ko' ? 'ko' : '');
+    var out = { category: '', pages: 0, author: '', publisher: '', isbn: '', audioMinutes: 0, level: '' };
+    var found = false;
+    function matchTitle(t) {
+      var tk = titleKey(t);
+      if (!tk) return false;
+      if (tk === k) return true;
+      var tc = titleCore(t);
+      return !!(core && tc && (tc === core || tk === core || tc === k));
+    }
+    function take(e) {
+      if (!e) return;
+      if (excludeExtId && e.extId === excludeExtId) return;
+      var el = e.lang === 'en' ? 'en' : (e.lang === 'ko' ? 'ko' : '');
+      if (lg && el && el !== lg) return;
+      found = true;
+      if (!out.category && CATEGORIES.indexOf(e.category) >= 0) out.category = e.category;
+      if (!out.pages && Number(e.pages) > 0) out.pages = Math.round(Number(e.pages));
+      if (!out.author && e.author) out.author = String(e.author).trim();
+      if (!out.publisher && e.publisher) out.publisher = String(e.publisher).trim();
+      if (!out.isbn && e.isbn) out.isbn = normIsbn(e.isbn);
+      if (!out.audioMinutes && Number(e.audioMinutes) > 0) out.audioMinutes = Math.round(Number(e.audioMinutes));
+      if (!out.level && e.level) out.level = normLevel(e.level, lg || (el || 'ko'));
+    }
+    function scan(list) { (list || []).forEach(function (e) { if (e && matchTitle(e.title)) take(e); }); }
+    scan(st.books); scan(st.shelf); scan(st.catalog);
+    krBestEntries().forEach(function (b) {
+      if (matchTitle(b.title)) take(b);
+      else if (b.key) {
+        var baseKey = b.key.replace(/시리즈$/, '');
+        if (baseKey && baseKey.length >= 4 && k.indexOf(baseKey) >= 0) take(b);
+      }
+    });
+    if (!out.audioMinutes) {
+      var ea = enAudioFind(title);
+      if (!ea) {
+        var bare = String(title || '').replace(/\s*[\(（][^()（）]{1,40}[\)）]\s*$/, '').trim();
+        if (bare && bare !== title) ea = enAudioFind(bare);
+      }
+      if (ea) out.audioMinutes = ea.minutes;
+    }
+    return (found || out.audioMinutes) ? out : null;
+  }
+
+  function extBookSig(src) {
+    return shortHash([src.date || '', src.lang || '', src.level || '', src.title || '', src.pages || 0,
+      src.rating || 0, src.category || '', src.memo || '', src.startPage || 0, src.endPage || 0].join('|'));
+  }
+
+  // 단계 줄 하나 → 책벌레 책 기록 제자리 생성/갱신 (바뀐 게 있으면 true)
+  function upsertExtBook(st, src, out) {
+    if (!st || !src || !src.extId || !src.title) return false;
+    if (!Array.isArray(st.books)) st.books = [];
+    var cur = null, ci = -1;
+    for (var i = 0; i < st.books.length; i++) {
+      if (st.books[i] && st.books[i].extId === src.extId) { cur = st.books[i]; ci = i; break; }
+    }
+    var sig = src.extSig || extBookSig(src);
+    if (cur && cur.extSig === sig) return false;
+    var next = normBook({
+      id: cur ? cur.id : undefined,
+      lang: src.lang === 'en' ? 'en' : 'ko',
+      isbn: (cur && cur.isbn) || src.isbn || '',
+      title: src.title,
+      series: (cur && cur.series) || src.series || '',
+      author: (cur && cur.author) || src.author || '',
+      publisher: (cur && cur.publisher) || src.publisher || '',
+      pages: (src.pages > 0) ? src.pages : ((cur && cur.pages) || 0),
+      level: src.level,
+      category: src.category || (cur && cur.category) || '',
+      status: 'done',
+      rating: src.rating != null ? src.rating : (cur ? cur.rating : 0),
+      date: src.date,
+      memo: src.memo || (cur ? cur.memo : ''),
+      highlight: cur ? !!cur.highlight : false,
+      startPage: (src.startPage || 0) || (cur ? cur.startPage : 0),
+      endPage: (src.endPage || 0) || (cur ? cur.endPage : 0),
+      coverMode: cur ? cur.coverMode : '',
+      audioMinutes: (cur && cur.audioMinutes) || src.audioMinutes || 0,
+      extId: src.extId,
+      extSig: sig
+    });
+    if (cur) {
+      st.books[ci] = next;
+      if (out) out.booksUpdated = (out.booksUpdated || 0) + 1;
+    } else {
+      st.books.push(next);
+      if (out) out.booksAdded = (out.booksAdded || 0) + 1;
+    }
+    return true;
+  }
+
+  function extFocusSig(src) {
+    return shortHash(['f', src.date || '', src.level || '', src.title || '', src.minutes || 0,
+      src.rating || 0, src.memo || '', src.category || ''].join('|'));
+  }
+
+  function extFocusFor(prev, src, sig) {
+    return normListening({
+      id: prev ? prev.id : undefined,
+      type: 'focus',
+      minutes: src.minutes,
+      title: src.title,
+      date: src.date,
+      rating: src.rating,
+      memo: src.memo || (prev ? prev.memo : ''),
+      status: 'done',
+      startPage: (src.startPage || 0) || (prev ? prev.startPage : 0),
+      endPage: (src.endPage || 0) || (prev ? prev.endPage : 0),
+      level: src.level,
+      category: src.category || (prev && prev.category) || '',
+      extId: src.extId,
+      extSig: sig
+    });
+  }
+
+  // 단계 줄 하나 → 집중듣기 기록(type:'focus') 제자리 생성/갱신 (바뀐 게 있으면 true)
+  function upsertExtFocus(st, src, out) {
+    if (!st || !src || !src.extId || !src.title) return false;
+    if (!Array.isArray(st.listening)) st.listening = [];
+    var cur = null, ci = -1;
+    for (var i = 0; i < st.listening.length; i++) {
+      if (st.listening[i] && st.listening[i].type === 'focus' && st.listening[i].extId === src.extId) { cur = st.listening[i]; ci = i; break; }
+    }
+    var sig = src.extSig || extFocusSig(src);
+    if (cur && cur.extSig === sig) return false;
+    var next = extFocusFor(cur, src, sig);
+    if (cur) {
+      st.listening[ci] = next;
+      if (out) out.focusUpdated = (out.focusUpdated || 0) + 1;
+    } else {
+      st.listening.push(next);
+      if (out) out.focusAdded = (out.focusAdded || 0) + 1;
+    }
+    return true;
+  }
+
+  /* 학습노트 한 줄(영어책·한글책읽기·집듣)을 읽어 책·집중듣기 기록으로 담는다.
+     extId 는 날짜·언어·제목으로 정해지므로 다시 불러와도·다시 불러와도 같은 줄은 제자리에서 갱신된다. */
+  function syncStudyRecordToBooks(st, s, out) {
+    if (!st || !s) return false;
+    var cat = String(s.category || '');
+    if (cat !== '영어책' && cat !== '한글책읽기' && cat !== '집듣') return false;
+    var lang = cat === '한글책읽기' ? 'ko' : 'en';
+    var text = studyTagText(s);
+    if (!text) return false;
+    var items = parseLevelBookLines(text, lang, { allLangs: false });
+    if (!items.length) return false;
+    var date = isValidIso(s.date) ? s.date : todayStr();
+    var changed = false;
+    if (cat === '집듣') {
+      // 집중듣기 한 줄에 책이 여러 권이면 그 줄의 시간을 고르게 나눈다(나머지는 앞 줄부터 1분씩)
+      var total = Math.max(0, Math.round(num(s.minutes) || 0));
+      var n = items.length, baseMin = Math.floor(total / n), rem = total % n;
+      items.forEach(function (it, idx) {
+        if (it.lang !== 'en') return;
+        var mins = baseMin + (idx < rem ? 1 : 0);
+        var meta = findBookMetaInState(st, it.title, 'en');
+        var src = {
+          extId: 'xf:' + date + ':' + shortHash(titleKey(it.title)),
+          date: date, title: it.title, level: it.level, rating: it.rating, minutes: mins,
+          memo: [it.rangeText, it.note].filter(Boolean).join(' · '),
+          category: (meta && meta.category) || '',
+          startPage: it.startPage, endPage: it.endPage
+        };
+        src.extSig = extFocusSig(src);
+        if (upsertExtFocus(st, src, out)) changed = true;
+      });
+    } else {
+      items.forEach(function (it) {
+        if (it.lang !== lang) return;
+        var extId = 'xb:' + date + ':' + lang + ':' + shortHash(titleKey(it.title));
+        var meta = findBookMetaInState(st, it.title, lang, extId);
+        var pages = it.pages > 0 ? it.pages : ((meta && meta.pages) || 0);
+        var src = {
+          extId: extId,
+          date: date, lang: lang, title: it.title, level: it.level, rating: it.rating,
+          pages: pages, startPage: it.startPage, endPage: it.endPage,
+          category: (meta && meta.category) || '',
+          memo: [it.rangeText, it.note].filter(Boolean).join(' · '),
+          author: (meta && meta.author) || '', publisher: (meta && meta.publisher) || '',
+          isbn: (meta && meta.isbn) || '', audioMinutes: (meta && meta.audioMinutes) || 0
+        };
+        src.extSig = extBookSig(src);
+        if (upsertExtBook(st, src, out)) changed = true;
+      });
+    }
+    return changed;
+  }
+
+  // 예전(v69 까지)에 학습노트에 글자로만 들어간 단계 줄을 책·집중듣기 기록으로 채운다 (여러 번 불러도 안전)
+  function migrateStudyBooks(st) {
+    if (!st || !Array.isArray(st.study) || !Array.isArray(st.books) || !Array.isArray(st.listening)) return 0;
+    var out = { booksAdded: 0, booksUpdated: 0, focusAdded: 0, focusUpdated: 0 };
+    st.study.forEach(function (s) {
+      if (!s) return;
+      if (s.category !== '영어책' && s.category !== '한글책읽기' && s.category !== '집듣') return;
+      try { syncStudyRecordToBooks(st, s, out); } catch (e) { /* 한 줄이 잘못돼도 나머지 기록은 그대로 진행 */ }
+    });
+    var n = (out.booksAdded || 0) + (out.booksUpdated || 0) + (out.focusAdded || 0) + (out.focusUpdated || 0);
+    if (n) studyBookBackfillPending = true;
+    return n;
+  }
+
+  function hasPendingStudyBackfill() { return !!studyBookBackfillPending; }
+
   // 외부 기록 목록을 지금 프로필의 학습노트(studyLogs)에 합친다.
   // 같은 id(extId)는 새 줄을 만들지 않고 그 줄을 그 자리에서 고친다(내용이 같으면 건너뜀).
   // 흘려듣기 기록은 책벌레 > 흘려듣기(들은목록)에도 같은 extId 로 들어간다.
   // 저장(save)은 부르는 쪽에서 한다.
   function importExternalStudy(list) {
-    var out = { ok: true, added: 0, updated: 0, skipped: 0, listeningAdded: 0, listeningUpdated: 0, items: [] };
+    var out = { ok: true, added: 0, updated: 0, skipped: 0, listeningAdded: 0, listeningUpdated: 0,
+      booksAdded: 0, booksUpdated: 0, focusAdded: 0, focusUpdated: 0, items: [] };
     if (!Array.isArray(list)) {
-      return { ok: false, added: 0, updated: 0, skipped: 0, listeningAdded: 0, listeningUpdated: 0, items: [], message: '받은 기록이 없어요.' };
+      return { ok: false, added: 0, updated: 0, skipped: 0, listeningAdded: 0, listeningUpdated: 0,
+        booksAdded: 0, booksUpdated: 0, focusAdded: 0, focusUpdated: 0, items: [], message: '받은 기록이 없어요.' };
     }
     var byExt = {};
     state.study.forEach(function (s) { if (s && s.extId) byExt[s.extId] = s; });
@@ -3465,7 +3796,12 @@
           (e.memo || '') === wantMemo && (e.title || '') === r.title &&
           String(e.score == null ? '' : e.score) === String(r.score) && (e.sourceApp || '') === r.sourceApp &&
           (e.html || '') === htmlClean && JSON.stringify(e.items || []) === JSON.stringify(items);
-        if (same) { out.skipped += 1; return; }
+        if (same) {
+          out.skipped += 1;
+          // 학습노트 줄은 그대로여도 책·집중듣기 기록이 아직 없으면 이 자리에서 채운다
+          syncStudyRecordToBooks(state, e, out);
+          return;
+        }
         var idx = state.study.indexOf(e);
         var upd = normStudy({
           id: e.id, date: r.date, category: cat, minutes: r.minutes, memo: memo, html: html, photos: e.photos,
@@ -3475,6 +3811,7 @@
         byExt[r.id] = upd;
         out.updated += 1;
         out.items.push(upd);
+        syncStudyRecordToBooks(state, upd, out);
         return;
       }
       var entry = normStudy({
@@ -3485,6 +3822,7 @@
       if (r.id) byExt[r.id] = entry;
       out.added += 1;
       out.items.push(entry);
+      syncStudyRecordToBooks(state, entry, out);
     });
     return out;
   }
@@ -5308,6 +5646,8 @@
     normPhotoList: normPhotoList,
     EXT_INBOX_KEY: EXT_INBOX_KEY, extCategoryId: extCategoryId, normExternalRecord: normExternalRecord, normExtItems: normExtItems, extItemsHtml: extItemsHtml, fmtExtSec: fmtExtSec,
     ENJOY_AREAS: ENJOY_AREAS, extRating: extRating, isPassiveExtRecord: isPassiveExtRecord, upsertExtListening: upsertExtListening, migrateExternalListening: migrateExternalListening,
+    parseLevelBookLines: parseLevelBookLines, syncStudyRecordToBooks: syncStudyRecordToBooks, migrateStudyBooks: migrateStudyBooks,
+    hasPendingStudyBackfill: hasPendingStudyBackfill, upsertExtBook: upsertExtBook, upsertExtFocus: upsertExtFocus,
     videoEntries: videoEntries, videoSearch: videoSearch, videoInfo: videoInfo,
     searchCatalogSmart: searchCatalogSmart,
     CODING_AI_CAT: CODING_AI_CAT, migrateCodingAiStudy: migrateCodingAiStudy,
