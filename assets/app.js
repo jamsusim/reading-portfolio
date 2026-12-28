@@ -3477,11 +3477,13 @@
   // 사진 바코드 읽기 보강용 ZXing(TRY_HARDER) — 사진을 찍었을 때만 필요할 때 불러온다
   var ZXING_CDN = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
   var zxingState = { promise: null };
+  // 라이브(카메라 영상) ZXing 디코더 — 한 번 만든 reader 와 캔버스를 돌려 쓴다
+  var zxLiveState = { reader: null, canvas: null };
   var ISBN_HINT_DEFAULT = '책 뒤쪽 바코드를 찍거나 ISBN을 적고 <b>ISBN 찾기</b>를 누르면 제목·지은이·쪽수를 찾아 채워요.';
 
   var isbnState = { seq: 0, busy: false, lastIsbn: '', lastFilled: {} };
   var scanState = {
-    open: false, tier: '', stream: null, detector: null, loop: 0,
+    open: false, tier: '', stream: null, detector: null, loop: 0, zxTick: 0,
     facing: 'environment',   // 언제나 후면(기본) 카메라 — 전면으로 바꾸는 단추는 두지 않는다
     html5: null, libPromise: null, starting: false,
     cameras: [],        // Html5Qrcode.getCameras() 로 받은 [{id, label}]
@@ -3543,10 +3545,9 @@
 
   function scanLoopStop() {
     if (!scanState.loop) return;
-    try {
-      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(scanState.loop);
-      else clearTimeout(scanState.loop);
-    } catch (e) { /* 무시 */ }
+    // 네이티브 루프는 rAF id, ZXing 루프는 setTimeout id — 둘 다 안전하게 끈다
+    try { if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(scanState.loop); } catch (e) { /* 무시 */ }
+    try { clearTimeout(scanState.loop); } catch (e) { /* 무시 */ }
     scanState.loop = 0;
   }
 
@@ -3623,7 +3624,7 @@
   }
 
   function scanTorchRefresh() {
-    var running = scanState.tier === 'native' || scanState.tier === 'html5';
+    var running = scanState.tier === 'native' || scanState.tier === 'zxing' || scanState.tier === 'html5';
     var caps = running ? scanTorchCaps() : null;
     var knows = !!(caps && ('torch' in caps));
     if (knows) scanState.torchOk = caps.torch ? 'yes' : 'no';
@@ -3704,6 +3705,9 @@
     scanTorchReset();   // 카메라를 끄기 전에 손전등부터 끈다
     scanLoopStop();
     scanStopCamera();
+    zxLiveState.reader = null;
+    zxLiveState.canvas = null;
+    scanState.zxTick = 0;
     var qr = scanState.html5;
     scanState.html5 = null;
     if (qr) {
@@ -3772,13 +3776,16 @@
       return Promise.reject(new Error('sdk'));
     }
     scanState.html5 = reader;
+    /* 상자(qrbox)는 그리지 않는다 — 화면에는 우리 .scan-frame 하나만 남는다.
+       책 ISBN(EAN-13·EAN-8·UPC-A·UPC-E)에 집중하고, 좌우 반전(flip) 시도는 끈다. */
     var config = {
       fps: 10,
       aspectRatio: 1.5,
-      qrbox: function (w, h) {
-        return { width: Math.max(160, Math.round(w * 0.86)), height: Math.max(110, Math.round(h * 0.5)) };
-      }
+      disableFlip: true
     };
+    var HF = window.Html5QrcodeSupportedFormats || {};
+    var hFive = [HF.EAN_13, HF.EAN_8, HF.UPC_A, HF.UPC_E].filter(function (f) { return typeof f === 'number'; });
+    if (hFive.length) config.formatsToSupport = hFive;
     var started;
     try {
       started = reader.start(cameraIdOrConfig, config, function (text) {
@@ -3861,48 +3868,70 @@
     });
   }
 
-  function startNativeScan() {
-    scanState.tier = 'native';
+  /* 카메라 영상만 #scanVideo 로 연다 — BarcodeDetector(안드로이드 크롬) 와 ZXing(아이폰 Safari) 라이브 스캔이 함께 쓴다.
+     바코드가 화면에 작게 보여도 읽히도록 가능한 한 높은 해상도(1920×1080)를 요청한다. */
+  function startVideoStream() {
     var video = $('#scanVideo');
     var box = $('#scanReader');
-    if (box) box.hidden = true;
+    if (box) { box.hidden = true; box.innerHTML = ''; }
     if (video) video.hidden = false;
-    scanMsg('카메라를 여는 중…');
     // 후면(기본) 카메라로만 연다 — exact 로 먼저, 후면이 없는 기기(데스크톱)면 느슨하게
-    var grab = function (v) {
+    var grab = function (facing, withSize) {
+      var v = { facingMode: facing };
+      if (withSize) { v.width = { ideal: 1920 }; v.height = { ideal: 1080 }; }
       return navigator.mediaDevices.getUserMedia({ audio: false, video: v });
     };
-    return grab({ facingMode: { exact: scanState.facing } }).catch(function (err) {
+    return grab({ exact: scanState.facing }, true).catch(function (err) {
       if (cameraBlocked(err)) throw err;
-      return grab({ facingMode: { ideal: scanState.facing } });
+      return grab({ ideal: scanState.facing }, true);
     }).catch(function (err) {
       if (cameraBlocked(err)) throw err;
-      return grab({ facingMode: scanState.facing });
+      return grab(scanState.facing, false);
     }).then(function (stream) {
+      // 기다리는 사이 사용자가 창을 닫았으면 카메라를 켜 둔 채 버리지 않는다
+      if (!scanState.open) {
+        try { stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} }); } catch (e) { /* 무시 */ }
+        return null;
+      }
       scanState.stream = stream;
       if (!video) throw new Error('video');
+      try {
+        var tr = stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+        var st = tr && tr.getSettings ? tr.getSettings() : null;
+        if (st && st.deviceId) scanState.cameraId = st.deviceId;
+      } catch (e) { /* 무시 */ }
       video.srcObject = stream;
       video.setAttribute('playsinline', '');
       video.setAttribute('webkit-playsinline', '');
       video.muted = true;
       var p = video.play ? video.play() : null;
       return p && p.catch ? p.catch(function () {}) : null;
-    }).then(function () {
+    });
+  }
+
+  function startNativeScan() {
+    scanState.tier = 'native';
+    scanMsg('카메라를 여는 중…');
+    return startVideoStream().then(function () {
+      if (!scanState.open || scanState.tier !== 'native') return false;
       var fmts = ['ean_13', 'ean_8', 'upc_a', 'upc_e'];
       try { scanState.detector = new window.BarcodeDetector({ formats: fmts }); }
       catch (e) {
         try { scanState.detector = new window.BarcodeDetector(); } catch (e2) { throw new Error('detector'); }
       }
-      scanMsg('책 뒤쪽 ISBN 바코드를 네모 안에 맞춰 주세요');
+      scanMsg('');   // 안내 문구는 .scan-tip 에만 보여 준다(같은 문장이 두 번 보이지 않게)
       scanTorchRefresh();
       scanNativeLoop();
+      return true;
     }).catch(function (err) {
-      // BarcodeDetector가 실제로는 동작하지 않는 브라우저면 라이브러리로 한 번 더
+      if (!scanState.open || scanState.tier !== 'native') return false;
+      // BarcodeDetector가 실제로는 동작하지 않는 브라우저면 ZXing 라이브 스캔으로 한 번 더
       if (String((err && err.message) || '') === 'detector') {
         scanStopCamera();
-        return startHtml5Scan();
+        return startZxingScan();
       }
       scanFail(err);
+      return false;
     });
   }
 
@@ -3918,6 +3947,217 @@
     }).catch(function () {
       if (!scanState.open || scanState.tier !== 'native') return;
       scanState.loop = scanLoopNext(scanNativeLoop, 450);
+    });
+  }
+
+  /* ── 아이폰 Safari 등 BarcodeDetector 가 없는 브라우저의 라이브 스캔 ─────
+     <video> 프레임을 250~300ms 마다 오프스크린 캔버스로 떠서 @zxing/library 의
+     MultiFormatReader(TRY_HARDER · EAN_13/EAN_8/UPC_A/UPC_E)로 바로 읽는다.
+     한 장면을 여러 모양으로 번갈아 시도한다(6박자, 약 0.26초 간격):
+       ① 영상 전체(최대 1024px) — 네모 밖·가장자리에 걸친 바코드
+       ② 안내 네모 안 영역 → 1280px 확대 + 언샤프 마스크 — 뿌옇게 보이는 작은 바코드
+       ③ 같은 영역 → 1100px + 회색조/하이패스 대비 보정 — 빛반사·테이프 반사
+       ④ 보이는 영역의 가운데 가로 띠 → 1024px + 언샤프 마스크 — 네모가 조금 빗나간 경우
+       ⑤ 안내 네모를 8~15% 넓힌 영역 → 1100px + 언샤프 마스크 — 바코드가 네모 가장자리에 걸친 경우
+       ⑥ 가운데 가로 띠 → 1280px + 하이패스 — 빛반사가 있는 넓은 장면
+     ZXing 을 못 불러오면 html5-qrcode 로 넘어간다(상자는 그리지 않아 .scan-frame 하나만 남는다). */
+  var ZX_LIVE_MS = 260;
+
+  // object-fit: cover 로 화면에 보이는 원본 영상 영역(가운데)을 원본 픽셀 좌표로 돌려준다
+  function scanVisibleSourceRect(video, stage) {
+    var vw = video.videoWidth || 0, vh = video.videoHeight || 0;
+    if (!vw || !vh) return { x: 0, y: 0, w: 0, h: 0 };
+    var sw = stage ? (stage.clientWidth || 0) : 0, sh = stage ? (stage.clientHeight || 0) : 0;
+    if (!sw || !sh) return { x: 0, y: 0, w: vw, h: vh, scale: 1 };
+    var scale = Math.max(sw / vw, sh / vh);
+    var visW = Math.min(vw, sw / scale), visH = Math.min(vh, sh / scale);
+    return { x: (vw - visW) / 2, y: (vh - visH) / 2, w: visW, h: visH, scale: scale };
+  }
+
+  // 화면의 .scan-frame 네모가 원본 영상의 어느 영역인지 계산한다
+  function scanFrameSourceRect(video, stage) {
+    var vis = scanVisibleSourceRect(video, stage);
+    if (!vis.w || !stage || !stage.getBoundingClientRect) return vis;
+    var fr = stage.querySelector('.scan-frame');
+    if (!fr || !fr.getBoundingClientRect) return vis;
+    var sr = stage.getBoundingClientRect();
+    var r = fr.getBoundingClientRect();
+    if (!sr.width || !sr.height || !r.width || !r.height) return vis;
+    var k = 1 / (vis.scale || 1);
+    return { x: vis.x + (r.left - sr.left) * k, y: vis.y + (r.top - sr.top) * k, w: r.width * k, h: r.height * k };
+  }
+
+  // 영상의 영역(sx,sy,sw,sh: 원본 픽셀)을 outW 폭으로 그려 → (r>0: 회색조/하이패스, sharp>0: 3×3 언샤프 마스크) → 캔버스
+  function barcPrepVideoFrame(video, sx, sy, sw, sh, outW, r, gain, sharp) {
+    var W0 = video.videoWidth, H0 = video.videoHeight;
+    if (!W0 || !H0) return null;
+    sx = Math.max(0, Math.min(W0 - 1, sx)); sy = Math.max(0, Math.min(H0 - 1, sy));
+    sw = Math.max(8, Math.min(W0 - sx, sw)); sh = Math.max(8, Math.min(H0 - sy, sh));
+    var outH = Math.max(1, Math.round(sh * outW / sw));
+    var c = zxLiveState.canvas || (zxLiveState.canvas = document.createElement('canvas'));
+    c.width = outW; c.height = outH;
+    var ctx = c.getContext('2d', { willReadFrequently: true }) || c.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(video, sx, sy, sw, sh, 0, 0, outW, outH);
+    if (!r && !sharp) return c;
+    var id = ctx.getImageData(0, 0, outW, outH);
+    var gray = barcGray(id.data, outW, outH);
+    var out;
+    if (r) {
+      out = barcHighpass(gray, outW, outH, r, gain);
+    } else {
+      out = new Uint8ClampedArray(outW * outH);
+      for (var j = 0; j < outW * outH; j++) out[j] = gray[j];
+    }
+    if (sharp) {
+      // 흐릿하게 보이는 막대 경계를 살린다 — 원본 + k×(원본 − 3×3 평균)
+      var bm = barcBoxMean(out, outW, outH, 1);
+      for (var q = 0; q < outW * outH; q++) out[q] = out[q] + sharp * (out[q] - bm[q]);
+    }
+    for (var i = 0, p = 0; i < outW * outH; i++, p += 4) {
+      id.data[p] = id.data[p + 1] = id.data[p + 2] = out[i];
+      id.data[p + 3] = 255;
+    }
+    ctx.putImageData(id, 0, 0);
+    return c;
+  }
+
+  function zxLiveReader(Z) {
+    if (zxLiveState.reader) return zxLiveState.reader;
+    var hints = new Map();
+    hints.set(Z.DecodeHintType.TRY_HARDER, true);
+    hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [
+      Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E
+    ]);
+    var reader = new Z.MultiFormatReader();
+    reader.setHints(hints);
+    zxLiveState.reader = reader;
+    return reader;
+  }
+
+  function zxLiveDecode(canvas, Z) {
+    if (!canvas || !Z) return '';
+    try {
+      var reader = zxLiveReader(Z);
+      var src = new Z.HTMLCanvasElementLuminanceSource(canvas);
+      var bmp = new Z.BinaryBitmap(new Z.HybridBinarizer(src));
+      var res = reader.decodeWithState(bmp);
+      return res && res.getText ? String(res.getText()) : '';
+    } catch (e) { return ''; }
+  }
+
+  // 한 번에 시도할 프레임 하나를 고른다 (tick % 6 으로 모양을 바꾼다)
+  function zxLiveFrame(video, stage, tick) {
+    var vw = video.videoWidth, vh = video.videoHeight;
+    var phase = ((tick % 6) + 6) % 6;
+    var fr, vis, bh;
+    if (phase === 0) {
+      // ① 영상 전체 — 네모 밖이나 가장자리에 걸친 바코드도 찾는다
+      var outW = Math.min(1024, vw < 900 ? Math.round(vw * 1.5) : vw);
+      return barcPrepVideoFrame(video, 0, 0, vw, vh, outW, 0, 1, 0);
+    }
+    if (phase === 1 || phase === 2 || phase === 4) {
+      fr = scanFrameSourceRect(video, stage);
+      if (!fr || fr.w <= 8 || fr.h <= 8) return null;
+      if (phase === 1) return barcPrepVideoFrame(video, fr.x, fr.y, fr.w, fr.h, 1280, 0, 1, 0.4);
+      if (phase === 2) return barcPrepVideoFrame(video, fr.x, fr.y, fr.w, fr.h, 1100, 25, 1.5, 0);
+      // ⑤ 네모 가장자리에 걸친 바코드까지 — 좌우 8% · 위아래 15% 넓게
+      var px = fr.w * 0.08, py = fr.h * 0.15;
+      return barcPrepVideoFrame(video, fr.x - px, fr.y - py, fr.w + px * 2, fr.h + py * 2, 1100, 0, 1, 0.4);
+    }
+    vis = scanVisibleSourceRect(video, stage);
+    if (!vis || vis.w <= 8 || vis.h <= 8) return null;
+    bh = vis.h * 0.6;
+    if (phase === 3) return barcPrepVideoFrame(video, vis.x, vis.y + (vis.h - bh) / 2, vis.w, bh, 1024, 0, 1, 0.4);
+    return barcPrepVideoFrame(video, vis.x, vis.y + (vis.h - bh) / 2, vis.w, bh, 1280, 25, 1.7, 0);
+  }
+
+  function zxLiveLoop() {
+    if (!scanState.open || scanState.tier !== 'zxing') return;
+    var video = $('#scanVideo');
+    var Z = window.ZXing;
+    if (!video || !Z) { scanState.loop = setTimeout(zxLiveLoop, 300); return; }
+    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+      scanState.loop = setTimeout(zxLiveLoop, 180);
+      return;
+    }
+    var tick = scanState.zxTick || 0;
+    scanState.zxTick = tick + 1;
+    var text = '';
+    try {
+      var cv = zxLiveFrame(video, $('#scanStage'), tick);
+      if (cv) text = zxLiveDecode(cv, Z);
+    } catch (e) { text = ''; }
+    if (!scanState.open || scanState.tier !== 'zxing') return;
+    var isbn = isbnFromCode(text);
+    if (isbn) { scanFound(isbn); return; }
+    scanState.loop = setTimeout(zxLiveLoop, ZX_LIVE_MS);
+  }
+
+  // 후면(기본)이 아닌 카메라가 열렸을 때만 — enumerateDevices 로 후면 deviceId 를 찾아 다시 연다
+  function scanEnsureBackStream() {
+    if (scanTrackFacing() !== 'user') return Promise.resolve(false);
+    var md = navigator.mediaDevices;
+    if (!md || typeof md.enumerateDevices !== 'function') return Promise.resolve(false);
+    return md.enumerateDevices().then(function (list) {
+      var cams = (list || []).filter(function (d) { return d && d.kind === 'videoinput' && d.deviceId; })
+        .map(function (d) { return { id: d.deviceId, label: String(d.label || '') }; });
+      var pick = pickBackCamera(cams);
+      if (!pick || !pick.id || SCAN_FRONT_LABEL.test(pick.label || '')) return false;
+      var cur = '';
+      try {
+        var tr = scanVideoTrack();
+        var st = tr && tr.getSettings ? tr.getSettings() : null;
+        cur = (st && st.deviceId) || '';
+      } catch (e) { cur = ''; }
+      if (cur && cur === pick.id) return false;
+      var old = scanState.stream;
+      return md.getUserMedia({ audio: false, video: { deviceId: { exact: pick.id }, width: { ideal: 1920 }, height: { ideal: 1080 } } }).then(function (stream) {
+        scanState.stream = stream;
+        scanState.cameraId = pick.id;
+        if (old) { try { old.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} }); } catch (e) {} }
+        var video = $('#scanVideo');
+        if (video) {
+          video.srcObject = stream;
+          video.setAttribute('playsinline', '');
+          video.setAttribute('webkit-playsinline', '');
+          video.muted = true;
+          var p = video.play ? video.play() : null;
+          if (p && p.catch) p.catch(function () {});
+        }
+        return true;
+      }, function () { return false; });
+    }).catch(function () { return false; });
+  }
+
+  function startZxingScan() {
+    scanState.tier = 'zxing';
+    scanState.zxTick = 0;
+    scanMsg('카메라를 여는 중… 권한을 물으면 허용을 눌러 주세요');
+    // ZXing 은 미리 받아 두되, 실패하면 null → html5-qrcode 로 넘어간다
+    var libP = loadZxingLib().catch(function () { return null; });
+    return startVideoStream().then(function () {
+      return libP;
+    }).then(function (Z) {
+      if (!scanState.open || scanState.tier !== 'zxing') return false;
+      if (!Z) {
+        scanStopCamera();
+        return startHtml5Scan();
+      }
+      return scanEnsureBackStream().then(function () {
+        if (!scanState.open || scanState.tier !== 'zxing') return false;
+        // 안내 문구는 .scan-tip 에만 둔다 — #scanMsg 는 비워 같은 문장이 두 번 보이지 않게
+        scanMsg('');
+        scanTorchRefresh();
+        scanState.loop = setTimeout(zxLiveLoop, 80);
+        return true;
+      });
+    }).catch(function (err) {
+      scanFail(err);
+      return false;
     });
   }
 
@@ -3975,7 +4215,7 @@
     }).then(function () {
       return scanEnsureBack();   // 열린 화면이 전면이면 후면으로 한 번 더
     }).then(function () {
-      scanMsg('책 뒤쪽 ISBN 바코드를 네모 안에 맞춰 주세요');
+      scanMsg('');   // 안내 문구는 .scan-tip 에만
       scanTorchRefresh();
       return true;
     }, function (err) {
@@ -4001,7 +4241,7 @@
     scanMsg('카메라를 여는 중… 권한을 물으면 허용을 눌러 주세요');
     var native = typeof window !== 'undefined' && 'BarcodeDetector' in window && typeof window.BarcodeDetector === 'function';
     if (native) startNativeScan();
-    else startHtml5Scan();
+    else startZxingScan();
   }
 
   /* ── 📷 사진에서 바코드 읽기 (여러 번 쪼개고 다듬어 다시 찾기) ──
@@ -4097,7 +4337,7 @@
     try {
       var hints = new Map();
       hints.set(Z.DecodeHintType.TRY_HARDER, true);
-      hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A]);
+      hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E]);
       var reader = new Z.MultiFormatReader();
       reader.setHints(hints);
       var src = new Z.HTMLCanvasElementLuminanceSource(canvas);

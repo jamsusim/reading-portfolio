@@ -579,10 +579,14 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
 .scan-reader { position: absolute; inset: 0; }
 .scan-reader[hidden] { display: none; }
 .scan-frame {
-  position: absolute; left: 50%; top: 50%; width: min(84%, 360px); height: min(46%, 200px);
+  /* 가로로 긴 ISBN EAN-13 + 5자리 덧붙임(90100) 바코드가 편하게 들어가는 넓은 네모 */
+  position: absolute; left: 50%; top: 50%; width: min(92%, 440px); height: clamp(120px, 36%, 190px);
   transform: translate(-50%, -50%); border: 2px solid rgba(255, 255, 255, .85); border-radius: 14px;
   box-shadow: 0 0 0 9999px rgba(0, 0, 0, .34); pointer-events: none;
 }
+/* 라이브 스캔은 #scanVideo 에 직접 그리고, html5-qrcode 폴백도 qrbox 를 주지 않는다 —
+   혹시 라이브러리가 그리는 음영 상자가 남더라도 숨겨 네모는 하나만 보이게 */
+#scanReader #qr-shaded-region, #scanReader [id^="qr-shaded"] { display: none !important; }
 .scan-laser {
   position: absolute; left: 6%; right: 6%; top: 50%; height: 2px; border-radius: 2px;
   background: linear-gradient(90deg, transparent, #7FD1A4, transparent);
@@ -592,8 +596,9 @@ table.matrix tr:last-child td, table.matrix tr:last-child th { border-bottom: no
 .scan-stage.found .scan-frame { border-color: #7FD1A4; box-shadow: 0 0 0 9999px rgba(20, 60, 40, .5); }
 .scan-tip {
   position: absolute; left: 12px; right: 12px; bottom: 12px; text-align: center;
-  font-size: 12.5px; color: rgba(255, 255, 255, .85); text-shadow: 0 1px 4px rgba(0, 0, 0, .6);
+  font-size: 12.5px; line-height: 1.5; color: rgba(255, 255, 255, .85); text-shadow: 0 1px 4px rgba(0, 0, 0, .6);
 }
+.scan-tip-sub { font-size: 11.5px; color: rgba(255, 255, 255, .7); }
 .scan-msg {
   min-height: 40px; margin: 10px 16px 0; font-size: 13px; line-height: 1.45; text-align: center;
   color: rgba(255, 255, 255, .78);
