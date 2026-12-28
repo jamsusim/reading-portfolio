@@ -435,7 +435,7 @@
   function bwIsBook() { var a = bwArea(); return a === 'ko' || a === 'en'; }
   function bwDate() { return R.isValidIso(ui.bwDate) ? ui.bwDate : R.todayStr(); }
 
-  var bwState = { items: [], local: [], remote: [], focusRemote: [], loading: false, seq: 0, q: '', err: '', levels: {} };
+  var bwState = { items: [], local: [], remote: [], focusRemote: [], loading: false, seq: 0, q: '', err: '', rateLimited: false, levels: {} };
   var bwImport = { items: [], q: '', added: {} };
   var bwPick = { src: null, lang: 'ko' };   // 담기 직전에 단계를 고르는 창
 
@@ -1449,35 +1449,44 @@
     return list.slice(0, 16);
   }
 
-  // 인터넷(국립중앙도서관·Open Library)에서 그 책을 한 번 더 찾아본다
+  // 인터넷(Google Books·Open Library·국립중앙도서관)에서 그 책을 한 번 더 찾아본다
   function bwFocusRemote(q) {
     var isbn = R.normIsbn(q);
     var nlKey = R.loadNlCert();
+    var gbKey = R.loadGBooksKey();
     var jobs = [];
+    var groups = { google: [], openlibrary: [], nl: [], nls: [] };
     function grab(key, url) {
       if (!url) return;
       jobs.push(fetchJson(url).then(function (data) {
-        if (key === 'nl') return R.parseNlSeoji(data, q);
-        if (key === 'nls') return R.parseNlSearch(data, q);
-        return R.parseOpenLibrary(data);
-      }).catch(function () { return []; }));
+        groups[key] = key === 'nl' ? R.parseNlSeoji(data, q)
+          : key === 'nls' ? R.parseNlSearch(data, q)
+            : key === 'google' ? R.parseGoogleBooks(data)
+              : R.parseOpenLibrary(data);
+        return groups[key];
+      }).catch(function (err) {
+        if (key === 'google' && err && /429/.test(String(err.message || ''))) bwState.rateLimited = true;
+        return [];
+      }));
     }
     if (isbn) {
       grab('openlibrary', R.openLibraryIsbnUrl(isbn));
+      grab('google', R.googleBooksIsbnUrl(isbn, gbKey));
       if (nlKey) grab('nl', R.nlSeojiUrl(nlKey, { isbn: isbn }));
     } else {
       grab('openlibrary', R.openLibraryUrl(q));
+      grab('google', R.googleBooksUrl(q, gbKey));
       if (nlKey) grab('nls', R.nlSearchUrl(nlKey, q));
     }
     if (!jobs.length) return;
     var seq = ++bwState.seq;
     bwState.loading = true;
     bwRenderResults();
-    Promise.all(jobs).then(function (groups) {
+    Promise.all(jobs).then(function () {
       if (seq !== bwState.seq) return;
       bwState.focusRemote = isbn
-        ? R.mergeIsbnResults({ openlibrary: groups[0] || [], nl: groups[1] || [] }, isbn, 6)
-        : R.mergeSearchResults({ openlibrary: groups[0] || [], nls: groups[1] || [] }, q, 6);
+        ? R.mergeIsbnResults({ google: groups.google, openlibrary: groups.openlibrary, nl: groups.nl }, isbn, 6)
+        : R.mergeSearchResults({ google: groups.google, openlibrary: groups.openlibrary, nls: groups.nls }, q, 6);
       bwState.loading = false;
       bwRenderResults();
     }).catch(function () {
@@ -1543,6 +1552,9 @@
             (isbnQ && !R.loadNlCert()
               ? '<p class="bw-hint">한글책은 설정 → 🇰🇷 국립중앙도서관 책 정보에 인증키를 넣으면 ISBN만으로도 제목을 찾아요.</p>'
               : '') +
+            (isbnQ && bwState.rateLimited && !R.loadGBooksKey()
+              ? '<p class="bw-hint">Google Books가 지금 사용량 제한(429)에 걸렸어요. <b>설정 → 📘 Google Books 책 정보</b>에 무료 개인 API 키를 넣으면 ISBN만으로도 찾아요.</p>'
+              : '') +
           '</div>';
         }
       } else if (!litems.length) {
@@ -1579,8 +1591,19 @@
       out2 += '<div class="bw-loading"><span class="dots"><i></i><i></i><i></i></span>인터넷에서 책 정보를 찾는 중입니다.</div>';
     }
     if (!bwState.items.length && !bwState.loading) {
+      var isbnMiss = R.normIsbn(q);
+      var missNote = '';
+      if (isbnMiss) {
+        if (bwState.rateLimited) {
+          missNote += R.loadGBooksKey()
+            ? '<p class="bw-hint">Google Books가 오늘 <b>호출 한도(429)</b>를 넘었어요. 잠시 뒤 다시 찾아보거나 제목 일부로 찾아보세요.</p>'
+            : '<p class="bw-hint">Google Books가 지금 <b>사용량 제한(429)</b>에 걸렸어요. <b>설정·백업 → 📘 Google Books 책 정보</b>에 무료 개인 API 키를 넣으면 바로 찾을 수 있어요.</p>';
+        }
+        missNote += '<p class="bw-hint">이 ISBN으로 못 찾았어요. 책 <b>제목 일부</b>를 검색칸에 넣어 다시 찾거나, 아래에 제목·쪽수만 한 번 적어 담아 두면 ISBN도 함께 저장돼 다음 스캔부터는 내 기록에서 바로 떠요.</p>';
+      }
       out2 += '<div class="bw-nobook">' +
         '<p>“' + R.esc(q) + '” — 내 기록·책장·책 목록에서 찾지 못했어요.</p>' +
+        missNote +
         '<div class="bw-nobook-acts">' +
           '<button type="button" class="bw-add" data-act="bw-search">🔍 인터넷에서 다시 찾기</button>' +
         '</div>' +
@@ -1630,12 +1653,13 @@
     bwRenderResults();
   }
 
-  // 검색: 내 기록은 바로, 인터넷(국립중앙도서관·Open Library)은 눌렀을 때 한 번 더
+  // 검색: 내 기록은 바로, 인터넷(Google Books·Open Library·국립중앙도서관)은 눌렀을 때 한 번 더
   function bwSearch() {
     var area = bwArea();
     var q = String(ui.bwQ || '').trim();
     bwState.q = q;
     bwState.err = '';
+    bwState.rateLimited = false;
     if (area === 'focus' || area === 'passive') {
       bwState.focusRemote = [];
       bwState.items = bwFocusItems(q);
@@ -1658,20 +1682,29 @@
 
     var isbn = R.normIsbn(q);
     var nlKey = R.loadNlCert();
+    var gbKey = R.loadGBooksKey();
     var jobs = [];
-    function grab(key, url, extra) {
+    var groups = { google: [], openlibrary: [], nl: [], nls: [] };
+    function grab(key, url) {
       if (!url) return;
       jobs.push(fetchJson(url).then(function (data) {
-        if (key === 'nl') return R.parseNlSeoji(data, q);
-        if (key === 'nls') return R.parseNlSearch(data, q);
-        return R.parseOpenLibrary(data);
-      }).catch(function () { return []; }));
+        groups[key] = key === 'nl' ? R.parseNlSeoji(data, q)
+          : key === 'nls' ? R.parseNlSearch(data, q)
+            : key === 'google' ? R.parseGoogleBooks(data)
+              : R.parseOpenLibrary(data);
+        return groups[key];
+      }).catch(function (err) {
+        if (key === 'google' && err && /429/.test(String(err.message || ''))) bwState.rateLimited = true;
+        return [];
+      }));
     }
     if (isbn) {
       grab('openlibrary', R.openLibraryIsbnUrl(isbn));
+      grab('google', R.googleBooksIsbnUrl(isbn, gbKey));
       if (nlKey) grab('nl', R.nlSeojiUrl(nlKey, { isbn: isbn }));
     } else {
       grab('openlibrary', R.openLibraryUrl(q));
+      grab('google', R.googleBooksUrl(q, gbKey));
       if (nlKey) grab('nls', R.nlSearchUrl(nlKey, q));
     }
 
@@ -1680,13 +1713,11 @@
       bwRenderResults();
       return;
     }
-    Promise.all(jobs).then(function (groups) {
+    Promise.all(jobs).then(function () {
       if (seq !== bwState.seq) return;
-      var merged = [];
-      groups.forEach(function (list) { if (list && list.length) merged = merged.concat(list); });
       bwState.remote = isbn
-        ? R.mergeIsbnResults({ openlibrary: groups[0] || [], nl: groups[1] || [] }, isbn, 8)
-        : R.mergeSearchResults({ openlibrary: groups[0] || [], nls: groups[1] || [] }, q, 8);
+        ? R.mergeIsbnResults({ google: groups.google, openlibrary: groups.openlibrary, nl: groups.nl }, isbn, 8)
+        : R.mergeSearchResults({ google: groups.google, openlibrary: groups.openlibrary, nls: groups.nls }, q, 8);
       bwState.loading = false;
       bwMergeItems();
       bwRenderResults();
@@ -3324,7 +3355,7 @@
       '</div>';
   }
 
-  function netRender(items, proxy, failed, rateLimited, nlKey) {
+  function netRender(items, proxy, failed, rateLimited, nlKey, gbKey) {
     var box = $('#netResults');
     if (!box) return;
     var rows = items.map(function (it, i) {
@@ -3350,7 +3381,8 @@
       (rateLimited
         ? (nlKey
             ? '<p class="tiny muted net-foot">Google Books가 잠시 사용량 제한에 걸려 이번엔 빠졌어요. 국립중앙도서관·Open Library에서 찾은 결과는 그대로 보여 드려요.</p>'
-            : '<p class="tiny muted net-foot">Google Books가 잠시 사용량 제한에 걸렸어요. 한글책은 <b>설정·백업 → 국립중앙도서관 책 정보</b>에 인증키를 넣으면 Google Books와 상관없이 찾을 수 있어요.</p>')
+            : '<p class="tiny muted net-foot">Google Books가 잠시 사용량 제한에 걸렸어요. 한글책은 <b>설정·백업 → 국립중앙도서관 책 정보</b>에 인증키를 넣으면 Google Books와 상관없이 찾을 수 있어요.</p>') +
+          (!gbKey ? '<p class="tiny muted net-foot">영어책은 <b>설정·백업 → 📘 Google Books 책 정보</b>에 무료 개인 API 키를 넣으면 Google Books를 다시 쓸 수 있어요.</p>' : '')
         : (failed ? '<p class="tiny muted net-foot">일부 검색처에서 답이 없었어요. 결과가 부족하면 다시 찾아보세요.</p>' : '') +
           (!nlKey ? '<p class="tiny muted net-foot">한글책은 <b>설정·백업 → 국립중앙도서관 책 정보</b>에 인증키를 넣으면 Google Books와 상관없이 제목·지은이·출판사·쪽수까지 찾을 수 있어요.</p>' : ''));
   }
@@ -3369,6 +3401,7 @@
     if (!box) return;
     var proxy = R.state.settings.bookSearchProxyUrl;
     var nlKey = R.loadNlCert();
+    var gbKey = R.loadGBooksKey();
     var seq = ++netState.seq;
     netState.loading = true;
     netState.items = [];
@@ -3403,6 +3436,7 @@
         tip = nlKey
           ? 'Google Books만 잠시 사용량 제한에 걸렸어요. 국립중앙도서관에서도 찾아봤지만 이 제목은 없었어요. 잠시 뒤 다시 찾아보세요.'
           : 'Google Books가 잠시 막혔고 국립중앙도서관 인증키도 아직 없어서 한글책은 찾지 못했어요. <b>설정·백업 → 국립중앙도서관 책 정보</b>에 인증키를 넣으면 Google Books와 상관없이 찾을 수 있어요.';
+        if (!gbKey) tip += '<br><b>설정·백업 → 📘 Google Books 책 정보</b>에 무료 개인 API 키를 넣으면 Google Books도 다시 쓸 수 있어요.';
       } else if (failed) {
         tip = '인터넷 연결을 확인하거나 직접 입력해 주세요.';
       }
@@ -3413,14 +3447,14 @@
     function showItems(list) {
       netState.loading = false;
       netState.items = list;
-      netRender(list, proxy, failed, rateLimited, nlKey);
+      netRender(list, proxy, failed, rateLimited, nlKey, gbKey);
     }
 
     // 한글 제목에 인증키가 있으면 서지정보와 소장검색에 함께 물어본다.
     // 서지정보는 제목을 앞에서부터 찾아서, 제목 가운데에 낱말이 있는 책
     // ('초등학교 때 수학 꽉 잡는 법 : 아이들의 수학 비밀노트')은 소장검색에만 나온다.
     var useNl = !!(nlKey && NET_HANGUL.test(q));
-    var jobs = [grab('google', R.googleBooksUrl(q)), grab('openlibrary', R.openLibraryUrl(q))];
+    var jobs = [grab('google', R.googleBooksUrl(q, gbKey)), grab('openlibrary', R.openLibraryUrl(q))];
     if (proxy) jobs.push(grab('naver', R.proxySearchUrl(proxy, q)));
     if (useNl) {
       jobs.push(grab('nl', R.nlSeojiUrl(nlKey, { title: q })));
@@ -3454,7 +3488,7 @@
   // 네이버 책은 쪽수를 주지 않아서, ISBN으로 Google Books를 한 번 더 물어본다
   function fillPagesByIsbn(isbn) {
     if (!isbn) return;
-    fetchJson('https://www.googleapis.com/books/v1/volumes?q=isbn:' + encodeURIComponent(isbn) + '&maxResults=1')
+    fetchJson(R.googleBooksIsbnUrl(isbn))
       .then(function (data) {
         var list = R.parseGoogleBooks(data);
         var pg = list.length ? list[0].pages : 0;
@@ -4653,7 +4687,9 @@
     isbnHint('ISBN ' + isbn + ' 으로 인터넷에서 찾는 중…');
     var proxy = R.state.settings.bookSearchProxyUrl;
     var nlKey = R.loadNlCert();
+    var gbKey = R.loadGBooksKey();
     var failedJobs = 0;
+    var googleLimited = false;
     var groups = { google: [], openlibrary: [], naver: [], nl: [] };
     // 받은 자리에서 검색처별 응답을 앱 모양으로 바꾼다. 한 번도 응답 못 받은 횟수는 failedJobs 에 센다
     function grab(kind, call) {
@@ -4663,10 +4699,14 @@
             : kind === 'nl' ? R.parseNlSeoji(data)
               : R.parseNaverProxy(data);
         return groups[kind];
-      }).catch(function () { failedJobs += 1; return []; });
+      }).catch(function (err) {
+        failedJobs += 1;
+        if (kind === 'google' && err && /429/.test(String(err.message || ''))) googleLimited = true;
+        return [];
+      });
     }
     var jobs = [
-      grab('google', function () { return fetchJson(R.googleBooksIsbnUrl(isbn)); }),
+      grab('google', function () { return fetchJson(R.googleBooksIsbnUrl(isbn, gbKey)); }),
       grab('openlibrary', function () { return fetchJson(R.openLibraryIsbnUrl(isbn)); })
     ];
     if (proxy) jobs.push(grab('naver', function () { return fetchProxy(R.proxySearchUrl(proxy, isbn)); }));
@@ -4682,9 +4722,19 @@
         // 못 찾아도 스캔한 ISBN은 칸에 그대로 둔다
         if (input) input.value = isbn;
         var offline = failedJobs >= jobs.length;
-        isbnHint((offline ? '인터넷에 연결하지 못했어요' : '인터넷에서 못 찾았어요') +
-          ' — 이 ISBN 그대로 제목·쪽수만 직접 적어 저장하시면 다음부터 바로 불러와요!', 'warn');
-        toast(offline ? '인터넷 연결을 확인해 주세요 · ISBN은 그대로 두었어요' : '인터넷에서 못 찾았어요 · ISBN은 그대로 두었어요');
+        if (offline) {
+          isbnHint('인터넷에 연결하지 못했어요 — 이 ISBN 그대로 제목·쪽수만 직접 적어 저장하시면 다음부터 바로 불러와요!', 'warn');
+          toast('인터넷 연결을 확인해 주세요 · ISBN은 그대로 두었어요');
+        } else {
+          var gbNote = '';
+          if (googleLimited) {
+            gbNote = !gbKey
+              ? ' Google Books가 지금 <b>사용량 제한(429)</b>에 걸렸어요. <b>설정·백업 → 📘 Google Books 책 정보</b>에 무료 개인 API 키를 넣으면 풀려요.'
+              : ' Google Books가 오늘 <b>호출 한도(429)</b>를 넘었어요. 잠시 뒤나 내일 다시 찾아보세요.';
+          }
+          isbnHint('인터넷에서 못 찾았어요 — 책 <b>제목 일부</b>를 제목 칸에 넣고 다시 찾거나, 이 ISBN 그대로 제목·쪽수만 한 번 직접 적어 저장하시면 다음 스캔부터 바로 불러와요!' + gbNote, 'warn');
+          toast('인터넷에서 못 찾았어요 · ISBN은 그대로 두었어요');
+        }
         return { ok: false, reason: offline ? 'offline' : 'empty', isbn: isbn };
       }
       applyIsbnItem(found, '인터넷(' + found.source + ')에서 찾았어요');
@@ -9273,6 +9323,36 @@
     '</div>';
   }
 
+  // 설정 화면의 'Google Books 책 정보' 카드 — 영어책 검색용 개인 API 키. 키는 이 기기 저장소에만 둔다
+  function gbooksKeyCardHtml() {
+    var key = R.loadGBooksKey();
+    return '<div class="card">' +
+      '<div class="card-title"><h3>📘 Google Books 책 정보 <span class="tiny muted">(영어책)</span></h3>' +
+        '<span class="hint">' + (key ? '연결됨' : '연결 안 됨') + '</span></div>' +
+      '<p class="desc tiny muted">영어책 <b>제목</b>과 책 뒤쪽 <b>ISBN 바코드</b>로 제목·지은이·출판사·쪽수를 찾아 채워요. 내 개인 키를 넣으면 나만 쓰는 한도라 ‘사용량 제한(429)’에 덜 걸려요. <b>API 키는 이 기기에만 저장되고 백업 파일·시트·GitHub에는 들어가지 않아요.</b></p>' +
+      '<form data-form="gbooks-settings" novalidate>' +
+        '<div class="field"><label for="gbooksKey">Google Books API 키</label>' +
+          '<input type="text" id="gbooksKey" name="gbooksKey" autocomplete="off" spellcheck="false" placeholder="AIza... 로 시작하는 API 키 붙여넣기" value="' + R.esc(key) + '">' +
+        '</div>' +
+        '<div class="row" style="gap:8px;margin-top:8px">' +
+          '<button type="submit" class="btn small primary">저장</button>' +
+          '<button type="button" class="btn small" data-act="test-gbooks">연결 시험</button>' +
+          (key ? '<button type="button" class="link-btn" data-act="clear-gbooks">지우기</button>' : '') +
+        '</div>' +
+        '<div class="tiny muted" id="gbooksKeyResult" style="margin-top:6px"></div>' +
+      '</form>' +
+      '<details class="net-help">' +
+        '<summary>무료 API 키 발급받는 법 (1분)</summary>' +
+        '<ol>' +
+          '<li><b>console.cloud.google.com</b> 에 접속해 구글 계정으로 로그인하고 <b>프로젝트 만들기</b>를 눌러요 (이름은 아무거나, 예: book-search).</li>' +
+          '<li>왼쪽 <b>API 및 서비스 → 라이브러리</b>에서 <b>Books API</b>를 검색해 <b>사용</b>을 누르면 사용 설정돼요.</li>' +
+          '<li><b>API 및 서비스 → 사용자 인증 정보 → + 사용자 인증 정보 만들기 → API 키</b>를 눌러요.</li>' +
+          '<li>나온 <b>AIza...</b> 키를 복사해 위 칸에 붙여넣고 <b>저장</b> → <b>연결 시험</b>을 누르면 끝! 하루 무료 한도 안에서 이 앱 전용으로 써요.</li>' +
+        '</ol>' +
+      '</details>' +
+    '</div>';
+  }
+
   // 설정 화면의 '구글 시트 실시간 동기화' 카드
   function syncCardHtml() {
     var c = syncCfg();
@@ -9363,6 +9443,8 @@
           sharedCardHtml() +
 
           nlCertCardHtml() +
+
+          gbooksKeyCardHtml() +
 
           '<div class="card">' +
             '<div class="card-title"><h3>인터넷 책 검색 연결 <span class="tiny muted">(선택)</span></h3>' +
@@ -9779,6 +9861,54 @@
       return;
     }
 
+    if (act === 'test-gbooks') {
+      var gbOut = $('#gbooksKeyResult');
+      var gbIn = $('#gbooksKey');
+      var gbKey = R.normGBooksKey(gbIn ? gbIn.value : '') || R.loadGBooksKey();
+      if (!gbKey) {
+        if (gbOut) gbOut.textContent = '먼저 API 키를 넣고 저장해 주세요.';
+        toast('API 키를 먼저 저장해 주세요');
+        return;
+      }
+      if (gbOut) gbOut.textContent = '연결 확인 중…';
+      fetchJson(R.googleBooksIsbnUrl('9781529097160', gbKey)).then(function (data) {
+        var gbFound = R.parseGoogleBooks(data);
+        if (gbFound.length) {
+          if (gbOut) {
+            gbOut.innerHTML = '✅ 연결 성공! 예: "' + R.esc(gbFound[0].title) + '" 찾았어요.' +
+              (gbFound[0].pages ? ' (' + gbFound[0].pages + '쪽)' : '');
+          }
+          toast('Google Books가 연결됐어요');
+        } else {
+          if (gbOut) gbOut.textContent = '⚠️ 연결은 됐지만 시험용 책을 찾지 못했어요. 잠시 뒤 다시 시험해 보거나 키를 확인해 주세요.';
+          toast('연결은 됐어요 · 결과가 비어 있어요');
+        }
+      }).catch(function (err) {
+        var gbMsg = String(err && err.message || '');
+        var gbCode = (/http (\d+)/.exec(gbMsg) || [])[1] * 1 || 0;
+        var gbText;
+        if (gbCode === 400 || gbCode === 403) {
+          gbText = '❌ API 키가 올바르지 않거나 Google Cloud Console에서 Books API가 사용 설정되지 않았어요. (HTTP ' + gbCode + ')';
+        } else if (gbCode === 429) {
+          gbText = '❌ 호출 한도를 넘었어요(HTTP 429). 잠시 뒤나 내일 다시 시도해 주세요.';
+        } else if (gbMsg === 'timeout') {
+          gbText = '❌ 연결 시간이 너무 길어요. 인터넷 연결을 확인해 주세요.';
+        } else {
+          gbText = '❌ 연결하지 못했어요. 인터넷 연결과 API 키를 확인해 주세요.';
+        }
+        if (gbOut) gbOut.textContent = gbText;
+        toast(gbCode === 400 || gbCode === 403 ? 'API 키를 확인해 주세요' : gbCode === 429 ? '호출 한도를 넘었어요' : '연결하지 못했어요');
+      });
+      return;
+    }
+    if (act === 'clear-gbooks') {
+      if (!confirm('이 기기에 저장한 Google Books API 키를 지울까요?')) return;
+      R.clearGBooksKey();
+      render();
+      toast('Google Books API 키를 지웠어요');
+      return;
+    }
+
     if (act === 'new-book') {
       openSheet('책 추가', bookFormHtml(null), 'book-new');
       return;
@@ -10023,11 +10153,13 @@
       var ftitle = ft ? String(ft.value || '').trim() : '';
       if (!ftitle) { toast('책 제목을 적어 주세요'); if (ft) ft.focus(); return; }
       var areaF = bwArea();
+      var isbnF = R.normIsbn(ui.bwQ) || R.normIsbn(ftitle);
       bwSaveBook({
         title: ftitle,
         lang: areaF === 'en' ? 'en' : 'ko',
         level: fl ? fl.value : '',
-        pages: fp ? (Number(fp.value) || 0) : 0
+        pages: fp ? (Number(fp.value) || 0) : 0,
+        isbn: isbnF || ''
       });
       return;
     }
@@ -10987,6 +11119,19 @@
       return;
     }
 
+    if (kind === 'gbooks-settings') {
+      var fg = new FormData(form);
+      var rawGb = String(fg.get('gbooksKey') || '').trim();
+      if (rawGb && !R.normGBooksKey(rawGb)) {
+        toast('API 키가 올바르지 않아요. AIza... 로 시작하는 키를 공백 없이 넣어 주세요');
+        return;
+      }
+      R.saveGBooksKey(rawGb);
+      render();
+      toast(rawGb ? 'Google Books API 키를 저장했어요' : 'Google Books API 키를 비웠어요');
+      return;
+    }
+
     if (kind === 'net-settings') {
       var f8 = new FormData(form);
       var rawUrl = String(f8.get('proxyUrl') || '').trim();
@@ -11736,6 +11881,11 @@
     nl: {
       card: nlCertCardHtml, key: function () { return R.loadNlCert(); },
       save: function (v) { return R.saveNlCert(v); }, url: function (q) { return R.nlSeojiUrl(R.loadNlCert(), q); }
+    },
+    gb: {
+      card: gbooksKeyCardHtml, key: function () { return R.loadGBooksKey(); },
+      save: function (v) { return R.saveGBooksKey(v); }, clear: function () { return R.clearGBooksKey(); },
+      url: function (q) { return R.googleBooksUrl(q); }, isbnUrl: function (isbn) { return R.googleBooksIsbnUrl(isbn); }
     },
     isbn: {
       field: isbnFieldHtml, value: isbnFieldValue, hint: function () { var el = $(fieldIds().isbnHint); return el ? el.innerHTML : ''; },

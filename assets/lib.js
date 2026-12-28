@@ -6,6 +6,8 @@
   var SYNC_KEY = 'readingPortfolio.sync.v1';
   // 국립중앙도서관 Open API 인증키 — 이 기기 저장소에만 두고 기록·백업·시트와 섞지 않는다
   var NL_CERT_KEY = 'readingPortfolio.nlCert.v1';
+  // Google Books 개인 API 키 — 이 기기 저장소에만 두고 기록·백업·시트와 섞지 않는다
+  var GBOOKS_KEY_STORE = 'readingPortfolio.gbooksKey.v1';
   var SYNC_APP = 'reading-portfolio';
   var SCHEMA_VERSION = 1;
 
@@ -2235,14 +2237,43 @@
     return String(q == null ? '' : q).replace(/\s+/g, ' ').trim().slice(0, 80);
   }
 
-  function googleBooksUrl(q) {
-    return 'https://www.googleapis.com/books/v1/volumes?q=' + encodeURIComponent(searchQuery(q)) +
+  // Google Books 개인 API 키 다듬기 — 공백·줄바꿈을 지우고, 키에 쓰이는 글자만 남긴다
+  function normGBooksKey(v) {
+    var s = String(v == null ? '' : v).replace(/\s+/g, '');
+    if (!/^[0-9A-Za-z_\-]{20,200}$/.test(s)) return '';
+    return s;
+  }
+
+  function loadGBooksKey() {
+    try { return normGBooksKey(localStorage.getItem(GBOOKS_KEY_STORE)); } catch (e) { return ''; }
+  }
+
+  function saveGBooksKey(v) {
+    var s = normGBooksKey(v);
+    try {
+      if (s) localStorage.setItem(GBOOKS_KEY_STORE, s);
+      else localStorage.removeItem(GBOOKS_KEY_STORE);
+    } catch (e) { /* 무시 */ }
+    return s;
+  }
+
+  function clearGBooksKey() {
+    try { localStorage.removeItem(GBOOKS_KEY_STORE); } catch (e) { /* 무시 */ }
+    return '';
+  }
+
+  // 개인 키가 있으면(인자로 받았거나 이 기기에 저장된 키) &key= 를 붙인다. 없으면 예전처럼 익명으로 부른다
+  function googleBooksUrl(q, apiKey) {
+    var url = 'https://www.googleapis.com/books/v1/volumes?q=' + encodeURIComponent(searchQuery(q)) +
       '&maxResults=6&printType=books';
+    var key = normGBooksKey(apiKey) || loadGBooksKey();
+    if (key) url += '&key=' + encodeURIComponent(key);
+    return url;
   }
 
   // ISBN 한 권을 바로 물어보는 주소 (제목 검색과 달리 결과가 한 권으로 좁혀진다)
-  function googleBooksIsbnUrl(isbn) {
-    return googleBooksUrl('isbn:' + normIsbn(isbn));
+  function googleBooksIsbnUrl(isbn, apiKey) {
+    return googleBooksUrl('isbn:' + normIsbn(isbn), apiKey);
   }
 
   function openLibraryIsbnUrl(isbn) {
@@ -5262,6 +5293,8 @@
     mergeIsbnResults: mergeIsbnResults, normIsbn: normIsbn, isbnLang: isbnLang, isbn10to13: isbn10to13,
     proxySearchUrl: proxySearchUrl, parseGoogleBooks: parseGoogleBooks,
     parseOpenLibrary: parseOpenLibrary, parseNaverProxy: parseNaverProxy,
+    GBOOKS_KEY_STORE: GBOOKS_KEY_STORE,
+    normGBooksKey: normGBooksKey, loadGBooksKey: loadGBooksKey, saveGBooksKey: saveGBooksKey, clearGBooksKey: clearGBooksKey,
     NL_CERT_KEY: NL_CERT_KEY, NL_SEOJI_URL: NL_SEOJI_URL, NL_SEARCH_URL: NL_SEARCH_URL,
     normNlCert: normNlCert, loadNlCert: loadNlCert, saveNlCert: saveNlCert,
     nlSeojiUrl: nlSeojiUrl, nlSearchUrl: nlSearchUrl, nlAuthor: nlAuthor,
