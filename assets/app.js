@@ -45,6 +45,7 @@
     bwFindQ: '',
     bwListQ: '',                     // 읽은책목록 검색어
     bwListLevel: '',                 // 읽은책목록 단계 필터
+    bwBulkDate: '',                  // v71: 목록에서 체크한 항목을 넣을 날짜 (비우면 오늘)
     bwTake: 20,                      // 한 번에 보여 줄 줄 수 (100개씩보기)
     bwWhen: 'all',                   // 읽은책목록 기간: all · today · d1 · d2 · d3 · week · range
     bwFrom: '',                      // 기간 직접 고르기 — 시작일
@@ -278,6 +279,7 @@
   function setTab(tab, opts) {
     if (ui.tab === 'study' && ui.studyPane === 'plan') planCapture();
     if (TABS.indexOf(tab) < 0) tab = 'books';
+    if (tab !== 'books') bwBulkReset();
     ui.tab = tab;
     $$('#topNav a, #bottomNav a').forEach(function (a) {
       a.classList.toggle('active', a.getAttribute('data-tab') === tab);
@@ -301,6 +303,7 @@
     if (ui.tab === 'study' && ui.extBanner) html = extBannerHtml() + html;
     view.innerHTML = html;
     updateBrand();
+    bwBulkBodyClass();
     if (ui.tab === 'study' && ui.studyPane === 'quest') { try { qtAfterRender(); } catch (e) {} }
   }
 
@@ -1921,6 +1924,103 @@
     openSheet('읽은책 가져오기', bwImportSheetHtml(), 'bw-import');
   }
 
+  /* ── v71: 목록에서 체크 → 해당 날짜로 새 기록 일괄 입력 ───────────
+     들은목록·읽은책목록에서 항목을 체크해 고른 날짜로 '새 기록'을 복제해 넣는다.
+     원본 기록의 날짜는 그대로 두고, 새 id 의 기록을 하나 더 만든다. */
+  var bwBulk = { area: '', ids: {} };
+
+  function bwBulkInit(area) {
+    if (bwBulk.area !== area) { bwBulk.area = area; bwBulk.ids = {}; }
+  }
+  function bwBulkReset() { bwBulk.area = ''; bwBulk.ids = {}; }
+  function bwBulkHas(id) { return !!(id && bwBulk.ids[id]); }
+  function bwBulkRecords(area) {
+    var out = [];
+    if (area === 'ko' || area === 'en') {
+      R.state.books.forEach(function (b) { if (b.lang === area && bwBulk.ids[b.id]) out.push(b); });
+    } else {
+      var type = area === 'passive' ? 'passive' : 'focus';
+      R.state.listening.forEach(function (l) { if (l.type === type && bwBulk.ids[l.id]) out.push(l); });
+    }
+    return out;
+  }
+  function bwBulkDateValue() {
+    return R.isValidIso(ui.bwBulkDate) ? ui.bwBulkDate : R.todayStr();
+  }
+  function bwSelBoxHtml(id) {
+    var on = bwBulkHas(id);
+    return '<label class="bw-sel' + (on ? ' on' : '') + '" title="선택">' +
+      '<input type="checkbox" data-bwsel="1" data-id="' + R.esc(id) + '"' + (on ? ' checked' : '') + ' aria-label="날짜로 입력할 항목 선택"></label>';
+  }
+  function bwBulkBarHtml(area) {
+    var n = bwBulkRecords(area).length;
+    if (!n) return '';
+    var today = R.todayStr(), yest = R.shiftDays(today, -1), picked = bwBulkDateValue();
+    return '<div class="bw-bulkbar" id="bwBulkBar" role="region" aria-label="선택한 항목을 날짜로 입력">' +
+      '<div class="bw-bulk-r1">' +
+        '<span class="bw-bulk-n"><b>' + n + '건</b> 선택됨</span>' +
+        '<div class="bw-bulk-quick">' +
+          '<button type="button" class="bw-bulk-chip' + (picked === today ? ' on' : '') + '" data-act="bw-bulk-date" data-val="' + today + '">오늘</button>' +
+          '<button type="button" class="bw-bulk-chip' + (picked === yest ? ' on' : '') + '" data-act="bw-bulk-date" data-val="' + yest + '">어제</button>' +
+        '</div>' +
+        '<input type="date" id="bwBulkDate" class="bw-bulk-date" value="' + R.esc(picked) + '" aria-label="입력할 날짜">' +
+      '</div>' +
+      '<div class="bw-bulk-r2">' +
+        '<button type="button" class="btn bw-bulk-clear" data-act="bw-bulk-clear">선택 해제</button>' +
+        '<button type="button" class="btn primary bw-bulk-go" data-act="bw-bulk-apply">선택한 날짜로 입력</button>' +
+      '</div>' +
+    '</div>';
+  }
+  function bwBulkBodyClass() {
+    if (document.body && document.body.classList) document.body.classList.toggle('bw-bulk-open', !!$('#bwBulkBar'));
+  }
+  // 체크가 바뀔 때 — 목록 전체를 다시 그리지 않고 체크 표시·하단 액션 바만 갱신
+  function refreshBwBulkUi() {
+    var area = bwArea();
+    var host = $('#bwBulkHost');
+    if (host) host.innerHTML = bwBulkBarHtml(area);
+    $$('#bwListWrap .bw-row').forEach(function (row) {
+      var inp = row.querySelector('input[data-bwsel]');
+      if (!inp) return;
+      var on = bwBulkHas(inp.getAttribute('data-id'));
+      inp.checked = on;
+      var lb = inp.closest ? inp.closest('.bw-sel') : null;
+      if (lb) lb.classList.toggle('on', on);
+      row.classList.toggle('sel', on);
+    });
+    bwBulkBodyClass();
+  }
+  function bwBulkApply() {
+    var area = bwArea();
+    var date = bwBulkDateValue();
+    var picked = bwBulkRecords(area);
+    if (!picked.length) { toast('먼저 항목을 체크해 주세요'); return; }
+    var isBook = area === 'ko' || area === 'en';
+    var made = 0, again = 0;
+    picked.forEach(function (src) {
+      var key = R.titleKey(src.title);
+      if (isBook) {
+        var bhad = R.state.books.some(function (b) { return b.lang === src.lang && b.date === date && R.titleKey(b.title) === key; });
+        var bcopy = R.normBook(Object.assign({}, src, { id: undefined, date: date, status: 'done', extId: '', extSig: '' }));
+        R.state.books.push(bcopy);
+        if (bhad) again += 1;
+      } else {
+        var lhad = R.state.listening.some(function (l) { return l.type === src.type && l.date === date && R.titleKey(l.title) === key; });
+        var lcopy = R.normListening(Object.assign({}, src, { id: undefined, date: date, extId: '', extSig: '' }));
+        R.state.listening.push(lcopy);
+        if (lhad) again += 1;
+      }
+      made += 1;
+    });
+    if (!saveOrWarn()) return;
+    bwBulk.ids = {};
+    ui.bwBulkDate = '';
+    // 넣은 날짜가 지금 기간 필터 밖이면 전체로 바꿔 새 기록이 바로 보이게
+    if (!bwInRange(date, bwWhenRange())) ui.bwWhen = 'all';
+    render();
+    toast('✅ ' + date + '에 ' + made + '건 입력했어요!' + (again ? ' (그날 이미 있던 ' + again + '건은 한 번 더 담았어요)' : ''));
+  }
+
   /* ── 읽은책목록 · 들은목록 ───────────────── */
 
   function bwListHtml(area) {
@@ -2019,10 +2119,12 @@
   }
 
   function bwBookListHtml(lang) {
+    bwBulkInit(lang);
     var pack = bwBookPack(lang);
     return bwBookBar(lang) +
       '<div class="bw-count" id="bwListCount">' + pack.count + '</div>' +
-      '<div class="bw-list" id="bwListWrap">' + pack.rows + '</div>';
+      '<div class="bw-list" id="bwListWrap">' + pack.rows + '</div>' +
+      '<div id="bwBulkHost">' + bwBulkBarHtml(lang) + '</div>';
   }
 
   function bwDateShort(iso) {
@@ -2041,7 +2143,8 @@
     var hl = b.highlight === true;
     var meta = [b.author, b.publisher].filter(Boolean).join(' | ');
     var reading = b.status === 'reading';
-    return '<div class="bw-row">' +
+    return '<div class="bw-row' + (bwBulkHas(b.id) ? ' sel' : '') + '">' +
+      bwSelBoxHtml(b.id) +
       '<div class="bw-row-main">' +
         '<div class="bw-row-t">' +
           (b.level ? '<span class="bw-lv ' + (b.lang === 'en' ? 'en' : 'ko') + '">' + R.esc(b.level) + '</span>' : '') +
@@ -2066,6 +2169,8 @@
 
   function bwListenPack(area) {
     var type = area === 'passive' ? 'passive' : 'focus';
+    // v71: minutes 가 0으로 저장된 기록도 항목 초에서 되살려 보여 준다
+    var lm = function (l) { return R.listeningMinutesOf ? R.listeningMinutesOf(l) : (l.minutes || 0); };
     var q = String(ui.bwListQ || '').trim().toLowerCase();
     var range = bwWhenRange();
     var all = R.state.listening.filter(function (l) { return l.type === type; });
@@ -2073,14 +2178,15 @@
       if (!bwInRange(l.date, range)) return false;
       if (!q) return true;
       return [l.title, l.memo, l.date].join(' ').toLowerCase().indexOf(q) >= 0;
-    }).sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || b.minutes - a.minutes; });
+    }).sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || lm(b) - lm(a); });
     var limit = Math.max(1, ui.bwTake || 20);
     var shown = list.slice(0, limit);
-    var total = R.sum(all, function (l) { return l.minutes; });
+    var total = R.sum(all, lm);
     var rows = shown.length
       ? (shown.map(function (l) {
         var jd = /^JD\d{1,2}$/.test(String(l.level || '').toUpperCase()) ? String(l.level).toUpperCase() : '';
-        return '<div class="bw-row">' +
+        return '<div class="bw-row' + (bwBulkHas(l.id) ? ' sel' : '') + '">' +
+          bwSelBoxHtml(l.id) +
           '<div class="bw-row-main">' +
             '<div class="bw-row-t"><span class="bw-lv ls" aria-hidden="true">' + (l.type === 'passive' ? '🎵' : '🎧') + '</span>' +
               (jd ? '<span class="bw-jd">[' + jd + ']</span> ' : '') +
@@ -2089,7 +2195,7 @@
           '</div>' +
           '<div class="bw-row-side">' +
             '<span class="d">' + R.esc(bwDateShort(l.date)) + '</span>' +
-            '<span class="p">' + R.esc(R.fmtMin(l.minutes)) + '</span>' +
+            '<span class="p">' + R.esc(R.fmtMin(lm(l))) + '</span>' +
             (l.rating ? bwRateFace(l.rating) : '') +
           '</div>' +
           '<div class="bw-row-acts">' +
@@ -2111,6 +2217,7 @@
   }
 
   function bwListenListHtml(area) {
+    bwBulkInit(area);
     var pack = bwListenPack(area);
     return bwWhenChips() +
       '<div class="bw-lbar">' +
@@ -2123,7 +2230,8 @@
         '<label class="bw-chk"><input type="checkbox" id="bwLimit100"' + (ui.bwTake >= 100 ? ' checked' : '') + '> 100개씩보기</label>' +
       '</div>' +
       '<div class="bw-count" id="bwListCount">' + pack.count + '</div>' +
-      '<div class="bw-list" id="bwListWrap">' + pack.rows + '</div>';
+      '<div class="bw-list" id="bwListWrap">' + pack.rows + '</div>' +
+      '<div id="bwBulkHost">' + bwBulkBarHtml(area) + '</div>';
   }
 
   // 목록 안에서만 다시 그린다 (검색어를 칠 때 화면이 통째로 바뀌지 않게)
@@ -7840,6 +7948,8 @@
       if (!confirm('이 날 학습노트를 비울까요? 저장돼 있던 기록이 지워져요.')) return;
     }
     var n = R.applyStudyNote(iso, items);
+    // v71: 학습노트 ‘흘듣’ 시간을 들은목록의 0분 기록에도 채운다
+    try { if (R.fillListeningMinutesFromStudy) R.fillListeningMinutesFromStudy(R.state, iso); } catch (e) { /* 한 카드가 잘못돼도 저장은 그대로 */ }
     clearNoteDraft(iso);
     delete noteCache[iso];
     noteSkipCapture = true;
@@ -8148,14 +8258,21 @@
     var k = R.titleKey(title);
     if (!k) return;
     var lv = /^JD\d{1,2}$/.test(String(level || '').toUpperCase()) ? String(level).toUpperCase() : '';
+    // v71: 흘듣 카드에 적어 둔 시간이 있으면 들은목록에도 그 시간으로 담는다(0분 버그 방지)
+    var cardMin = 0;
+    var ncard = form ? $('.note-card[data-cat="흘듣"]', form) : null;
+    if (ncard) {
+      cardMin = R.clamp((Number(($('.nh', ncard) || {}).value) || 0) * 60 + (Number(($('.nm', ncard) || {}).value) || 0), 0, 1440);
+    }
     var rows = R.state.listening.filter(function (l) { return l.type === 'passive' && R.titleKey(l.title) === k && l.date === iso; });
     if (rows.length) {
       if (lv) rows[0].level = lv;
       if (rate) rows[0].rating = R.clamp(Math.round(rate), 0, 5);
       if (area && !rows[0].category) rows[0].category = area;
+      if (!(Number(rows[0].minutes) > 0) && cardMin > 0) rows[0].minutes = cardMin;
     } else {
       R.state.listening.push(R.normListening({
-        type: 'passive', title: title, level: lv, rating: rate, date: iso, minutes: 0, category: area || ''
+        type: 'passive', title: title, level: lv, rating: rate, date: iso, minutes: cardMin, category: area || ''
       }));
     }
     saveOrWarn();
@@ -10040,6 +10157,7 @@
         ui.bwEntry = null;
         ui.bwPassiveAudio = false;
         bwState.items = []; bwState.local = []; bwState.remote = []; bwState.loading = false; bwState.seq += 1;
+        bwBulkReset();
         render();
       }
       return;
@@ -10054,6 +10172,7 @@
         ui.bwListQ = '';
         ui.bwListLevel = '';
         ui.bwEntry = null;
+        bwBulkReset();
         render();
       }
       return;
@@ -10338,6 +10457,18 @@
       refreshBwList();
       return;
     }
+    /* ── v71: 목록 체크 → 선택한 날짜로 일괄 입력 ── */
+    if (act === 'bw-bulk-date') {
+      ui.bwBulkDate = btn.getAttribute('data-val') || '';
+      refreshBwBulkUi();
+      return;
+    }
+    if (act === 'bw-bulk-clear') {
+      bwBulk.ids = {};
+      refreshBwBulkUi();
+      return;
+    }
+    if (act === 'bw-bulk-apply') { bwBulkApply(); return; }
     if (act === 'goto-stats') { setTab('stats'); return; }
     if (act === 'goto-study') {
       var gv = btn.getAttribute('data-val') || 'write';
@@ -11453,6 +11584,23 @@
 
   function onChange(e) {
     var t = e.target;
+    // v71: 목록 체크 → 하단 날짜 입력 액션 바
+    if (t && t.getAttribute && t.getAttribute('data-bwsel')) {
+      var bsid = t.getAttribute('data-id') || '';
+      if (bsid) {
+        if (t.checked) bwBulk.ids[bsid] = 1; else delete bwBulk.ids[bsid];
+      }
+      refreshBwBulkUi();
+      return;
+    }
+    if (t && t.id === 'bwBulkDate') {
+      ui.bwBulkDate = R.isValidIso(t.value) ? t.value : '';
+      var bdToday = R.todayStr(), bdYest = R.shiftDays(bdToday, -1), bdPick = ui.bwBulkDate || bdToday;
+      $$('#bwBulkBar .bw-bulk-chip').forEach(function (c) {
+        c.classList.toggle('on', c.getAttribute('data-val') === bdPick);
+      });
+      return;
+    }
     if (t && t.id === 'bwMyYear') { ui.bwMyYear = Number(t.value) || R.academicYearOf(R.todayStr()); render(); return; }
     if (t && t.id === 'qtAddCat') { ui.questAddCat = t.value; return; }
     if (t && t.id === 'qtPhotoInput') { qtAddPhotos(t); return; }
@@ -11895,6 +12043,8 @@
     try { extCheckOnOpen({ skipRender: true }); render(); } catch (e) { /* 못 읽어도 앱은 그대로 */ }
     /* v70: 학습노트에만 글자로 있던 단계 줄을 책·집중듣기 기록으로 채웠으면 이 기기에 한 번 저장해 둔다 */
     try { if (R.hasPendingStudyBackfill && R.hasPendingStudyBackfill()) R.save({ keepUpdatedAt: true }); } catch (e) { /* 저장 못 해도 화면은 그대로 */ }
+    /* v71: 0분으로 담긴 흘려듣기 기록을 항목 초·학습노트 시간에서 되살렸으면 이 기기에 저장해 둔다 */
+    try { if (R.hasPendingListeningBackfill && R.hasPendingListeningBackfill()) R.save({ keepUpdatedAt: true }); } catch (e) { /* 저장 못 해도 화면은 그대로 */ }
     window.addEventListener('focus', function () { try { extCheckOnOpen({}); } catch (e) {} });
     window.addEventListener('storage', function (e) {
       if (e && e.key === R.EXT_INBOX_KEY) { try { extCheckOnOpen({}); } catch (err) {} }

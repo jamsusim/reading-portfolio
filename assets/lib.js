@@ -349,6 +349,7 @@
     syncStudyColors(s.studyCats);
     migrateExternalListening(s);   // v62 에서 학습노트에만 들어간 외부 흘려듣기 기록을 들은목록에도 (제자리, 중복 없음)
     migrateStudyBooks(s);          // v70: 학습노트에 글자로만 들어간 [J#]·[JK#] 책·집중듣기 줄을 책벌레 기록으로도 (제자리, 중복 없음)
+    migrateListeningMinutes(s);    // v71: 0분으로 담긴 흘려듣기 기록을 항목 초·학습노트 시간에서 되살린다 (여러 번 불러도 안전)
     return s;
   }
 
@@ -3273,7 +3274,8 @@
         level: lv,
         title: String(it.title == null ? '' : it.title).replace(/\s+/g, ' ').trim().slice(0, 80),
         seconds: clamp(Math.round(num(it.seconds) || 0), 0, 86400),
-        stars: clamp(Math.round(num(it.stars) || 0), 0, 5),
+        // v71: 예전에 'rating' 이라는 이름으로 들어온 별점도 받아 준다
+        stars: clamp(Math.round(num(it.stars != null ? it.stars : it.rating) || 0), 0, 5),
         reaction: String(it.reaction == null ? '' : it.reaction).replace(/\s+/g, ' ').trim().slice(0, 20),
         note: String(it.note == null ? '' : it.note).replace(/\s+/g, ' ').trim().slice(0, 100)
       });
@@ -3366,20 +3368,50 @@
     return clamp(Math.round(sc), 1, 5);
   }
 
+  /* ── v71: 흘려듣기 '0분' 버그 고치기 ─────────────────────────────
+     흘려듣기 TV 기록은 본 시간(초)을 items[].seconds 에 담는다. 그런데 분으로 바꿀 때
+     반올림해 0분이 되거나(30초 미만), 학습노트 검색에서 고른 영상은 minutes 0 으로만 담겨
+     들은목록에 '0분'으로 보였다. 항목 초 · 같은 날 학습노트 시간에서 시간을 되살린다. */
+  function extItemsMinutes(items) {
+    var sec = 0;
+    (items || []).forEach(function (it) { sec += Math.max(0, Number(it && it.seconds) || 0); });
+    if (sec <= 0) return 0;
+    return Math.max(1, Math.round(sec / 60));
+  }
+
+  // 영상 항목들에 별점이 있으면 평균(반올림) — 점수(score)가 없을 때 별점 표시를 살린다
+  function extItemsRating(items) {
+    var list = (items || []).filter(function (it) { return it && Number(it.stars) > 0; });
+    if (!list.length) return 0;
+    var s = list.reduce(function (a, it) { return a + Number(it.stars); }, 0);
+    return clamp(Math.round(s / list.length), 1, 5);
+  }
+
+  // 흘려듣기 기록 하나의 보여 줄 시간(분) — minutes 가 0 이어도 항목 초가 있으면 그걸로
+  function listeningMinutesOf(l) {
+    if (!l) return 0;
+    var m = Math.max(0, Math.round(Number(l.minutes) || 0));
+    if (m > 0) return m;
+    return extItemsMinutes(l.items);
+  }
+
   function extListeningFor(prev, src) {
-    var items = src.items || [];
+    var items = normExtItems(src.items || []);   // 별점 이름(rating)도 stars 로 맞춰 둔 항목으로 계산
     var bits = [];
     if (src.title) bits.push(src.title);
     if (items.length) bits.push('영상 ' + items.length + '편');
     if (src.score !== '' && src.score != null) bits.push('평균 ⭐' + src.score);
     if (src.sourceApp) bits.push(src.sourceApp);
+    var mins = Math.max(0, Math.round(Number(src.minutes) || 0));
+    if (!mins) mins = extItemsMinutes(items) || (prev ? Math.max(0, Math.round(Number(prev.minutes) || 0)) : 0);
+    var rating = extRating(src.score) || extItemsRating(items) || (prev ? extRating(prev.rating) : 0);
     return normListening({
       id: prev ? prev.id : undefined,
       type: 'passive',
-      minutes: src.minutes,
+      minutes: mins,
       title: src.title || (prev && prev.title) || '영어 흘려듣기',
       date: src.date,
-      rating: extRating(src.score),
+      rating: rating,
       memo: bits.join(' · ').slice(0, 300),
       status: 'done',
       extId: src.extId || (prev && prev.extId) || '',
@@ -3437,6 +3469,92 @@
     });
     return moved;
   }
+
+  /* ── v71: 흘려듣기 기록 시간 0분 되살리기 ────────────────────────
+     ① items[].seconds 합이 있으면 분으로 (1초라도 있으면 최소 1분)
+     ② 그래도 0이면 같은 날 학습노트 ‘흘듣’ 카드에 적은 시간에서 — 그 날 이미 시간이 잡힌 기록의 합을 뺌
+        남은 시간을 학습노트 [JD#] 줄에 이름이 맞는 기록에 나눠 넣는다. */
+  function parseJDVideoLines(text) {
+    var out = [];
+    String(text == null ? '' : text).split(/\r?\n/).forEach(function (raw) {
+      var line = String(raw).replace(/\u00a0/g, ' ').trim();
+      var m = line.match(/^\[(JD\d{1,2})\]\s*(.+)$/i);
+      if (!m) return;
+      var rest = m[2].replace(/\s*\d+(?:\.\d+)?\s*점\s*$/, '').replace(/\s*[·—-]\s*$/, '').trim();
+      if (rest) out.push({ level: m[1].toUpperCase(), title: rest });
+    });
+    return out;
+  }
+
+  function fillListeningMinutesFromStudy(st, date) {
+    if (!st || !Array.isArray(st.listening) || !Array.isArray(st.study)) return 0;
+    var rows = st.listening.filter(function (l) { return l && l.type === 'passive' && l.date === date; });
+    if (!rows.length) return 0;
+    var changed = 0;
+    // ① 영상 항목의 초에서 살릴 수 있는 것은 먼저 살린다
+    rows.forEach(function (l) {
+      if (Number(l.minutes) > 0) return;
+      var m = extItemsMinutes(l.items);
+      if (m > 0) { l.minutes = m; changed += 1; }
+    });
+    var zero = rows.filter(function (l) { return !(Number(l.minutes) > 0); });
+    if (!zero.length) return changed;
+    // ② 같은 날 학습노트의 흘려듣기 시간
+    var studyMin = 0;
+    var lines = [];
+    st.study.forEach(function (s) {
+      if (!s || s.date !== date) return;
+      if (String(s.category || '') !== '흘듣') return;
+      studyMin += Math.max(0, Math.round(Number(s.minutes) || 0));
+      lines = lines.concat(parseJDVideoLines([s.title || '', s.memo || ''].filter(Boolean).join('\n')));
+    });
+    if (studyMin <= 0) return changed;
+    var used = 0;
+    rows.forEach(function (l) { if (Number(l.minutes) > 0) used += Number(l.minutes); });
+    var remain = studyMin - used;
+    if (remain <= 0) return changed;
+    function titleMatch(l) {
+      var k = titleKey(l.title);
+      if (!k) return false;
+      return lines.some(function (x) {
+        var lk = titleKey(x.title);
+        if (!lk) return false;
+        return lk === k || lk.indexOf(k) >= 0 || k.indexOf(lk) >= 0;
+      });
+    }
+    var targets = zero.filter(titleMatch);
+    if (!targets.length) {
+      var lvHits = zero.filter(function (l) {
+        var lv = String(l.level || '').toUpperCase();
+        return lv && lines.some(function (x) { return x.level === lv; });
+      });
+      if (lvHits.length === 1) targets = lvHits;
+    }
+    if (!targets.length && zero.length === 1) targets = zero;
+    if (!targets.length) return changed;
+    var base = Math.floor(remain / targets.length), rem = remain % targets.length;
+    targets.forEach(function (l, i) {
+      var add = base + (i < rem ? 1 : 0);
+      if (add > 0) { l.minutes = add; changed += 1; }
+    });
+    return changed;
+  }
+
+  // 앱을 열 때 — 시간이 0인 흘려듣기 기록이 있는 날짜만 골라 되살린다 (여러 번 불러도 안전)
+  var listeningMinutesBackfillPending = false;
+  function migrateListeningMinutes(st) {
+    if (!st || !Array.isArray(st.listening)) return 0;
+    var dates = {};
+    st.listening.forEach(function (l) {
+      if (l && l.type === 'passive' && !(Number(l.minutes) > 0)) dates[l.date] = 1;
+    });
+    var changed = 0;
+    Object.keys(dates).forEach(function (d) { changed += fillListeningMinutesFromStudy(st, d); });
+    if (changed) listeningMinutesBackfillPending = true;
+    return changed;
+  }
+
+  function hasPendingListeningBackfill() { return !!listeningMinutesBackfillPending; }
 
   /* ── v70: 학습노트의 단계 줄([J2]·[JK7] 등) → 책벌레 책·집중듣기 기록 ──────────────
      외부 기록(?importStudy=…)이나 학습노트 메모에는 '[J2] 제목 (1~128쪽) 5점' 처럼
@@ -3824,6 +3942,8 @@
       out.items.push(entry);
       syncStudyRecordToBooks(state, entry, out);
     });
+    // v71: 시간 0으로 들어온 흘려듣기 기록은 항목 초·방금 담긴 학습노트 시간에서 되살린다
+    try { migrateListeningMinutes(state); } catch (e) { /* 한 줄이 잘못돼도 가져오기는 그대로 */ }
     return out;
   }
 
@@ -5646,6 +5766,9 @@
     normPhotoList: normPhotoList,
     EXT_INBOX_KEY: EXT_INBOX_KEY, extCategoryId: extCategoryId, normExternalRecord: normExternalRecord, normExtItems: normExtItems, extItemsHtml: extItemsHtml, fmtExtSec: fmtExtSec,
     ENJOY_AREAS: ENJOY_AREAS, extRating: extRating, isPassiveExtRecord: isPassiveExtRecord, upsertExtListening: upsertExtListening, migrateExternalListening: migrateExternalListening,
+    extItemsMinutes: extItemsMinutes, extItemsRating: extItemsRating, listeningMinutesOf: listeningMinutesOf,
+    parseJDVideoLines: parseJDVideoLines, fillListeningMinutesFromStudy: fillListeningMinutesFromStudy, migrateListeningMinutes: migrateListeningMinutes,
+    hasPendingListeningBackfill: hasPendingListeningBackfill,
     parseLevelBookLines: parseLevelBookLines, syncStudyRecordToBooks: syncStudyRecordToBooks, migrateStudyBooks: migrateStudyBooks,
     hasPendingStudyBackfill: hasPendingStudyBackfill, upsertExtBook: upsertExtBook, upsertExtFocus: upsertExtFocus,
     videoEntries: videoEntries, videoSearch: videoSearch, videoInfo: videoInfo,

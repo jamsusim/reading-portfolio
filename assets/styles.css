@@ -935,12 +935,14 @@ table.lv-table tr.total th, table.lv-table tr.total td {
   .app-footer { padding-bottom: 30px; }
   .toast-wrap { bottom: 26px; }
   .view { padding-top: 24px; }
+  .bw-bulkbar { bottom: 18px; }
+  body.bw-bulk-open .toast-wrap { bottom: 150px; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
 @media print {
-  .app-header, .bottom-nav, .app-footer:not(.print-keep), .btn { display: none !important; }
+  .app-header, .bottom-nav, .app-footer:not(.print-keep), .btn, .bw-bulkbar { display: none !important; }
   body { background: #fff; padding: 0; }
 }
 
@@ -1284,6 +1286,43 @@ table.lv-table tr.total th, table.lv-table tr.total td {
 .bw-ibtn.hlbtn.on { background: #FBF3B4; border-color: #F2E48F; color: #8A6D12; }
 .bw-more { padding: 10px; text-align: center; }
 .bw-more .btn { width: 100%; }
+
+/* ── v71: 목록 체크 → 선택한 날짜로 일괄 입력 ── */
+.bw-sel {
+  flex: 0 0 auto; width: 34px; min-height: 44px; margin: -6px 0 -6px -6px;
+  display: grid; place-items: center; cursor: pointer; border-radius: 8px; align-self: stretch;
+}
+.bw-sel input { width: 20px; height: 20px; margin: 0; accent-color: var(--mint); cursor: pointer; }
+.bw-sel.on { background: var(--mint-soft); }
+.bw-row.sel { background: var(--mint-soft); }
+.bw-bulkbar {
+  position: fixed; left: 0; right: 0; z-index: 45;
+  bottom: calc(64px + var(--safe-bottom));
+  margin: 0 auto; width: min(100% - 16px, 560px);
+  background: rgba(255, 253, 250, .98);
+  border: 1px solid var(--mint-line); border-radius: 16px;
+  box-shadow: var(--shadow-lg); padding: 10px 12px;
+  display: grid; gap: 8px;
+}
+.bw-bulk-r1 { display: flex; align-items: center; gap: 6px; }
+.bw-bulk-n { font-size: 12.5px; font-weight: 800; color: var(--mint-dark); white-space: nowrap; }
+.bw-bulk-n b { font-size: 15px; }
+.bw-bulk-quick { display: flex; gap: 4px; flex: 0 0 auto; }
+.bw-bulk-chip {
+  min-height: 34px; padding: 0 10px; border-radius: 999px;
+  border: 1px solid var(--mint-line); background: #fff; color: #2C6A72;
+  font-size: 12px; font-weight: 800; cursor: pointer; white-space: nowrap;
+}
+.bw-bulk-chip.on { background: var(--mint); border-color: var(--mint); color: #fff; }
+.bw-bulk-date {
+  flex: 1; min-width: 0; min-height: 34px; border: 1px solid var(--mint-line);
+  border-radius: 9px; padding: 2px 6px; font-size: 13px; background: #fff; color: var(--ink);
+}
+.bw-bulk-r2 { display: flex; gap: 6px; }
+.bw-bulk-clear { flex: 0 0 auto; min-height: 42px; padding: 0 12px; font-size: 12.5px; }
+.bw-bulk-go { flex: 1; min-height: 42px; font-size: 14px; font-weight: 800; }
+body.bw-bulk-open .view { padding-bottom: 170px; }
+body.bw-bulk-open .toast-wrap { bottom: calc(190px + var(--safe-bottom)); }
 
 .bw-panel { margin-top: 10px; border: 1px solid var(--mint-line); border-radius: 10px; background: #fff; padding: 10px; }
 .bw-panel-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 12.5px; }
