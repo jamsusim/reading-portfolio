@@ -2996,18 +2996,909 @@
     '</div>';
   }
 
-  /* ══ 📚 책 목록 — 읽고 싶은 책을 찜해 두고 골라 읽기 ══════════ */
+  /* ══ 📚 책 목록 — 베스트 · 위클리 · 🎯 한글책 5×5 빙고판 ══════════
+     · 📚 베스트 : 내 기록·책장·공용 사전·한글책 베스트 387권. 도서관 소장 칩으로 거르고 ＋ 빙고로 담는다.
+     · 📝 위클리 : 이번 주 한글책을 직접 담는 목록 (저작권 보호를 위해 이 기기에만 저장).
+     · 🎯 빙고판 : 한글책 25칸(5×5). 안 읽은 칸은 회색, 누르면 컬러(읽음). 한 줄이 다 칠해지면 빙고!
+                   A4 인쇄·PDF 저장용 시트를 따로 그린다. 영책 빙고는 일단 보류(자리만 둠).
+     위클리·빙고판·도서관 칩은 프로필마다 이 기기의 localStorage 에만 저장한다(백업 파일·시트로 안 감). */
 
   var listState = { items: [] };
 
-  // 목록에 보여 줄 책 고르기 — 내 기록·책장·가져온 목록·공용 사전·한글책 베스트 387권
+  var KR_LIBS = R.KR_LIBS;
+  var BINGO_DEFAULT_LIBS = ['화명', '덕천', '부산'];
+  var BINGO_PRINT_MODES = [['live', '읽은 칸만 컬러'], ['all', '전체 컬러'], ['mono', '흑백 색칠용']];
+  var WL_LEVELS = [['', '단계 선택 안 함'], ['JK5', 'JK5'], ['JK6', 'JK6'], ['JK7', 'JK7'], ['기타', '기타']];
+  // 5×5 빙고 12줄 — 가로 5 · 세로 5 · 대각선 2
+  var BINGO_LINES = (function () {
+    var L = [], r, c, row, col;
+    for (r = 0; r < 5; r++) { row = []; for (c = 0; c < 5; c++) row.push(r * 5 + c); L.push(row); }
+    for (c = 0; c < 5; c++) { col = []; for (r = 0; r < 5; r++) col.push(r * 5 + c); L.push(col); }
+    L.push([0, 6, 12, 18, 24]);
+    L.push([4, 8, 12, 16, 20]);
+    return L;
+  })();
+
+  /* ── 위클리·빙고판 저장소 (프로필마다 이 기기에만) ───────── */
+
+  var bingoMemo = { pid: '', data: null };
+  var wlDraft = { title: '', author: '', level: '', week: '', bulk: '' };
+
+  function wlResetDraft() { wlDraft = { title: '', author: '', level: '', week: '', bulk: '' }; }
+
+  function bingoStoreKey(pid) { return 'readingPortfolio.krBingo.v1.' + pid; }
+
+  function bingoStr(v, max) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max || 120); }
+
+  function bingoBlankStore() {
+    return {
+      v: 1,
+      sub: 'best',                              // 책 목록 서브 탭: best · weekly · bingo
+      libFilter: [],                            // 베스트 탭 도서관 칩 (긴 이름 배열 · 비면 전체)
+      bingoLibs: BINGO_DEFAULT_LIBS.slice(),    // 자동 채우기에 쓸 도서관
+      printMode: 'live',                        // 인쇄 색상: live · all · mono
+      weekly: [],                               // [{id,title,author,level,week,at}]
+      sel: [],                                  // ＋ 빙고로 담아 둔 책 [{key,title,author,level,isbn,libs,src}]
+      read: {},                                 // 읽음 표시 { titleKey: 'YYYY-MM-DD' }
+      board: null                               // {mode:'auto'|'pick', libs:[], at, cells:[25 × cell|null]}
+    };
+  }
+
+  function bingoNormLevel(v) {
+    var s = bingoStr(v, 8).toUpperCase();
+    if (s === 'JK5' || s === 'JK6' || s === 'JK7') return s;
+    if (s === '기타') return '기타';
+    return '';
+  }
+
+  function bingoNormCell(c) {
+    if (!c) return null;
+    var title = bingoStr(c.title, 160);
+    if (!title) return null;
+    return {
+      key: R.titleKey(title),
+      title: title,
+      author: bingoStr(c.author, 60),
+      level: bingoNormLevel(c.level),
+      isbn: R.normIsbn(c.isbn || ''),
+      libs: String(c.libs || '').replace(/[^화덕부구금만]/g, ''),
+      src: c.src === 'weekly' ? 'weekly' : 'best'
+    };
+  }
+
+  function bingoNormStore(raw) {
+    var d = bingoBlankStore();
+    if (!raw || typeof raw !== 'object') return d;
+    d.sub = (raw.sub === 'weekly' || raw.sub === 'bingo') ? raw.sub : 'best';
+    if (Array.isArray(raw.libFilter)) {
+      d.libFilter = raw.libFilter.filter(function (n) { return !!R.krLibChar(n); })
+        .filter(function (n, i, a) { return a.indexOf(n) === i; });
+    }
+    if (Array.isArray(raw.bingoLibs)) {
+      d.bingoLibs = raw.bingoLibs.filter(function (n) { return !!R.krLibChar(n); })
+        .filter(function (n, i, a) { return a.indexOf(n) === i; });
+    }
+    if (raw.printMode === 'all' || raw.printMode === 'mono' || raw.printMode === 'live') d.printMode = raw.printMode;
+    if (Array.isArray(raw.weekly)) {
+      d.weekly = raw.weekly.map(function (w) {
+        var title = bingoStr(w && w.title, 120);
+        if (!title) return null;
+        return {
+          id: String((w && w.id) || R.uid('wl')),
+          title: title,
+          author: bingoStr(w && w.author, 60),
+          level: bingoNormLevel(w && w.level),
+          week: bingoStr(w && w.week, 40),
+          at: String((w && w.at) || '')
+        };
+      }).filter(Boolean).slice(0, 300);
+    }
+    if (Array.isArray(raw.sel)) {
+      var seen = {};
+      d.sel = raw.sel.map(bingoNormCell).filter(function (b) {
+        if (!b || seen[b.key]) return false;
+        seen[b.key] = 1;
+        return true;
+      }).slice(0, 60);
+    }
+    if (raw.read && typeof raw.read === 'object') {
+      Object.keys(raw.read).forEach(function (k) { if (raw.read[k]) d.read[k] = String(raw.read[k]); });
+    }
+    if (raw.board && Array.isArray(raw.board.cells)) {
+      var cells = raw.board.cells.slice(0, 25).map(bingoNormCell);
+      while (cells.length < 25) cells.push(null);
+      d.board = {
+        mode: raw.board.mode === 'pick' ? 'pick' : 'auto',
+        libs: Array.isArray(raw.board.libs) ? raw.board.libs.filter(function (n) { return !!R.krLibChar(n); }) : [],
+        at: String(raw.board.at || ''),
+        cells: cells
+      };
+    }
+    return d;
+  }
+
+  // 지금 프로필의 빙고 저장소 (프로필을 바꾸면 그 프로필 것으로 새로 읽는다)
+  function bingoStore() {
+    var prof = R.activeProfile() || {};
+    var pid = String(prof.id || 'p_default');
+    if (bingoMemo.pid === pid && bingoMemo.data) return bingoMemo.data;
+    var raw = null;
+    try {
+      var s = localStorage.getItem(bingoStoreKey(pid));
+      if (s) raw = JSON.parse(s);
+    } catch (e) { raw = null; }
+    bingoMemo = { pid: pid, data: bingoNormStore(raw) };
+    return bingoMemo.data;
+  }
+
+  function bingoSave() {
+    var st = bingoStore();
+    try {
+      localStorage.setItem(bingoStoreKey(bingoMemo.pid), JSON.stringify(st));
+      return true;
+    } catch (e) {
+      toast('저장 공간이 부족해 빙고판을 저장하지 못했어요');
+      return false;
+    }
+  }
+
+  function bingoDropStore(pid) {
+    if (!pid) return;
+    try { localStorage.removeItem(bingoStoreKey(pid)); } catch (e) { /* 무시 */ }
+    if (bingoMemo.pid === pid) bingoMemo = { pid: '', data: null };
+  }
+
+  /* ── 빙고판 작은 도우미 ─────────────────── */
+
+  function bingoShuffle(arr) {
+    for (var i = arr.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+    }
+    return arr;
+  }
+
+  function bingoInits(names) {
+    return (names || []).map(function (n) { return R.krLibChar(n); }).filter(Boolean);
+  }
+
+  // libs 문자열('화덕부')에 고른 도서관이 하나라도 들어 있나
+  function bingoHeldBy(libsStr, inits) {
+    var s = String(libsStr || '');
+    for (var i = 0; i < inits.length; i++) if (s.indexOf(inits[i]) >= 0) return true;
+    return false;
+  }
+
+  function bingoIsRead(st, key) { return !!(st && key && st.read && st.read[key]); }
+
+  // 내 책벌레 기록에서 다 읽은 한글책 (상태가 '읽는중'이 아닌 것) — 제목 키
+  function bingoDoneKeys() {
+    var out = {};
+    var books = (R.state && R.state.books) || [];
+    books.forEach(function (b) {
+      if (b && b.lang !== 'en' && b.title && b.status !== 'reading') out[R.titleKey(b.title)] = 1;
+    });
+    return out;
+  }
+
+  // 보드 칸에 지금 읽음 상태를 입혀 돌려준다
+  function bingoDecor(st) {
+    if (!st || !st.board || !st.board.cells) return [];
+    return st.board.cells.map(function (c) {
+      if (!c) return null;
+      return {
+        key: c.key, title: c.title, author: c.author, level: c.level, isbn: c.isbn, libs: c.libs, src: c.src,
+        read: bingoIsRead(st, c.key)
+      };
+    });
+  }
+
+  // 완성 줄·읽은 칸 세기 (cells 는 read 가 붙은 25칸 배열)
+  function bingoStats(cells) {
+    var readCount = 0, lines = [], lineSet = {};
+    var list = (cells || []).slice(0, 25);
+    list.forEach(function (c) { if (c && c.read) readCount++; });
+    BINGO_LINES.forEach(function (ix, li) {
+      var ok = true;
+      for (var i = 0; i < ix.length; i++) {
+        var c = list[ix[i]];
+        if (!c || !c.read) { ok = false; break; }
+      }
+      if (ok) { lines.push(li); ix.forEach(function (i) { lineSet[i] = 1; }); }
+    });
+    return { readCount: readCount, lines: lines, lineSet: lineSet, total: 25 };
+  }
+
+  function bingoSelHas(st, key) {
+    return !!st && st.sel.some(function (b) { return b.key === key; });
+  }
+
+  // 책 모양(카탈로그 항목 · 위클리 책)을 빙고 칸 모양으로
+  function bingoBookOf(item) {
+    var title = bingoStr(item && item.title, 160);
+    if (!title) return null;
+    var kb = R.krBestFind(title);
+    return bingoNormCell({
+      title: title,
+      author: item.author || (kb && kb.author) || '',
+      level: (item.lang === 'en' ? '' : item.level) || (kb && kb.level) || '',
+      isbn: item.isbn || (kb && kb.isbn) || '',
+      libs: item.libs || R.krBestLibs(title),
+      src: item.src === 'weekly' ? 'weekly' : 'best'
+    });
+  }
+
+  function bingoCellOfEntry(e) {
+    return bingoNormCell({ title: e.title, author: e.author, level: e.level, isbn: e.isbn, libs: e.libs, src: 'best' });
+  }
+
+  function bingoDateOf(iso) {
+    var d = new Date(iso);
+    return (d && !isNaN(d.getTime())) ? R.toDateStr(d) : R.todayStr();
+  }
+
+  // ＋ 빙고 담기 / 빼기 — 직접 고른 책 판이면 빈칸에도 바로 넣는다
+  function bingoAddSel(item) {
+    var st = bingoStore();
+    var b = bingoBookOf(item);
+    if (!b) return { ok: false };
+    if (bingoSelHas(st, b.key)) return { ok: true, already: true, count: st.sel.length };
+    if (st.sel.length >= 25) return { ok: false, full: true, count: st.sel.length };
+    st.sel.push(b);
+    if (st.board && st.board.mode === 'pick' && !st.board.cells.some(function (c) { return c && c.key === b.key; })) {
+      var at = -1;
+      for (var i = 0; i < st.board.cells.length; i++) { if (!st.board.cells[i]) { at = i; break; } }
+      if (at >= 0) st.board.cells[at] = b;
+    }
+    bingoSave();
+    return { ok: true, on: true, count: st.sel.length };
+  }
+
+  function bingoDelSel(key) {
+    var st = bingoStore();
+    var before = st.sel.length;
+    st.sel = st.sel.filter(function (b) { return b.key !== key; });
+    if (st.board && st.board.mode === 'pick') {
+      st.board.cells = st.board.cells.map(function (c) { return c && c.key === key ? null : c; });
+    }
+    bingoSave();
+    return before !== st.sel.length;
+  }
+
+  /* ── 🎲 자동 채우기 — 고른 도서관의 안 읽은 한글책 25권 ── */
+
+  function bingoAutoFill() {
+    var st = bingoStore();
+    var ini = bingoInits(st.bingoLibs);
+    if (!ini.length) { toast('빙고에 넣을 도서관을 하나 이상 골라 주세요'); return; }
+    var done = bingoDoneKeys();
+    function unread(k) { return !bingoIsRead(st, k) && !done[k]; }
+    var prev = {};
+    if (st.board && st.board.cells) st.board.cells.forEach(function (c) { if (c) prev[c.key] = 1; });
+
+    // ① 위클리에서 아직 안 읽은 책 — 담은 순서대로 최대 8권
+    var weekly = [], wkeys = {};
+    st.weekly.forEach(function (w) {
+      if (weekly.length >= 8) return;
+      var cell = bingoBookOf({ src: 'weekly', title: w.title, author: w.author, level: w.level });
+      if (!cell || !unread(cell.key) || wkeys[cell.key]) return;
+      wkeys[cell.key] = 1;
+      weekly.push(cell);
+    });
+
+    var need = 25 - weekly.length;
+
+    // ② 베스트 — 고른 도서관에 소장된 안 읽은 책을 JK5 · JK6 · JK7 · 기타에서 번갈아
+    var groups = { JK5: [], JK6: [], JK7: [], '': [] };
+    R.krBestEntries().forEach(function (e) {
+      if (!unread(e.key) || wkeys[e.key]) return;
+      if (!bingoHeldBy(e.libs, ini)) return;
+      (groups[e.level] || groups['']).push(e);
+    });
+    function round(freshOnly) {
+      var lists = ['JK5', 'JK6', 'JK7', ''].map(function (lv) {
+        var arr = groups[lv].filter(function (e) { return !freshOnly || !prev[e.key]; });
+        return bingoShuffle(arr.slice());
+      });
+      var out = [], guard = 0, added = true;
+      while (out.length < need && guard < 100 && added) {
+        guard++;
+        added = false;
+        for (var i = 0; i < lists.length && out.length < need; i++) {
+          var e = lists[i].shift();
+          if (!e) continue;
+          if (out.some(function (x) { return x.key === e.key; })) continue;
+          out.push(bingoCellOfEntry(e));
+          added = true;
+        }
+      }
+      return out;
+    }
+    var picked = round(true);
+    if (picked.length < need) {
+      round(false).forEach(function (c) {
+        if (picked.length >= need) return;
+        if (picked.some(function (x) { return x.key === c.key; })) return;
+        picked.push(c);
+      });
+    }
+
+    var cells = bingoShuffle(weekly.concat(picked));
+    var blank = 0;
+    while (cells.length < 25) { cells.push(null); blank++; }
+    st.board = { mode: 'auto', libs: st.bingoLibs.slice(), at: new Date().toISOString(), cells: cells.slice(0, 25) };
+    bingoSave();
+    render();
+    if (blank) toast('🎲 안 읽은 책 ' + (25 - blank) + '권을 채웠어요 · 고른 도서관에 빌릴 수 있는 안 읽은 책이 모자라 빈칸이 ' + blank + '칸 있어요');
+    else toast('🎲 안 읽은 책 25권으로 빙고판을 새로 채웠어요' + (weekly.length ? ' (위클리 ' + weekly.length + '권 포함)' : ''));
+  }
+
+  /* ── ✋ 직접 고른 책 — ＋ 빙고로 담은 책으로 판 채우기 ── */
+
+  function bingoPickBoard() {
+    var st = bingoStore();
+    if (!st.sel.length) { toast('베스트·위클리에서 ＋ 빙고를 눌러 책을 먼저 담아 주세요'); return; }
+    var cells = st.sel.slice(0, 25);
+    var blank = 25 - cells.length;
+    while (cells.length < 25) cells.push(null);
+    st.board = { mode: 'pick', libs: st.bingoLibs.slice(), at: new Date().toISOString(), cells: cells };
+    bingoSave();
+    render();
+    toast('✋ 직접 고른 책 ' + (25 - blank) + '권을 빙고판에 올렸어요' + (blank ? ' · 빈칸 ' + blank + '칸은 더 담거나 빈칸 자동 채우기로 채울 수 있어요' : ''));
+  }
+
+  // 직접 고른 책 판의 빈칸을 고른 도서관의 안 읽은 책으로 채운다
+  function bingoFillEmpty() {
+    var st = bingoStore();
+    var b = st.board;
+    if (!b) return;
+    var empties = 0;
+    b.cells.forEach(function (c) { if (!c) empties++; });
+    if (!empties) { toast('빈칸이 없어요'); return; }
+    var ini = bingoInits(st.bingoLibs);
+    if (!ini.length) { toast('빙고에 넣을 도서관을 하나 이상 골라 주세요'); return; }
+    var done = bingoDoneKeys(), have = {};
+    b.cells.forEach(function (c) { if (c) have[c.key] = 1; });
+    var byLv = { JK5: [], JK6: [], JK7: [], '': [] };
+    R.krBestEntries().forEach(function (e) {
+      if (have[e.key] || done[e.key] || bingoIsRead(st, e.key)) return;
+      if (!bingoHeldBy(e.libs, ini)) return;
+      (byLv[e.level] || byLv['']).push(e);
+    });
+    var lists = ['JK5', 'JK6', 'JK7', ''].map(function (lv) { return bingoShuffle(byLv[lv].slice()); });
+    var picked = [], guard = 0, added = true;
+    while (picked.length < empties && guard < 100 && added) {
+      guard++;
+      added = false;
+      for (var i = 0; i < lists.length && picked.length < empties; i++) {
+        var e = lists[i].shift();
+        if (e) { picked.push(e); added = true; }
+      }
+    }
+    var pi = 0;
+    for (var k = 0; k < 25; k++) {
+      if (b.cells[k]) continue;
+      var e2 = picked[pi++];
+      if (!e2) break;
+      b.cells[k] = bingoCellOfEntry(e2);
+    }
+    bingoSave();
+    render();
+    toast('➕ 빈칸 ' + Math.min(empties, picked.length) + '칸을 안 읽은 책으로 채웠어요' + (picked.length < empties ? ' · 모자란 ' + (empties - picked.length) + '칸은 빈칸으로 남았어요' : ''));
+  }
+
+  function bingoClearBoard() {
+    var st = bingoStore();
+    if (!st.board) return;
+    if (!confirm('빙고판을 비울까요? (읽음 표시는 그대로 남아요)')) return;
+    st.board = null;
+    bingoSave();
+    render();
+    toast('빙고판을 비웠어요');
+  }
+
+  // 내 책벌레 기록에서 이미 다 읽은 책을 빙고판에 컬러로 표시
+  function bingoSyncRead() {
+    var st = bingoStore();
+    var b = st.board;
+    if (!b) return;
+    var done = bingoDoneKeys();
+    var added = 0;
+    b.cells.forEach(function (c) {
+      if (c && done[c.key] && !bingoIsRead(st, c.key)) { st.read[c.key] = R.todayStr(); added++; }
+    });
+    if (!added) { toast('내 기록에서 새로 찾은 읽은 책은 없어요'); return; }
+    bingoSave();
+    render();
+    toast('내 기록에서 읽은 책 ' + added + '권을 컬러로 칠했어요');
+  }
+
+  // 칸 누르기: 회색 ↔ 컬러(읽음). 그 칸만 바로 바꿔 색이 부드럽게 번지게 한다
+  function bingoToggle(i) {
+    var st = bingoStore();
+    var b = st.board;
+    if (!b || !b.cells[i]) {
+      toast('빈칸이에요 · 📚 베스트나 📝 위클리에서 ＋ 빙고를 눌러 이 칸을 채워 보세요');
+      return;
+    }
+    var key = b.cells[i].key;
+    var was = bingoIsRead(st, key);
+    var before = bingoStats(bingoDecor(st));
+    if (was) delete st.read[key]; else st.read[key] = R.todayStr();
+    var after = bingoStats(bingoDecor(st));
+    bingoSave();
+
+    var el = $('.bgc[data-bgcell="' + i + '"]');
+    if (el) {
+      el.classList.toggle('read', !was);
+      el.setAttribute('aria-pressed', was ? 'false' : 'true');
+      $$('.bgc[data-bgcell]').forEach(function (c) {
+        var ix = Number(c.getAttribute('data-bgcell'));
+        c.classList.toggle('win', !!after.lineSet[ix]);
+      });
+    }
+    bingoPaintStats(after);
+    if (!was && after.lines.length > before.lines.length) toast('🎉 빙고 ' + after.lines.length + '줄 완성! 멋져요!');
+    else if (was && after.lines.length < before.lines.length) toast('한 줄이 풀렸어요');
+  }
+
+  function bingoStatsHtml(stt) {
+    var n = stt.lines.length;
+    return '완성 <b>' + n + '줄</b> · <b>' + stt.readCount + '/25권</b>' +
+      (n ? ' <span class="bg-bingo-badge">🎉 빙고!</span>' : '');
+  }
+
+  // 칸을 켜고 끌 때 통계·배지·바깥 버튼(내 기록 동기화)만 다시 그린다
+  function bingoPaintStats(stt) {
+    var box = $('#bgStats');
+    if (box) box.innerHTML = bingoStatsHtml(stt || bingoStats(bingoDecor(bingoStore())));
+    refreshListSubBadges();
+    var st = bingoStore();
+    var done = bingoDoneKeys(), n = 0;
+    if (st.board && st.board.cells) {
+      st.board.cells.forEach(function (c) { if (c && done[c.key] && !bingoIsRead(st, c.key)) n++; });
+    }
+    var sb = $('#bgSyncBtn');
+    if (sb) {
+      sb.disabled = !n;
+      sb.innerHTML = '🔄 내 기록에서 읽은 책 표시' + (n ? ' (+' + n + ')' : '');
+    }
+  }
+
+  function bingoSubBadge() {
+    var st = bingoStore();
+    if (st.board && st.board.cells.some(Boolean)) return bingoStats(bingoDecor(st)).readCount + '/25';
+    return st.sel.length ? '＋' + st.sel.length : '';
+  }
+
+  function refreshListSubBadges() {
+    var st = bingoStore();
+    var wEl = $('#listSubWeeklyN');
+    if (wEl) wEl.textContent = st.weekly.length ? st.weekly.length + '권' : '';
+    var bEl = $('#listSubBingoN');
+    if (bEl) bEl.textContent = bingoSubBadge();
+  }
+
+  /* ── 화면 그리기: 도서관 배지 ── */
+
+  function libBadgeHtml(libsStr, hiInits) {
+    if (!libsStr) return '';
+    var hi = hiInits || [];
+    var out = '';
+    for (var i = 0; i < KR_LIBS.length; i++) {
+      var ch = KR_LIBS[i][1];
+      if (String(libsStr).indexOf(ch) < 0) continue;
+      out += '<span class="libb' + (hi.indexOf(ch) >= 0 ? ' on' : '') + '" title="' + KR_LIBS[i][0] + '도서관 소장">' + ch + '</span>';
+    }
+    return out ? '<span class="libbs" aria-label="소장 도서관">' + out + '</span>' : '';
+  }
+
+  function libFullText(libsStr) {
+    var names = [];
+    for (var i = 0; i < KR_LIBS.length; i++) {
+      if (String(libsStr || '').indexOf(KR_LIBS[i][1]) >= 0) names.push(KR_LIBS[i][0]);
+    }
+    return names.join('·');
+  }
+
+  /* ── 화면 그리기: 5×5 빙고판 ── */
+
+  function bingoColorClass(c) {
+    if (!c) return '';
+    if (c.src === 'weekly') return 'c-weekly';
+    if (c.level === 'JK5') return 'c-jk5';
+    if (c.level === 'JK6') return 'c-jk6';
+    if (c.level === 'JK7') return 'c-jk7';
+    return 'c-etc';
+  }
+
+  function bingoCellHtml(c, i, lineSet) {
+    if (!c) {
+      return '<button type="button" class="bgc bgc-empty" data-act="bingo-empty" data-bgcell="' + i + '" aria-label="빈칸 — 베스트·위클리에서 ＋ 빙고를 눌러 채워요">' +
+        '<span class="bgc-plus" aria-hidden="true">＋</span><span class="bgc-empty-t">빈칸</span></button>';
+    }
+    var cls = 'bgc ' + bingoColorClass(c) + (c.read ? ' read' : '') + (lineSet && lineSet[i] ? ' win' : '');
+    var libsTxt = libFullText(c.libs);
+    var bottom = c.libs ? c.libs : (c.src === 'weekly' ? '위클리' : '');
+    var lv = c.level || (c.src === 'weekly' ? '위클리' : '기타');
+    var aria = c.title + ' — ' + (c.read ? '읽음' : '안 읽음') + (libsTxt ? ' · ' + libsTxt + '도서관' : '') + ' · 눌러서 읽음 표시';
+    return '<button type="button" class="' + cls + '" data-act="bingo-toggle" data-i="' + i + '" data-bgcell="' + i + '" aria-pressed="' + (c.read ? 'true' : 'false') + '" aria-label="' + R.esc(aria) + '">' +
+      '<span class="bgc-top"><span class="bgc-lv">' + R.esc(lv) + '</span><span class="bgc-check" aria-hidden="true">✓</span></span>' +
+      '<span class="bgc-title">' + R.esc(c.title) + '</span>' +
+      (c.author ? '<span class="bgc-by">' + R.esc(c.author) + '</span>' : '') +
+      '<span class="bgc-libs">' + R.esc(bottom) + '</span>' +
+    '</button>';
+  }
+
+  function bingoGridHtml(st) {
+    var cells = bingoDecor(st);
+    var stt = bingoStats(cells);
+    var out = '';
+    for (var i = 0; i < 25; i++) out += bingoCellHtml(cells[i], i, stt.lineSet);
+    return '<div class="bg-grid" role="group" aria-label="한글책 빙고판 5×5 (25칸)">' + out + '</div>';
+  }
+
+  function bingoLibChipsHtml(st) {
+    return KR_LIBS.map(function (p) {
+      var on = st.bingoLibs.indexOf(p[0]) >= 0;
+      return '<button type="button" class="bg-chip' + (on ? ' on' : '') + '" data-act="bingo-lib" data-val="' + p[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + p[0] + '</button>';
+    }).join('');
+  }
+
+  function bingoSubHtml() {
+    var st = bingoStore();
+    var b = st.board;
+    var cells = bingoDecor(st);
+    var stt = bingoStats(cells);
+    var hasBoard = !!(b && b.cells.some(Boolean));
+    var blank = hasBoard ? cells.filter(function (c) { return !c; }).length : 0;
+    var done = bingoDoneKeys();
+    var newSync = 0;
+    if (hasBoard) cells.forEach(function (c) { if (c && done[c.key] && !c.read) newSync++; });
+    var libsSel = st.bingoLibs.length ? st.bingoLibs.join('·') : '도서관 미선택';
+    var printMode = st.printMode || 'live';
+    var usedLibs = hasBoard && b.libs && b.libs.length ? b.libs : st.bingoLibs;
+
+    var head = '<div class="card bg-head">' +
+      '<div class="card-title"><h3>🎯 한글책 빙고판</h3>' +
+        '<span class="bg-defer" title="영어책 빙고는 나중에 따로 만들 예정이에요 — 지금은 한글책만">영책 빙고 (준비 중 · 보류)</span></div>' +
+      '<p class="bg-lead">5×5 · 25칸 · <b>한글책 전용</b> — 도서관에서 빌릴 수 있는 안 읽은 책으로 채워요. 칸을 누르면 <b>회색 → 컬러</b>(읽음)로 바뀌고, 가로·세로·대각선 한 줄이 모두 컬러면 <b>빙고</b>!</p>' +
+      '<div class="bg-lbl">빙고에 넣을 도서관 <span class="tiny muted">(여러 개 고를 수 있어요 · 기본 화명·덕천·부산)</span></div>' +
+      '<div class="bg-chips">' + bingoLibChipsHtml(st) + '</div>' +
+      '<div class="bg-actions">' +
+        '<button type="button" class="btn small primary" data-act="bingo-auto">🎲 ' + (hasBoard && b.mode === 'auto' ? '다시 섞기' : '자동 채우기') + '</button>' +
+        '<button type="button" class="btn small" data-act="bingo-pick">✋ 직접 고른 책 <b>' + st.sel.length + '/25</b></button>' +
+        (hasBoard && b.mode === 'pick' && blank ? '<button type="button" class="btn small" data-act="bingo-fillempty">➕ 빈칸 자동 채우기 (' + blank + ')</button>' : '') +
+        (hasBoard ? '<button type="button" class="btn small ghost" data-act="bingo-clear">🧹 판 비우기</button>' : '') +
+      '</div>' +
+      '<p class="tiny muted bg-mode-hint">' + (hasBoard
+        ? (b.mode === 'pick'
+          ? '✋ <b>직접 고른 책</b> 판 — 베스트·위클리에서 <b>＋ 빙고</b>를 누른 책이 빈칸에 차례로 들어와요. 빈칸 ' + blank + '칸.'
+          : '🎲 <b>자동 채우기</b> 판 — 다시 누르면 안 읽은 책으로 새로 섞어요.' + (blank ? ' 빈칸 ' + blank + '칸은 고른 도서관에 안 읽은 책이 모자라 생겼어요.' : ''))
+        : '아직 판이 없어요. <b>🎲 자동 채우기</b>로 25권을 채우거나, 베스트·위클리에서 <b>＋ 빙고</b>를 눌러 직접 고르세요.') + '</p>' +
+    '</div>';
+
+    if (!hasBoard) {
+      return head +
+        '<div class="card bg-emptycard">' + emptyBox('🎯',
+          '빙고판이 아직 비어 있어요.<br>위의 <b>🎲 자동 채우기</b>를 누르면 <b>' + R.esc(libsSel) + '</b> 도서관에서 빌릴 수 있는 안 읽은 한글책 25권이 5×5로 채워져요.<br>또는 <b>📚 베스트</b>·<b>📝 위클리</b>에서 <b>＋ 빙고</b>로 직접 골라 <b>✋ 직접 고른 책</b>을 누르세요.') + '</div>';
+    }
+
+    var toolbar = '<div class="card bg-tool">' +
+      '<div class="bg-stats" id="bgStats" aria-live="polite">' + bingoStatsHtml(stt) + '</div>' +
+      '<div class="bg-meta tiny muted">' + (b.at ? R.fmtDateShort(bingoDateOf(b.at)) + ' 만든 판 · ' : '') + '도서관 ' + R.esc((usedLibs && usedLibs.length ? usedLibs : []).join('·') || '전체') + ' · ' + (b.mode === 'pick' ? '✋ 직접 고른 책' : '🎲 자동') + '</div>' +
+      '<div class="bg-actions">' +
+        '<button type="button" class="btn small" id="bgSyncBtn" data-act="bingo-sync"' + (newSync ? '' : ' disabled') + '>🔄 내 기록에서 읽은 책 표시' + (newSync ? ' (+' + newSync + ')' : '') + '</button>' +
+      '</div>' +
+      '<div class="bg-print-row">' +
+        '<span class="bg-print-lbl">🖨️ 인쇄 색상</span>' +
+        '<div class="bg-pmodes" role="group" aria-label="인쇄 색상">' +
+          BINGO_PRINT_MODES.map(function (m) {
+            return '<button type="button" class="bg-pmode' + (printMode === m[0] ? ' on' : '') + '" data-act="bingo-printmode" data-val="' + m[0] + '" aria-pressed="' + (printMode === m[0] ? 'true' : 'false') + '">' + m[1] + '</button>';
+          }).join('') +
+        '</div>' +
+        '<button type="button" class="btn small primary bg-printbtn" data-act="bingo-print">🖨️ 인쇄 · PDF 저장</button>' +
+      '</div>' +
+      '<p class="tiny muted bg-print-hint">' + ({
+        live: '읽은 칸만 컬러, 안 읽은 칸은 회색 그대로 — 지금 화면 그대로 A4 한 장에 나와요.',
+        all: '25칸을 모두 컬러로 — 단계별 색을 한눈에 보는 판이에요. 읽은 칸에는 ✓가 붙어요.',
+        mono: '전부 흰 바탕 검은 테두리 — 읽을 때마다 직접 색칠하는 흑백 판이에요.'
+      }[printMode] || '') + '</p>' +
+    '</div>';
+
+    var legend = '<div class="bg-legend tiny">' +
+      '<span class="bg-lg"><i class="bgc-dot c-jk5"></i>JK5</span>' +
+      '<span class="bg-lg"><i class="bgc-dot c-jk6"></i>JK6</span>' +
+      '<span class="bg-lg"><i class="bgc-dot c-jk7"></i>JK7</span>' +
+      '<span class="bg-lg"><i class="bgc-dot c-weekly"></i>위클리</span>' +
+      '<span class="bg-lg"><i class="bgc-dot c-etc"></i>기타</span>' +
+      '<span class="bg-lg"><span class="bgc-dot chk">✓</span>읽음</span>' +
+    '</div>';
+
+    return head + toolbar +
+      '<div class="bg-board-wrap">' + legend + bingoGridHtml(st) +
+      '<p class="tiny muted bg-foot-note">칸을 누르면 <b>읽음</b>(컬러)으로 켜지고 다시 누르면 꺼져요. 완성된 줄은 금색 테두리로 빛나요.<br>도서관 초성: 화=화명 · 덕=덕천 · 부=부산 · 구=구포 · 금=금곡 · 만=만덕 — 소장 정보는 2026-12-11 소장 검색 기준, 대출 가능 여부는 도서관에서 확인하세요.</p></div>';
+  }
+
+  /* ── 🖨️ A4 인쇄 시트 (화면이 아닌 종이에만 보인다) ── */
+
+  function bingoPrintSheetHtml(st) {
+    var b = st.board;
+    var cells = bingoDecor(st);
+    var stt = bingoStats(cells);
+    var mode = st.printMode === 'all' || st.printMode === 'mono' ? st.printMode : 'live';
+    var libs = (b.libs && b.libs.length ? b.libs : st.bingoLibs) || [];
+    var libsTxt = libs.join(' · ') || '전체 도서관';
+    var p = bingoDateOf(b.at).split('-');
+    var dateTxt = Number(p[0]) + '년 ' + Number(p[1]) + '월 ' + Number(p[2]) + '일';
+    var html = '';
+    for (var i = 0; i < 25; i++) {
+      var c = cells[i];
+      if (!c) { html += '<div class="bgs-cell empty"><span class="bgs-lv"> </span></div>'; continue; }
+      var cls = 'bgs-cell ' + bingoColorClass(c) + (c.read ? ' read' : '') + (stt.lineSet[i] && mode !== 'mono' ? ' win' : '');
+      var bottom = c.libs ? c.libs : (c.src === 'weekly' ? '위클리' : '');
+      html += '<div class="' + cls + '">' +
+        '<div class="bgs-top"><span class="bgs-lv">' + R.esc(c.level || (c.src === 'weekly' ? '위클리' : '기타')) + '</span>' +
+          (c.read ? '<span class="bgs-check">✓</span>' : '') + '</div>' +
+        '<div class="bgs-title">' + R.esc(c.title) + '</div>' +
+        (c.author ? '<div class="bgs-by">' + R.esc(c.author) + '</div>' : '') +
+        '<div class="bgs-libs">' + R.esc(bottom) + '</div>' +
+      '</div>';
+    }
+    return '<div class="bg-sheet mode-' + mode + '">' +
+      '<div class="bgs-head">' +
+        '<div class="bgs-head-l"><div class="bgs-kicker">독서 빙고</div><h1>한글책 빙고판</h1>' +
+          '<div class="bgs-sub">5×5 · 25칸 · ' + R.esc(libsTxt) + ' 도서관</div></div>' +
+        '<div class="bgs-head-r"><div class="bgs-date">' + dateTxt + '</div>' +
+          '<div class="bgs-stat">' + (mode === 'mono'
+            ? '완성 ___줄 · ___/25권'
+            : '완성 ' + stt.lines.length + '줄 · ' + stt.readCount + '/25권') + '</div>' +
+          '<div class="bgs-name">이름 <span class="bgs-line"></span></div></div>' +
+      '</div>' +
+      '<div class="bgs-grid">' + html + '</div>' +
+      '<div class="bgs-foot">' + (mode === 'mono'
+        ? '한 권 읽을 때마다 칸에 색칠하고 ✓ 해 보세요. 가로 · 세로 · 대각선 한 줄이 모두 칠해지면 빙고!'
+        : '한 줄(가로 · 세로 · 대각선) 5칸이 모두 칠해지면 빙고! · 읽은 칸은 ✓') +
+        '<br><span class="bgs-leg">도서관 초성: 화=화명 · 덕=덕천 · 부=부산 · 구=구포 · 금=금곡 · 만=만덕 · 위클리=이번 주 책</span></div>' +
+    '</div>';
+  }
+
+  function bingoPrint() {
+    var st = bingoStore();
+    var b = st.board;
+    if (!b || !b.cells.some(Boolean)) { toast('먼저 빙고판을 채워 주세요'); return; }
+    var host = document.createElement('div');
+    host.className = 'bingo-host';
+    host.innerHTML = bingoPrintSheetHtml(st);
+    document.body.appendChild(host);
+    document.body.classList.add('printing-bingo');
+    var done = function () {
+      document.body.classList.remove('printing-bingo');
+      if (host.parentNode) host.parentNode.removeChild(host);
+      window.removeEventListener('afterprint', done);
+    };
+    window.addEventListener('afterprint', done);
+    setTimeout(function () {
+      try { window.print(); } catch (e) { /* 인쇄 창을 못 열어도 종이 시트는 남지 않게 지운다 */ }
+      setTimeout(done, 1500);
+    }, 100);
+    toast('🖨️ 빙고판을 인쇄 창으로 띄웠어요 · PDF로 저장도 돼요');
+  }
+
+  /* ── 📝 위클리 (이번 주 한글책 · 이 기기에만) ── */
+
+  function wlById(st, id) {
+    return st.weekly.filter(function (w) { return w.id === id; })[0] || null;
+  }
+
+  function wlAddBook(st, o) {
+    var title = bingoStr(o && o.title, 120);
+    if (!title) return { ok: false, empty: true };
+    var key = R.titleKey(title);
+    if (st.weekly.some(function (w) { return R.titleKey(w.title) === key; })) return { ok: false, dup: true };
+    if (st.weekly.length >= 300) return { ok: false, full: true };
+    var kb = R.krBestFind(title);
+    var author = bingoStr(o.author, 60) || (kb && kb.author) || '';
+    var level = bingoNormLevel(o.level) || (kb && bingoNormLevel(kb.level)) || '';
+    st.weekly.push({
+      id: R.uid('wl'), title: title, author: author, level: level,
+      week: bingoStr(o.week, 40), at: new Date().toISOString()
+    });
+    return { ok: true, added: true };
+  }
+
+  function wlAddFromForm() {
+    var st = bingoStore();
+    var res = wlAddBook(st, { title: wlDraft.title, author: wlDraft.author, level: wlDraft.level, week: wlDraft.week });
+    if (res.empty) {
+      toast('책 제목을 적어 주세요');
+      var el = $('#wlTitle');
+      if (el) el.focus();
+      return;
+    }
+    if (res.dup) { toast('이미 위클리에 있는 책이에요'); return; }
+    if (!res.ok) { toast('위클리는 300권까지 담을 수 있어요'); return; }
+    bingoSave();
+    wlDraft = { title: '', author: '', level: wlDraft.level, week: wlDraft.week, bulk: wlDraft.bulk };
+    render();
+    toast('📝 위클리에 담았어요 · ＋ 빙고로 빙고판에도 올릴 수 있어요');
+  }
+
+  // 여러 줄 붙여넣기 — 한 줄에 한 권: 제목 / 지은이 / 단계 (단계는 JK5·JK6·JK7·기타)
+  function wlParseBulk(text) {
+    var out = [];
+    String(text || '').split(/\r?\n/).forEach(function (line) {
+      var s = String(line || '').replace(/^\s*(?:[-•*·]|\d+[.)])\s*/, '').trim();
+      if (!s) return;
+      var parts = s.split(/\s*[\/|\t]\s*|\s{2,}/).map(function (x) { return x.trim(); }).filter(Boolean);
+      if (!parts.length) return;
+      var title = parts[0], author = '', level = '', week = '';
+      for (var i = 1; i < parts.length; i++) {
+        var p = parts[i];
+        if (/^(?:jk\s*\d{1,2}|기타)$/i.test(p)) { level = bingoNormLevel(p.replace(/\s+/g, '')); continue; }
+        if (!author) { author = p; continue; }
+        if (!week) week = p;
+      }
+      out.push({ title: title, author: author, level: level, week: week });
+    });
+    return out;
+  }
+
+  function wlBulkAdd() {
+    var st = bingoStore();
+    var rows = wlParseBulk(wlDraft.bulk);
+    if (!rows.length) { toast('붙여넣은 줄이 없어요. 한 줄에 한 권씩 적어 주세요'); return; }
+    var added = 0, dup = 0, full = 0;
+    rows.forEach(function (r) {
+      var res = wlAddBook(st, r);
+      if (res.ok) added++;
+      else if (res.dup) dup++;
+      else if (res.full) full++;
+    });
+    if (added) { bingoSave(); wlDraft.bulk = ''; }
+    render();
+    toast(added
+      ? '📝 위클리에 ' + added + '권 담았어요' + (dup ? ' (이미 있던 ' + dup + '권 건너뜀)' : '') + (full ? ' (300권에서 멈춤)' : '')
+      : (dup ? '붙여넣은 ' + dup + '권은 모두 이미 위클리에 있어요' : '담을 책이 없어요'));
+  }
+
+  function wlToggleRead(id) {
+    var st = bingoStore();
+    var w = wlById(st, id);
+    if (!w) return;
+    var key = R.titleKey(w.title);
+    var was = bingoIsRead(st, key);
+    if (was) delete st.read[key]; else st.read[key] = R.todayStr();
+    bingoSave();
+    render();
+    toast(was ? '읽음 표시를 풀었어요' : '✔ 읽음으로 표시했어요 · 빙고판에 있으면 컬러로 칠해져요');
+  }
+
+  function wlWish(id) {
+    var st = bingoStore();
+    var w = wlById(st, id);
+    if (!w) return;
+    var kb = R.krBestFind(w.title);
+    var res = R.toggleWish({
+      lang: 'ko', title: w.title, author: w.author, publisher: (kb && kb.publisher) || '',
+      level: (w.level && w.level !== '기타') ? w.level : ((kb && kb.level) || ''), isbn: (kb && kb.isbn) || ''
+    });
+    saveOrWarn();
+    render();
+    toast(res.on ? '🛒 찜에 담았어요 · 도서관 갈 때 모아 볼 수 있어요' : '찜을 풀었어요');
+  }
+
+  function wlBingoToggle(id) {
+    var st = bingoStore();
+    var w = wlById(st, id);
+    if (!w) return;
+    var key = R.titleKey(w.title);
+    if (bingoSelHas(st, key)) {
+      bingoDelSel(key);
+      render();
+      toast('빙고 담기에서 뺐어요');
+      return;
+    }
+    var res = bingoAddSel({ src: 'weekly', title: w.title, author: w.author, level: w.level });
+    if (res.full) { toast('빙고는 25권까지 담아요 · 빙고판에서 먼저 빼 주세요'); return; }
+    render();
+    toast('🎯 빙고에 담았어요 (' + st.sel.length + '/25)' +
+      (st.board && st.board.mode === 'pick' ? ' · 빙고판 빈칸에 들어갔어요' : ' · 🎯 빙고판에서 ✋ 직접 고른 책을 누르면 올라가요'));
+  }
+
+  function wlDelete(id) {
+    var st = bingoStore();
+    var w = wlById(st, id);
+    if (!w) return;
+    if (!confirm('"' + w.title + '"을(를) 위클리에서 뺄까요?')) return;
+    st.weekly = st.weekly.filter(function (x) { return x.id !== id; });
+    bingoSave();
+    render();
+    toast('위클리에서 뺐어요');
+  }
+
+  function wlRowHtml(st, w) {
+    var key = R.titleKey(w.title);
+    var read = bingoIsRead(st, key);
+    var inSel = bingoSelHas(st, key);
+    var wished = R.isWished({ title: w.title, lang: 'ko' });
+    var libs = R.krBestLibs(w.title);
+    var kb = R.krBestFind(w.title);
+    var lv = w.level || (kb && bingoNormLevel(kb.level)) || '';
+    var badges = [];
+    if (read) badges.push('<span class="ac-badge read">✔ 읽음</span>');
+    if (wished) badges.push('<span class="ac-badge wish">🛒 찜</span>');
+    if (inSel) badges.push('<span class="ac-badge bingo">🎯 빙고</span>');
+    var meta = [w.author, w.week].filter(Boolean).join(' · ');
+    return '<article class="wl-item' + (read ? ' read' : '') + (inSel ? ' sel' : '') + '">' +
+      '<div class="line1"><h4>' + R.esc(w.title) + '</h4>' +
+        (badges.length ? '<div class="list-badges">' + badges.join('') + '</div>' : '') + '</div>' +
+      (meta ? '<div class="meta">' + R.esc(meta) + '</div>' : '') +
+      '<div class="foot">' +
+        '<div class="tags">' + (lv ? '<span class="tag lv">' + R.esc(lv) + '</span>' : '') + libBadgeHtml(libs, []) + '</div>' +
+        '<div class="list-acts">' +
+          '<button type="button" class="btn small' + (read ? ' primary' : '') + '" data-act="wl-read" data-id="' + R.esc(w.id) + '" aria-pressed="' + (read ? 'true' : 'false') + '">' + (read ? '✔ 읽음' : '읽음 표시') + '</button>' +
+          '<button type="button" class="btn small wish-btn' + (wished ? ' on' : '') + '" data-act="wl-wish" data-id="' + R.esc(w.id) + '" aria-pressed="' + (wished ? 'true' : 'false') + '">' + (wished ? '🛒 찜함' : '🛒 찜') + '</button>' +
+          '<button type="button" class="btn small bingo-btn' + (inSel ? ' on' : '') + '" data-act="wl-bingo" data-id="' + R.esc(w.id) + '" aria-pressed="' + (inSel ? 'true' : 'false') + '">' + (inSel ? '🎯 담김' : '＋ 빙고') + '</button>' +
+          '<button type="button" class="btn small ghost" data-act="wl-del" data-id="' + R.esc(w.id) + '" aria-label="' + R.esc(w.title) + ' 위클리에서 빼기">🗑</button>' +
+        '</div>' +
+      '</div>' +
+    '</article>';
+  }
+
+  function weeklySubHtml() {
+    var st = bingoStore();
+    var list = st.weekly;
+    var readN = list.filter(function (w) { return bingoIsRead(st, R.titleKey(w.title)); }).length;
+
+    var addCard = '<div class="card wl-addcard">' +
+      '<div class="card-title"><h3>＋ 위클리 한글책 담기</h3><span class="hint">이 기기에만 저장 · 읽음·빙고 연동</span></div>' +
+      '<div class="wl-form">' +
+        '<div class="field wl-f-title"><label for="wlTitle">책 제목 <span class="help">(필수)</span></label>' +
+          '<input type="text" id="wlTitle" maxlength="120" autocomplete="off" placeholder="예) 마당을 나온 암탉" value="' + R.esc(wlDraft.title) + '"></div>' +
+        '<div class="field wl-f-author"><label for="wlAuthor">지은이 <span class="help">(선택)</span></label>' +
+          '<input type="text" id="wlAuthor" maxlength="60" autocomplete="off" placeholder="예) 황선미" value="' + R.esc(wlDraft.author) + '"></div>' +
+        '<div class="field wl-f-level"><label for="wlLevel">단계</label><select id="wlLevel">' +
+          WL_LEVELS.map(function (o) { return '<option value="' + o[0] + '"' + (wlDraft.level === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></div>' +
+        '<div class="field wl-f-week"><label for="wlWeek">주차·메모 <span class="help">(선택)</span></label>' +
+          '<input type="text" id="wlWeek" maxlength="40" autocomplete="off" placeholder="예) 1월 1주" value="' + R.esc(wlDraft.week) + '"></div>' +
+        '<button type="button" class="btn primary wl-addbtn" data-act="wl-add">＋ 위클리에 담기</button>' +
+      '</div>' +
+    '</div>';
+
+    var bulkCard = '<div class="card wl-bulkcard">' +
+      '<div class="card-title"><h3>📋 여러 줄 붙여넣기로 한꺼번에 담기</h3><span class="hint">한 줄에 한 권</span></div>' +
+      '<textarea id="wlBulk" rows="3" maxlength="6000" spellcheck="false" placeholder="한 줄에 한 권 — 제목 / 지은이 / 단계&#10;예) 마당을 나온 암탉 / 황선미 / JK5&#10;예) 사금파리 한 조각 / 서정오 / JK6&#10;예) 제목만 적어도 돼요">' + R.esc(wlDraft.bulk) + '</textarea>' +
+      '<div class="wl-bulk-foot"><span class="tiny muted">구분은 <b>/</b> · <b>|</b> · 탭 — 순서는 제목 / 지은이 / 단계(JK5·JK6·JK7·기타). 단계를 비우면 베스트 목록에서 찾아 채워요.</span>' +
+        '<button type="button" class="btn primary small" data-act="wl-bulk-add">📋 여러 줄 담기</button></div>' +
+    '</div>';
+
+    var body;
+    if (!list.length) {
+      body = '<div class="card wl-listcard">' + emptyBox('📝',
+        '위클리 목록이 아직 비어 있어요.<br><b>저작권 보호를 위해 위클리 목록은 기기에만 저장돼요.</b> 위에 한 줄씩 넣거나 여러 줄 붙여넣기로 담아 보세요!<br><span class="tiny muted">이번 주에 읽으려는 한글책을 제목만 적어도 돼요. (단계 JK5·JK6·JK7 …)</span>') + '</div>';
+    } else {
+      body = '<div class="card wl-listcard">' +
+        '<div class="card-title"><h3>📝 이번 주 위클리 한글책</h3><span class="hint">' + list.length + '권 · 읽음 ' + readN + '권</span></div>' +
+        '<div class="wl-list">' + list.map(function (w) { return wlRowHtml(st, w); }).join('') + '</div>' +
+      '</div>';
+    }
+    return addCard + bulkCard + body +
+      '<p class="tiny muted wl-note">위클리 목록은 저작권 보호를 위해 공개 저장소에 올리지 않고 <b>이 기기(프로필별)</b>에만 저장돼요. 브라우저 기록을 지우면 함께 사라지니 주의해 주세요.</p>';
+  }
+
+  /* ── 목록에 보여 줄 책 고르기 — 내 기록·책장·가져온 목록·공용 사전·한글책 베스트 387권 ── */
+
   function listFiltered() {
     var f = ui.listFilter;
+    var st = bingoStore();
+    var inits = bingoInits(st.libFilter);
     var q = f.q.trim().toLowerCase();
     var out = R.catalogAll().filter(function (e) {
       if (f.lang && e.lang !== f.lang) return false;
       if (f.level && e.level !== f.level) return false;
       if (f.wish && !R.isWished(e)) return false;
+      if (inits.length && !bingoHeldBy(e.libs, inits)) return false;
       if (q) {
         var hay = [e.title, e.author, e.publisher, e.isbn, e.level, e.category].join(' ').toLowerCase();
         if (hay.indexOf(q) < 0) return false;
@@ -3023,7 +3914,7 @@
         out.push({
           key: R.titleKey(w.title), title: w.title, lang: w.lang, isbn: w.isbn,
           series: '', author: w.author, publisher: w.publisher, pages: 0, level: w.level,
-          category: '', readCount: 0, reading: false, shelf: false, shared: false, lastDate: '', sources: ['wish']
+          category: '', readCount: 0, reading: false, shelf: false, shared: false, lastDate: '', sources: ['wish'], libs: ''
         });
       });
     }
@@ -3040,6 +3931,11 @@
   function listCardHtml(e, i) {
     var personal = e.readCount > 0 || e.reading || e.shelf;
     var wished = R.isWished(e);
+    var st = bingoStore();
+    var inits = bingoInits(st.libFilter);
+    var ko = e.lang !== 'en';
+    var libs = ko ? (e.libs || '') : '';
+    var inSel = ko && bingoSelHas(st, R.titleKey(e.title));
     var badges = [];
     if (e.readCount > 0) badges.push('<span class="ac-badge read">' + e.readCount + '번 읽음</span>');
     if (e.reading) badges.push('<span class="ac-badge reading">읽는 중</span>');
@@ -3059,11 +3955,12 @@
       (meta ? '<div class="meta">' + R.esc(meta) + '</div>' : '') +
       '<div class="foot">' +
         '<div class="tags">' + langPill(e.lang) + levelTag(e.level) + catTag(e.category) +
-          (isbn ? '<span class="tag">' + isbn + '</span>' : '') + '</div>' +
+          libBadgeHtml(libs, inits) + (isbn ? '<span class="tag">' + isbn + '</span>' : '') + '</div>' +
         '<div class="list-acts">' +
           '<button type="button" class="btn small wish-btn' + (wished ? ' on' : '') + '" data-act="list-wish" data-i="' + i + '" aria-pressed="' + (wished ? 'true' : 'false') + '">' + (wished ? '🛒 찜함' : '🛒 찜') + '</button>' +
           '<button type="button" class="btn small primary" data-act="list-read" data-i="' + i + '">읽은 책 기록</button>' +
           '<button type="button" class="btn small ghost" data-act="list-shelf" data-i="' + i + '">책장</button>' +
+          (ko ? '<button type="button" class="btn small bingo-btn' + (inSel ? ' on' : '') + '" data-act="list-bingo" data-i="' + i + '" aria-pressed="' + (inSel ? 'true' : 'false') + '">' + (inSel ? '🎯 담김' : '＋ 빙고') + '</button>' : '') +
         '</div>' +
       '</div>' +
     '</article>';
@@ -3073,14 +3970,21 @@
     var all = listFiltered();
     listState.items = all;
     var shown = all.slice(0, ui.listLimit);
-    var head = '<div class="spread" style="margin:14px 2px 0">' +
+    var st = bingoStore();
+    var selN = st.sel.length;
+    var selBar = selN
+      ? '<div class="list-selbar"><span>🎯 빙고에 담은 책 <b>' + selN + '/25</b></span>' +
+        '<button type="button" class="btn small primary" data-act="list-sub" data-val="bingo">🎯 빙고판 보기 →</button></div>'
+      : '';
+    var libNote = st.libFilter.length ? ' · 도서관 ' + R.esc(st.libFilter.join('·')) + ' 소장' : '';
+    var head = selBar + '<div class="spread" style="margin:14px 2px 0">' +
       '<h3 style="font-size:15px">' + (ui.listFilter.wish ? '🛒 찜한 책' : '단계 순 전체 목록') + '</h3>' +
-      '<span class="tiny muted">' + (shown.length < all.length ? shown.length + '권 / 모두 ' + all.length + '권' : '모두 ' + all.length + '권') + '</span>' +
+      '<span class="tiny muted">' + (shown.length < all.length ? shown.length + '권 / 모두 ' + all.length + '권' : '모두 ' + all.length + '권') + libNote + '</span>' +
       '</div>';
     if (!all.length) {
       return head + emptyBox('🛒', ui.listFilter.wish
         ? '아직 찜한 책이 없어요. 아래 책 목록에서 <b>🛒 찜</b>을 눌러 두면 도서관 갈 때 여기서 모아 볼 수 있어요.'
-        : '조건에 맞는 책이 없어요. 검색어나 필터를 바꿔 보세요.');
+        : '조건에 맞는 책이 없어요. 검색어나 필터를 바꿔 보세요.' + (st.libFilter.length ? '<br><span class="tiny muted">고른 도서관 소장 책이 없으면 도서관 칩을 줄이거나 <b>전체</b>를 눌러 보세요.</span>' : ''));
     }
     var html = head + '<div class="book-list">' + shown.map(function (e, i) { return listCardHtml(e, i); }).join('') + '</div>';
     if (shown.length < all.length) {
@@ -3097,17 +4001,43 @@
     if (chip) chip.innerHTML = '🛒 찜 <b>' + R.wishCount() + '</b>';
     var total = $('#listTotal');
     if (total) total.textContent = String(R.catalogAll().length);
+    refreshListSubBadges();
   }
 
-  function viewList() {
+  /* ── 📚 책 목록 — 베스트 탭 ── */
+
+  function listSubsHtml() {
+    var st = bingoStore();
+    var sub = st.sub === 'weekly' || st.sub === 'bingo' ? st.sub : 'best';
+    var tabs = [
+      ['best', '📚 베스트', '', '한글책 베스트 387권과 내 책 목록'],
+      ['weekly', '📝 위클리', st.weekly.length ? st.weekly.length + '권' : '', '이번 주 한글책 위클리 (이 기기에만)'],
+      ['bingo', '🎯 빙고판', bingoSubBadge(), '한글책 5×5 빙고판 · 인쇄']
+    ];
+    return '<div class="list-subs" role="tablist" aria-label="책 목록 보기">' +
+      tabs.map(function (t) {
+        var on = sub === t[0];
+        var idAttr = t[0] === 'weekly' ? ' id="listSubWeeklyN"' : (t[0] === 'bingo' ? ' id="listSubBingoN"' : '');
+        return '<button type="button" role="tab" class="list-subtab' + (on ? ' on' : '') + '" aria-selected="' + (on ? 'true' : 'false') + '" data-act="list-sub" data-val="' + t[0] + '" title="' + t[3] + '">' +
+          t[1] + '<span class="lsn"' + idAttr + '>' + R.esc(t[2]) + '</span></button>';
+      }).join('') +
+    '</div>';
+  }
+
+  function bestTabHtml() {
     var f = ui.listFilter;
     var info = R.krBestInfo();
+    var st = bingoStore();
     var levels = f.lang ? R.LEVELS[f.lang] : R.LEVELS.ko.concat(R.LEVELS.en);
-    return '' +
-      '<div class="page-head">' +
-        '<div><h2>📚 책 목록</h2><p>읽고 싶은 책을 <b>🛒 찜</b>해 두고, 다 읽으면 그 자리에서 기록으로 남겨요.</p></div>' +
-      '</div>' +
-      '<div class="card">' +
+    var libsSel = st.libFilter;
+    var libChips = '<div class="lib-chips" role="group" aria-label="도서관 소장 필터 (여러 개 선택)">' +
+      '<button type="button" class="lib-chip' + (!libsSel.length ? ' on' : '') + '" data-act="lib-filter" data-val="" aria-pressed="' + (!libsSel.length ? 'true' : 'false') + '">전체</button>' +
+      KR_LIBS.map(function (p) {
+        var on = libsSel.indexOf(p[0]) >= 0;
+        return '<button type="button" class="lib-chip' + (on ? ' on' : '') + '" data-act="lib-filter" data-val="' + p[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + p[0] + ' <b>' + (info.byLib[p[0]] || 0) + '</b></button>';
+      }).join('') +
+    '</div>';
+    return '<div class="card">' +
         '<div class="filters">' +
           '<div class="full search-wrap">' +
             '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>' +
@@ -3121,8 +4051,25 @@
           '<button type="button" class="filter-chip" data-act="list-reset">필터 지우기</button>' +
           '<span class="tiny muted">기본 목록 <b id="listTotal">' + R.catalogAll().length + '</b>권 · 한글책 베스트 ' + info.count + '권(ISBN ' + info.isbn + '권) 포함</span>' +
         '</div>' +
+        '<div class="lib-filter-block">' +
+          '<div class="lib-filter-lbl tiny muted">🏛️ 도서관에서 빌릴 수 있는 책만 보기 <span>(한글책 베스트 ' + info.count + '권 중 ' + info.held + '권 소장 · 2026-12-11 기준 · 여러 개 고르기 가능)</span></div>' +
+          libChips +
+        '</div>' +
       '</div>' +
       '<div id="listWrap">' + listBodyHtml() + '</div>';
+  }
+
+  function viewList() {
+    var st = bingoStore();
+    var sub = st.sub === 'weekly' || st.sub === 'bingo' ? st.sub : 'best';
+    var html = '<div class="page-head">' +
+        '<div><h2>📚 책 목록</h2><p>읽고 싶은 책은 <b>🛒 찜</b>해 두고, <b>베스트</b>·<b>위클리</b>·<b>🎯 빙고판</b>에서 5×5 한글책 빙고를 채워요.</p></div>' +
+      '</div>' +
+      listSubsHtml() +
+      '<div id="listSubBody">' +
+        (sub === 'weekly' ? weeklySubHtml() : (sub === 'bingo' ? bingoSubHtml() : bestTabHtml())) +
+      '</div>';
+    return html;
   }
 
   // 책 추가·책장 창에 같이 들어가는 ISBN 칸 — 바코드를 찍거나 직접 적어 찾는다
@@ -9200,6 +10147,7 @@
     ui.bwTake = 20;
     ui.bwDate = R.todayStr();
     ui.shelfLang = 'ko';
+    wlResetDraft();
     ui.studyDate = R.todayStr();
     ui.studyMode = 'day';
     ui.weekStart = R.weekStart(R.todayStr());
@@ -9966,6 +10914,8 @@
       if (!confirm('"' + profName + '" 프로필과 그 안의 기록을 지울까요? 되돌릴 수 없어요.')) return;
       var delRes = R.deleteProfile(delProfId);
       if (!delRes.ok) { toast(delRes.message || '지우지 못했어요'); return; }
+      bingoDropStore(delProfId);
+      wlResetDraft();
       resetSyncForProfile();
       render();
       openSheet('프로필 전환·관리', profilesSheetHtml(), 'profiles');
@@ -9994,6 +10944,7 @@
       ui.compare.code = '';
       ui.compare.url = '';
       ui.compare.name = '';
+      wlResetDraft();
       noteCache = {};
       resetSyncForProfile();
       closeSheet();
@@ -10526,7 +11477,82 @@
     }
     if (act === 'list-reset') {
       ui.listFilter = { q: '', lang: 'ko', level: '', wish: false };
+      var stReset = bingoStore();
+      if (stReset.libFilter.length) { stReset.libFilter = []; bingoSave(); }
       ui.listLimit = 60;
+      render();
+      return;
+    }
+    /* ── 📚 책 목록: 베스트 · 위클리 · 🎯 빙고판 (v72) ── */
+    if (act === 'list-sub') {
+      var subVal = btn.getAttribute('data-val') || 'best';
+      var stSub = bingoStore();
+      stSub.sub = (subVal === 'weekly' || subVal === 'bingo') ? subVal : 'best';
+      bingoSave();
+      render();
+      return;
+    }
+    if (act === 'lib-filter') {
+      var libVal = btn.getAttribute('data-val') || '';
+      var stLib = bingoStore();
+      if (!libVal) stLib.libFilter = [];
+      else if (stLib.libFilter.indexOf(libVal) >= 0) stLib.libFilter = stLib.libFilter.filter(function (n) { return n !== libVal; });
+      else stLib.libFilter = stLib.libFilter.concat([libVal]);
+      ui.listLimit = 60;
+      bingoSave();
+      render();
+      return;
+    }
+    if (act === 'list-bingo') {
+      var lbk = listState.items[Number(btn.getAttribute('data-i'))];
+      if (!lbk) return;
+      var lbkey = R.titleKey(lbk.title);
+      if (bingoSelHas(bingoStore(), lbkey)) {
+        bingoDelSel(lbkey);
+        refreshList();
+        toast('빙고 담기에서 뺐어요');
+      } else {
+        var lbres = bingoAddSel(lbk);
+        if (lbres.full) { toast('빙고는 25권까지 담아요 · 빙고판에서 먼저 빼 주세요'); return; }
+        if (lbres.already) { toast('이미 빙고에 담긴 책이에요'); return; }
+        refreshList();
+        toast('🎯 빙고에 담았어요 (' + bingoStore().sel.length + '/25) · 🎯 빙고판에서 채워 보세요');
+      }
+      return;
+    }
+    if (act === 'wl-add') { wlAddFromForm(); return; }
+    if (act === 'wl-bulk-add') { wlBulkAdd(); return; }
+    if (act === 'wl-read') { wlToggleRead(btn.getAttribute('data-id')); return; }
+    if (act === 'wl-wish') { wlWish(btn.getAttribute('data-id')); return; }
+    if (act === 'wl-bingo') { wlBingoToggle(btn.getAttribute('data-id')); return; }
+    if (act === 'wl-del') { wlDelete(btn.getAttribute('data-id')); return; }
+    if (act === 'bingo-auto') { bingoAutoFill(); return; }
+    if (act === 'bingo-pick') { bingoPickBoard(); return; }
+    if (act === 'bingo-fillempty') { bingoFillEmpty(); return; }
+    if (act === 'bingo-clear') { bingoClearBoard(); return; }
+    if (act === 'bingo-toggle') { bingoToggle(Number(btn.getAttribute('data-i'))); return; }
+    if (act === 'bingo-empty') {
+      toast('빈칸이에요 · 📚 베스트나 📝 위클리에서 ＋ 빙고를 눌러 이 칸을 채워 보세요');
+      return;
+    }
+    if (act === 'bingo-sync') { bingoSyncRead(); return; }
+    if (act === 'bingo-print') { bingoPrint(); return; }
+    if (act === 'bingo-printmode') {
+      var pmVal = btn.getAttribute('data-val') || 'live';
+      var stPm = bingoStore();
+      stPm.printMode = (pmVal === 'all' || pmVal === 'mono') ? pmVal : 'live';
+      bingoSave();
+      render();
+      toast('🖨️ 인쇄 색상: ' + (stPm.printMode === 'all' ? '전체 컬러' : stPm.printMode === 'mono' ? '흑백 색칠용' : '읽은 칸만 컬러'));
+      return;
+    }
+    if (act === 'bingo-lib') {
+      var blVal = btn.getAttribute('data-val') || '';
+      var stBl = bingoStore();
+      if (!R.krLibChar(blVal)) return;
+      if (stBl.bingoLibs.indexOf(blVal) >= 0) stBl.bingoLibs = stBl.bingoLibs.filter(function (n) { return n !== blVal; });
+      else stBl.bingoLibs = stBl.bingoLibs.concat([blVal]);
+      bingoSave();
       render();
       return;
     }
@@ -11152,6 +12178,8 @@
       if (!confirm('모든 기록을 지울까요? 되돌릴 수 없습니다. 먼저 백업해 두세요.')) return;
       if (!confirm('정말로 전부 지울까요? 이 기기의 기록이 사라집니다.')) return;
       R.resetAll();
+      bingoDropStore((R.activeProfile() || {}).id);
+      wlResetDraft();
       render();
       toast('모든 기록을 지웠어요');
       return;
@@ -11745,6 +12773,10 @@
       ui.listLimit = 60;
       refreshList(); return;
     }
+    if (t.id === 'wlLevel') {
+      wlDraft.level = bingoNormLevel(t.value);
+      return;
+    }
 
     if (t.id === 'syncAuto') {
       var sc = syncCfg();
@@ -11852,6 +12884,10 @@
       ui.listLimit = 60;
       refreshList();
     }
+    if (tg.id === 'wlTitle') { wlDraft.title = tg.value; return; }
+    if (tg.id === 'wlAuthor') { wlDraft.author = tg.value; return; }
+    if (tg.id === 'wlWeek') { wlDraft.week = tg.value; return; }
+    if (tg.id === 'wlBulk') { wlDraft.bulk = tg.value; return; }
     if (e.target.id === 'cmpName') {
       ui.compare.name = String(e.target.value || '');
     }
@@ -11943,6 +12979,11 @@
       if (e.target && e.target.id === 'bwQ' && e.key === 'Enter') {
         e.preventDefault();
         bwSearch();
+        return;
+      }
+      if (e.target && e.target.id === 'wlTitle' && e.key === 'Enter') {
+        e.preventDefault();
+        wlAddFromForm();
         return;
       }
       if (e.target && e.target.classList && e.target.classList.contains('note-find-in') && e.key === 'Enter') {
@@ -12087,6 +13128,17 @@
   /* 시험용 (콘솔에서 확인할 때만 사용) */
   window.__rp = {
     ui: ui, render: render, setTab: setTab, toast: toast,
+    list: {
+      view: viewList, store: bingoStore, save: bingoSave, drop: bingoDropStore,
+      filtered: listFiltered, gridHtml: bingoGridHtml, decor: bingoDecor,
+      stats: function () { return bingoStats(bingoDecor(bingoStore())); },
+      lines: BINGO_LINES, auto: bingoAutoFill, pick: bingoPickBoard, fillEmpty: bingoFillEmpty,
+      clear: bingoClearBoard, toggle: bingoToggle, syncRead: bingoSyncRead,
+      addSel: bingoAddSel, delSel: bingoDelSel, sheetHtml: bingoPrintSheetHtml,
+      printSheetHtml: bingoSubHtml, weeklyHtml: weeklySubHtml, bestHtml: bestTabHtml,
+      draft: function () { return wlDraft; }, parseBulk: wlParseBulk, bulkAdd: wlBulkAdd,
+      addBook: wlAddBook, resetDraft: wlResetDraft, libFullText: libFullText
+    },
     bw: {
       view: viewBooks, area: bwArea, areaBar: bwAreaBar, subBar: bwSubBar,
       input: bwInputHtml, list: bwListHtml, my: bwMyHtml, goal: bwGoalHtml,

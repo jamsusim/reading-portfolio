@@ -26,10 +26,23 @@
 
   /* ── 한글책 베스트 기본 목록 (초3·4·5 · 387권) ──────────────
      assets/catalog-kr-best.js 가 window.RP_KR_BEST 로 넣어 두는 서지 정보만 쓴다.
-     제목·지은이·출판사·단계(JK5·JK6·JK7)·ISBN 만 있고, 읽은 기록이나 메모는 없다.
+     제목·지은이·출판사·단계(JK5·JK6·JK7)·ISBN·도서관 소장 여부(libs)만 있고, 읽은 기록이나 메모는 없다.
      ISBN 이 있으면 책 뒤 바코드를 찍었을 때 인터넷 없이도 바로 책을 찾는다. */
   var KR_BEST_RAW = (global && Array.isArray(global.RP_KR_BEST)) ? global.RP_KR_BEST : [];
   var krBestMemo = null;
+
+  // 📚 빙고판·책 목록에서 쓰는 부산 공공도서관 6곳 — [긴 이름, libs 문자열에 들어가는 한 글자]
+  var KR_LIBS = [['화명', '화'], ['덕천', '덕'], ['부산', '부'], ['구포', '구'], ['금곡', '금'], ['만덕', '만']];
+
+  function krLibChar(name) {
+    for (var i = 0; i < KR_LIBS.length; i++) if (KR_LIBS[i][0] === name) return KR_LIBS[i][1];
+    return '';
+  }
+
+  function krLibName(ch) {
+    for (var i = 0; i < KR_LIBS.length; i++) if (KR_LIBS[i][1] === ch) return KR_LIBS[i][0];
+    return '';
+  }
 
   function krBestEntries() {
     if (krBestMemo) return krBestMemo;
@@ -41,6 +54,7 @@
         publisher: String(b && b.p || '').trim(),
         level: String(b && b.l || '').trim(),
         isbn: normIsbn(b && b.i || ''),
+        libs: String(b && b.libs || '').trim(),   // 소장 도서관 한 글자씩 (예: '화덕부') · 없으면 빈 값
         lang: 'ko',
         key: titleKey(title)   // 글자를 칠 때마다 다시 계산하지 않게 미리 만들어 둔다
       };
@@ -48,12 +62,38 @@
     return krBestMemo;
   }
 
-  // 목록 탭 안내에 쓰는 숫자
+  // 제목으로 베스트 목록의 책 한 권 찾기 (단계·지은이·ISBN·소장 도서관을 채울 때)
+  var krBestKeyMemo = null;
+  function krBestFind(title) {
+    if (!krBestKeyMemo) {
+      krBestKeyMemo = {};
+      krBestEntries().forEach(function (b) { if (!krBestKeyMemo[b.key]) krBestKeyMemo[b.key] = b; });
+    }
+    return krBestKeyMemo[titleKey(title)] || null;
+  }
+
+  // 제목만으로 소장 도서관 문자열('화덕부' 등) — 베스트 목록에 없는 책은 빈 값
+  function krBestLibs(title) {
+    var e = krBestFind(title);
+    return e ? (e.libs || '') : '';
+  }
+
+  // 목록 탭 안내에 쓰는 숫자 (긴 이름별 소장 권수 · 6개관 중 하나라도 가진 책 수)
   function krBestInfo() {
     var all = krBestEntries();
+    var byLib = {};
+    KR_LIBS.forEach(function (p) { byLib[p[0]] = 0; });
+    var held = 0;
+    all.forEach(function (b) {
+      if (!b.libs) return;
+      held += 1;
+      KR_LIBS.forEach(function (p) { if (b.libs.indexOf(p[1]) >= 0) byLib[p[0]] += 1; });
+    });
     return {
       count: all.length,
-      isbn: all.filter(function (b) { return !!b.isbn; }).length
+      isbn: all.filter(function (b) { return !!b.isbn; }).length,
+      held: held,
+      byLib: byLib
     };
   }
 
@@ -1785,13 +1825,15 @@
         e = map[k] = {
           key: k, title: title, lang: src.lang === 'en' ? 'en' : 'ko', isbn: '',
           series: '', author: '', publisher: '', pages: 0, level: '', category: '',
-          audioMinutes: 0, readCount: 0, reading: false, shelf: false, shared: false, lastDate: '', sources: []
+          audioMinutes: 0, readCount: 0, reading: false, shelf: false, shared: false, lastDate: '', sources: [],
+          libs: ''   // 부산 6개 공공도서관 소장 여부 (한글책 베스트 목록에서만 채워진다)
         };
         keys.push(k);
       }
       ['series', 'author', 'publisher', 'category', 'level'].forEach(function (f) {
         if (!e[f] && src[f]) e[f] = String(src[f]).trim();
       });
+      if (!e.libs && src.libs) e.libs = String(src.libs).trim();
       if (!e.pages && src.pages) e.pages = Math.max(0, Math.round(num(src.pages)));
       if (!e.audioMinutes && src.audioMinutes) e.audioMinutes = normAudioMinutes(src.audioMinutes);
       if (!e.isbn) { var srcIsbn = normIsbn(src.isbn); if (srcIsbn) e.isbn = srcIsbn; }
@@ -5730,7 +5772,8 @@
     academicYearOf: academicYearOf, academicYearRange: academicYearRange,
     academicYearSummary: academicYearSummary, levelBreakdown: levelBreakdown,
     catalog: catalog, catalogAll: catalogEntries, searchCatalog: searchCatalog, findCatalog: findCatalog, titleKey: titleKey,
-    krBestEntries: krBestEntries, krBestInfo: krBestInfo,
+    krBestEntries: krBestEntries, krBestInfo: krBestInfo, krBestFind: krBestFind, krBestLibs: krBestLibs,
+    KR_LIBS: KR_LIBS, krLibChar: krLibChar, krLibName: krLibName,
     enAudioEntries: enAudioEntries, enAudioInfo: enAudioInfo, enAudioFind: enAudioFind,
     lookupAudioMinutes: lookupAudioMinutes, fmtAudio: fmtAudio, normAudioMinutes: normAudioMinutes,
     normPageNum: normPageNum, normCoverMode: normCoverMode,
